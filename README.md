@@ -35,7 +35,15 @@ docker compose pull && docker compose up -d
 
 Your settings and caches are kept in the `subsyncer-data` volume.
 
-The image is `ghcr.io/0-nj/subsyncer` for `linux/amd64` and `linux/arm64`. `latest` follows `main`; version tags such as `v1.2.3` also publish `1.2.3`, `1.2` and `1`. See [docs/docker-image.md](docs/docker-image.md).
+The image is `ghcr.io/0-nj/subsyncer` for `linux/amd64` and `linux/arm64`:
+
+| Tag | What it is |
+|---|---|
+| `stable` (also `latest`) | The tested version from `main`. Use this. |
+| `beta` | New changes still being tried, from the `beta` branch. May break. |
+| `1.2.3`, `1.2`, `1` | Fixed versions, from release tags. |
+
+To switch, change the tag in `docker-compose.yml` (for example `ghcr.io/0-nj/subsyncer:beta`) and run `docker compose pull && docker compose up -d`. See [docs/docker-image.md](docs/docker-image.md).
 
 ## Admin dashboard
 

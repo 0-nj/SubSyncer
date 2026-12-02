@@ -3,7 +3,7 @@
 SubSyncer's container image is configured for publishing to GitHub Container Registry:
 
 ```text
-ghcr.io/0-nj/subsyncer:latest
+ghcr.io/0-nj/subsyncer:stable
 ```
 
 Anonymous pulls require the package visibility to be **Public** and a successful image publishing workflow. Keeping the source repository private does not require keeping the image private.
@@ -19,7 +19,7 @@ provider credentials private. Then create `compose.yaml`:
 ```yaml
 services:
   subsyncer:
-    image: ghcr.io/0-nj/subsyncer:latest
+    image: ghcr.io/0-nj/subsyncer:stable
     container_name: subsyncer
     restart: unless-stopped
     init: true
@@ -51,5 +51,5 @@ deployment. The Watchtower label above opts this service in when Watchtower
 uses `WATCHTOWER_LABEL_ENABLE=true`. Set `WATCHTOWER_CLEANUP=true` on
 Watchtower to remove the replaced local image after a successful update.
 
-The `latest` tag follows `main`. Version tags such as `v1.2.3` publish
-`1.2.3`, `1.2`, and `1` tags.
+`stable` (and `latest`) follow `main`; `beta` follows the `beta` branch and
+may break. Version tags such as `v1.2.3` publish `1.2.3`, `1.2`, and `1` tags.

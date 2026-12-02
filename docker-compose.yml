@@ -1,6 +1,7 @@
 services:
   subsyncer:
-    image: ghcr.io/0-nj/subsyncer:latest
+    # stable = tested version; beta = newest changes, may break.
+    image: ghcr.io/0-nj/subsyncer:stable
     # To build from this folder instead of pulling: comment out `image` and uncomment `build`.
     # build: .
     container_name: subsyncer
