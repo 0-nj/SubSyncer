@@ -1,0 +1,10 @@
+{
+  // Also typechecks the test suite, which the main config (rootDir src) skips.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": ".",
+    "types": ["node"]
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts"]
+}

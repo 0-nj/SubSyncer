@@ -1,0 +1,26 @@
+services:
+  subsyncer:
+    image: ghcr.io/0-nj/subsyncer:latest
+    # To build from this folder instead of pulling: comment out `image` and uncomment `build`.
+    # build: .
+    container_name: subsyncer
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 7010
+      CONFIG_DIR: /app/data/configs
+    ports:
+      # Reachable only from this machine. Use "7010:7010" to open it to your network,
+      # or put a reverse proxy (Caddy, Traefik, nginx) in front for HTTPS.
+      - "127.0.0.1:7010:7010"
+    volumes:
+      - subsyncer-data:/app/data
+    mem_limit: 1g
+    pids_limit: 100
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+volumes:
+  subsyncer-data:

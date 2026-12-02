@@ -1,0 +1,442 @@
+import { createHash } from 'node:crypto';
+import type {CueInterval} from '../verify/groups.js';
+import type { Config } from '../config.js';
+import type { RequestExtras } from '../types.js';
+import { WorkLimiter } from '../work-limit.js';
+import {embeddedLanguage,embeddedTrackRank} from './track-language.js';
+import { VideoReader, videoHash } from './range.js';
+import { readIndexedSubtitles } from './mkvcues.js';
+import { sampleTimings,sampleTimingTracks,type SampleOptions } from './probe.js';
+import { findVideoFiles, matchesVideoSize, NZB_FILE_RATIO, sameName, type VideoSourceOptions,type VideoFile } from './sources.js';
+import {TimingCache,timingCacheDir,timingKey,VIDEO_REFERENCE_CACHE_POLICY} from './cache.js';
+import {join} from 'node:path';
+import {TimingDiagnostics,timingFailure,retryTiming,type TimingFailure,type TimingDiagnostic,type TimingStage} from './diagnostics.js';
+import {beforeDeadline} from '../search-readiness.js';
+import {videoTimingDeadline} from '../playback-budget.js';
+import {guessTorBoxFile,type GuessOptions} from './guess.js';
+import {selfHostDebrid} from '../runtime-settings.js';
+/** `language` (normalized, e.g. en/ar) and `sdh` rank how far a track's timing is trusted; older cached references lack them. */
+export interface VideoTimingTrack {timeline:number[];cues?:CueInterval[];language?:string;sdh?:boolean}
+/** `trusted` only for TorBox-read references; only those may become shared (after a second account agrees) or publish shared syncs.
+ *  `videoSize` is the read file's byte size. */
+export interface VideoTimingReference extends VideoTimingTrack {alternatives?:VideoTimingTrack[];source:'embedded';method:'mkv-index'|'sampled';bytesRead:number;trusted?:boolean;fingerprint?:string;videoSize?:number;
+  /** Video frame rate from the container (MKV DefaultDuration); narrows the rate ratios alignment tries. */
+  fps?:number}
+export interface VideoTimingOptions extends VideoSourceOptions {
+  findFiles?:typeof findVideoFiles; reader?:(url:string,origins:string[])=>VideoReader;
+  indexed?:typeof readIndexedSubtitles; sample?:typeof sampleTimings; waitMs?:number; cacheDir?:string;
+  /** Defaults to on unless VIDEO_BACKGROUND_SAMPLING=false. */
+  backgroundSampling?:boolean;
+  /** Test hook for the no-details TorBox guess. */
+  guess?:typeof guessTorBoxFile;guessOptions?:GuessOptions;
+}
+/** A guess for one install and title is remembered this long, so switching files soon after is guessed again. */
+export const GUESS_TTL_MS=90000;
+/** No guess for one install and title: not asked TorBox again for this long. */
+export const GUESS_EMPTY_MS=120000;
+/** Background sampling fills the shared cache for files too large to sample during playback. */
+const envBytes=(name:string,fallback:number)=>{const value=Number(process.env[name]);return Number.isFinite(value)&&value>0?value:fallback;};
+export const BACKGROUND_SAMPLING={
+  maxBytes:envBytes('VIDEO_BACKGROUND_SAMPLE_MAX_BYTES',1024**3),
+  dailyBytes:envBytes('VIDEO_BACKGROUND_SAMPLE_DAILY_BYTES',20*1024**3),
+  deadlineMs:6*60000,probeTimeoutMs:120000,chunkBytes:4*1024*1024,queue:8,retryAfterMs:24*3600000,
+};
+/** Daily video bytes read through one installation's own stream addons or links. */
+export const UNTRUSTED_DAILY_BYTES=envBytes('VIDEO_UNTRUSTED_DAILY_BYTES',2*1024**3);
+/** Poll interval while waiting for the player to add the file to TorBox. Each poll lists the account (three to four API calls). */
+export const DISCOVERY_POLL_MS=1000;
+/** After a full empty poll, how long the same video is looked up once per request instead of polled. */
+export const EMPTY_POLL_QUIET_MS=5*60000;
+/** SHA-256 of the same bytes the OpenSubtitles hash sums, which cannot be forged by adjusting a checksum. */
+export const videoFingerprint=(size:number,head:Uint8Array,tail:Uint8Array)=>createHash('sha256').update(String(size)+':').update(head).update(tail).digest('hex');
+/** Two timelines from the same video: nearly every cue of the longer one has a cue within this many seconds in the other. */
+const AGREE_SECONDS=.05,AGREE_SHARE=.9;
+function timelinesAgree(a:number[],b:number[]):boolean{
+  if(Math.min(a.length,b.length)<50)return false;
+  let j=0,matched=0;
+  for(const t of a){while(j<b.length&&b[j]!<t-AGREE_SECONDS)j++;if(j<b.length&&Math.abs(b[j]!-t)<=AGREE_SECONDS)matched++;}
+  return matched>=AGREE_SHARE*Math.max(a.length,b.length);
+}
+/** Same video when the main timeline of one matches the main or an alternative track of the other. */
+export function referencesAgree(a:VideoTimingReference,b:VideoTimingReference):boolean{
+  return [b,...(b.alternatives??[])].some(t=>timelinesAgree(a.timeline,t.timeline))||(a.alternatives??[]).some(t=>timelinesAgree(t.timeline,b.timeline));
+}
+/** TorBox accounts that read a video hash, each pointing at its own (scoped) reference. */
+interface ReferenceCandidates {entries:Array<{account:string;size:number;key:string}>}
+export const hasVideoConnection=(config:Config)=>!!(config.playbackVideo||config.torboxApiKey||config.premiumizeApiKey||config.streamAddons?.length);
+/** Holds packet times only. Credentials and signed media URLs never enter results or disk caches. */
+export class VideoTimingService {
+  private fingerprintPending=new Map<string,Promise<{extras:RequestExtras;reference:VideoTimingReference|null}>>();
+  private fingerprints=new Map<string,{expires:number;extras:RequestExtras}>();
+  private noGuess=new Map<string,number>();
+  private discovered=new Map<string,{expires:number;files:VideoFile[]}>();
+  /** Settled when a lookup's first full round (TorBox account, stream addons, fresh account) found no video:
+   *  the playback response stops waiting there while polling goes on in the background for the next request. */
+  private emptyRounds=new Map<string,{promise:Promise<void>;resolve:()=>void}>();
+  private emptyRound(key:string){
+    let round=this.emptyRounds.get(key);
+    if(!round){let resolve!:()=>void;const promise=new Promise<void>(r=>{resolve=r;});round={promise,resolve};this.emptyRounds.set(key,round);while(this.emptyRounds.size>300)this.emptyRounds.delete(this.emptyRounds.keys().next().value!);}
+    return round;
+  }
+  private cache=new Map<string,{expires:number;value:VideoTimingReference|null;failure:TimingFailure}>();
+  private pending=new Map<string,Promise<VideoTimingReference|null>>();
+  private background:Array<()=>Promise<void>>=[];
+  private backgroundKeys=new Set<string>();
+  private backgroundFailures=new Map<string,number>();
+  private backgroundRunning=false;
+  private backgroundDay={day:'',bytes:0};
+  /** Bytes read today from untrusted sources, per connection scope. */
+  private untrustedBytes=new Map<string,{day:string;bytes:number}>();
+  private work=new WorkLimiter(10,8);
+  private shared:TimingCache<VideoTimingReference>;
+  private candidates:TimingCache<ReferenceCandidates>;
+  private diagnostics:TimingDiagnostics;
+  constructor(private options:VideoTimingOptions={}){
+    const dir=options.cacheDir??timingCacheDir();
+    this.diagnostics=new TimingDiagnostics(dir);
+    this.shared=new TimingCache(dir?join(dir,'references'):undefined,(value:unknown):value is VideoTimingReference=>{
+      const validTrack=(t:VideoTimingTrack)=>!!t&&Array.isArray(t.timeline)&&t.timeline.length>=50&&t.timeline.length<=100000&&t.timeline.every(Number.isFinite)&&(t.cues===undefined||(Array.isArray(t.cues)&&t.cues.length<=100000&&t.cues.every(c=>!!c&&Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end>c.start)))&&(t.language===undefined||(typeof t.language==='string'&&t.language.length<=16))&&(t.sdh===undefined||typeof t.sdh==='boolean');
+      const v=value as VideoTimingReference;return !!v&&v.source==='embedded'&&(v.trusted===undefined||typeof v.trusted==='boolean')&&(v.fps===undefined||(typeof v.fps==='number'&&v.fps>=1&&v.fps<=300))&&(v.fingerprint===undefined||(typeof v.fingerprint==='string'&&/^[a-f0-9]{64}$/.test(v.fingerprint)))&&(v.videoSize===undefined||(Number.isSafeInteger(v.videoSize)&&v.videoSize>0))&&['mkv-index','sampled'].includes(v.method)&&validTrack(v)&&Number.isFinite(v.bytesRead)&&(v.alternatives===undefined||(Array.isArray(v.alternatives)&&v.alternatives.length<=63&&v.alternatives.every(validTrack)&&[v,...v.alternatives].reduce((sum,t)=>sum+t.timeline.length,0)<=100000));
+    },VIDEO_REFERENCE_CACHE_POLICY);
+    this.candidates=new TimingCache(dir?join(dir,'reference-candidates'):undefined,(value:unknown):value is ReferenceCandidates=>{
+      const v=value as ReferenceCandidates;return !!v&&Array.isArray(v.entries)&&v.entries.length<=8&&v.entries.every(e=>!!e&&/^[a-f0-9]{64}$/.test(e.account)&&/^[a-f0-9]{64}$/.test(e.key)&&Number.isSafeInteger(e.size)&&e.size>0);
+    },VIDEO_REFERENCE_CACHE_POLICY);
+  }
+  private report(event:TimingDiagnostic):void{this.diagnostics.record(event);this.options.onDiagnostic?.(event);}
+  private failed(key:string,failure:TimingFailure):void{
+    // No video after a full discovery round is not retried within seconds (11k empty lookups in 72 h, 2026-11-19);
+    // a title that stays empty after polling is left alone for the quiet period.
+    const emptyTtl=failure.code==='no_candidates'&&!failure.retryable?(this.emptyDiscoveries.get(key)?EMPTY_POLL_QUIET_MS:60000):undefined;
+    const ttl=emptyTtl??(failure.status===429?Math.max(30000,failure.retryAfterMs??0):failure.retryable?Math.max(2000,failure.retryAfterMs??0):60000);
+    this.cache.set(key,{value:null,expires:Date.now()+ttl,failure});
+    while(this.cache.size>300)this.cache.delete(this.cache.keys().next().value!);
+  }
+  /** Keep a temporary timing outage out of the normal subtitle-list cache. */
+  retryDelayMs(config:Config,hint:RequestExtras,type:string,id:string):number|undefined{
+    const hit=this.cache.get(this.key(config,hint,type,id));
+    return hit?.failure.retryable?Math.max(0,hit.expires-Date.now()):undefined;
+  }
+  /** Videos a full poll did not find: later requests look once instead of polling ten seconds again
+   *  (one episode polled 101 times in a day, eight TorBox list reads a poll, 2026-11-11). */
+  private emptyPolls=new Map<string,number>();
+  /** Lookups whose discovery finished at least one full round empty (not cut short by a deadline or an error);
+   *  the value says whether the title was then in its quiet period. Their no_candidates is final, not retryable. */
+  private emptyDiscoveries=new Map<string,boolean>();
+  /** Connections whose stream addons answered only with non-TorBox (other debrid) links: polling cannot find a
+   *  TorBox file there, so it is skipped for a while. Per connection scope. */
+  private nonTorBox=new Map<string,number>();
+  private noCandidates(key:string):TimingFailure{return {code:'no_candidates',retryable:!this.emptyDiscoveries.has(key)};}
+  /** Per connection and title, not per file: switching streams of a title the account lacks re-polled up to 9 times in
+   *  8 minutes (2026-11-13). A new file still gets one lookup; only the ten-second polling is skipped. */
+  private titleKey(config:Config,type:string,id:string):string {return createHash('sha256').update(JSON.stringify(['empty-title',config.torboxApiKey,config.premiumizeApiKey,config.streamAddons,type,id])).digest('hex');}
+  private async files(config:Config,hint:RequestExtras,type:string,id:string):Promise<VideoFile[]>{
+    const key=this.key(config,hint,type,id),cached=this.discovered.get(key);
+    if(cached&&cached.expires>Date.now())return cached.files;
+    const titleKey=this.titleKey(config,type,id),scope=this.scope(config);
+    let quiet=(this.emptyPolls.get(titleKey)??0)>Date.now()||(this.nonTorBox.get(scope)??0)>Date.now();
+    if(!hasVideoConnection(config)||(!hint.videoHash&&!hint.filename&&!config.playbackVideo))return [];
+    this.emptyDiscoveries.delete(key);
+    let completedRound=false;
+    const started=Date.now();
+    const deadline=Math.min(started+10000,config.playbackDeadlineAt===undefined?Infinity:videoTimingDeadline(config.playbackDeadlineAt,config.maxResults,started,true)-2000);
+    let attempt=0;
+    while(Date.now()<deadline){
+      attempt++;
+      const listed=await beforeDeadline(retryTiming(()=>Date.now()>=deadline?Promise.resolve([]):(this.options.findFiles??findVideoFiles)(config,hint,type,id,{
+        ...this.options,discoveryDeadlineAt:deadline,freshAccount:attempt>1,
+        // Alternate TorBox-only refreshes with full lookups. Avoid two account
+        // refreshes per poll, and do not rerun the addon on every empty scan.
+        // The first round is TorBox only: a slow stream addon (5 s, 2026-11-20) must not hold back the fresh
+        // account list that finds a torrent the play has just added.
+        skipStreamLookup:!!config.torboxApiKey&&attempt%2===1,skipImmediateRefresh:attempt>1,
+        onDiagnostic:event=>{
+          // Every stream rejected as another debrid's link: no TorBox file will appear by polling.
+          if(!config.torboxApiKey&&event.operation==='streams'&&(event.received??0)>0&&event.unsupportedRejected===event.received){
+            this.nonTorBox.set(scope,Date.now()+EMPTY_POLL_QUIET_MS*6);while(this.nonTorBox.size>1000)this.nonTorBox.delete(this.nonTorBox.keys().next().value!);
+            quiet=true;
+          }
+          this.report({...event,mediaId:id});
+        },
+      }),failure=>this.report({event:'video_timing_retry',stage:'discovery',mediaId:id,attempt,...failure})),deadline,()=>null);
+      const files=listed??[];
+      if(listed!==null)completedRound=true;
+      if(files.length){
+        this.emptyPolls.delete(titleKey);
+        this.discovered.set(key,{expires:Date.now()+15000,files});
+        while(this.discovered.size>100)this.discovered.delete(this.discovered.keys().next().value!);
+        return files;
+      }
+      if(attempt===1)this.emptyRound(key).resolve();
+      // A file the player is adding to TorBox right now appears within seconds;
+      // every second of polling delay is a second less for alignment.
+      if(quiet||Date.now()+DISCOVERY_POLL_MS>=deadline)break;
+      this.report({event:'video_timing_retry',stage:'discovery',mediaId:id,attempt:attempt+1,code:'no_candidates',retryable:true,elapsedMs:Date.now()-started});
+      await new Promise(resolve=>setTimeout(resolve,DISCOVERY_POLL_MS));
+    }
+    if(attempt>2){this.emptyPolls.set(titleKey,Date.now()+EMPTY_POLL_QUIET_MS);while(this.emptyPolls.size>1000)this.emptyPolls.delete(this.emptyPolls.keys().next().value!);}
+    if(completedRound){this.emptyDiscoveries.set(key,quiet||(this.emptyPolls.get(titleKey)??0)>Date.now());while(this.emptyDiscoveries.size>1000)this.emptyDiscoveries.delete(this.emptyDiscoveries.keys().next().value!);}
+    return [];
+  }
+  private reader(file:VideoFile,origins:string[],id:string,stage:()=>TimingStage,deadline=Infinity,maxBytes=32*1024*1024,maxTimeoutMs=45000):VideoReader{
+    return this.options.reader?.(file.url,origins)??new VideoReader(file.url,origins,maxBytes,Math.max(1,Math.min(maxTimeoutMs,deadline-Date.now())),file.source==='torbox'||file.source==='premiumize'?[new URL(file.url).origin]:[],event=>this.report({...event,stage:stage(),mediaId:id,source:file.source}),file.source==='aiostreams-usenet'?[new URL(file.url).origin]:[],
+      // Self-hosted servers only: an AIOStreams playback link may lead on to Real-Debrid/AllDebrid (or AIOStreams' proxy for them).
+      (file.source==='aiostreams-debrid'||file.source==='aiostreams-usenet')&&selfHostDebrid()?origins:undefined);
+  }
+  /** Shared across installations. The video hash can be forged, so one TorBox account's read never fills it alone:
+   *  a reference is kept for its own connections first and shared once a second account's read of the same hash and
+   *  size agrees (v5 drops v4 entries, which a single install wrote). */
+  private sharedKey(hint:RequestExtras){return timingKey(['verified-video-v5-corroborated',hint.videoHash?.toLowerCase()]);}
+  private candidateKey(hint:RequestExtras){return timingKey(['video-reference-candidates-v1',hint.videoHash?.toLowerCase()]);}
+  /** Keep a fresh reference for its own connections; a TorBox read also counts toward sharing it. */
+  private keep(config:Config,hint:RequestExtras,reference:VideoTimingReference){
+    const scoped=this.scopedKey(config,hint);this.shared.set(scoped,reference);
+    const size=reference.videoSize;
+    if(reference.trusted!==true||!config.torboxApiKey||!hint.videoHash||!size)return;
+    const sharedKey=this.sharedKey(hint);if(this.shared.get(sharedKey))return;
+    const account=createHash('sha256').update(JSON.stringify(['video-timing-account',config.torboxApiKey])).digest('hex');
+    const listKey=this.candidateKey(hint),entries=this.candidates.get(listKey)?.entries??[];
+    for(const entry of entries){
+      if(entry.account===account||entry.size!==size)continue;
+      const theirs=this.shared.get(entry.key);
+      if(theirs?.trusted===true&&theirs.videoSize===size&&referencesAgree(theirs,reference)){
+        this.shared.set(sharedKey,reference);this.candidates.delete(listKey);
+        console.log(JSON.stringify({event:'video_timing_reference_shared',accounts:2}));return;
+      }
+    }
+    this.candidates.set(listKey,{entries:[...entries.filter(e=>e.account!==account),{account,size,key:scoped}].slice(-8)});
+  }
+  /** The installation's own video connections: references read through them are visible only to the same connections. */
+  private scope(config:Config){return createHash('sha256').update(JSON.stringify(['video-scope',config.torboxApiKey??null,...(config.premiumizeApiKey?[config.premiumizeApiKey]:[]),config.streamAddons??[],config.playbackVideo?.url?new URL(config.playbackVideo.url).origin:null])).digest('hex');}
+  private scopedKey(config:Config,hint:RequestExtras){return timingKey(['scoped-video-v1-tracks',this.scope(config),hint.videoHash?.toLowerCase()]);}
+  private stored(config:Config,hint:RequestExtras){
+    const shared=this.shared.get(this.sharedKey(hint));
+    if(shared&&!(hint.videoSize&&shared.videoSize&&!matchesVideoSize(shared.videoSize,hint.videoSize)))return shared;
+    return this.shared.get(this.scopedKey(config,hint));
+  }
+  private untrustedLeft(config:Config){const day=new Date().toISOString().slice(0,10),row=this.untrustedBytes.get(this.scope(config));return UNTRUSTED_DAILY_BYTES-(row?.day===day?row.bytes:0);}
+  private chargeUntrusted(config:Config,bytes:number){
+    const day=new Date().toISOString().slice(0,10),key=this.scope(config),row=this.untrustedBytes.get(key);
+    this.untrustedBytes.delete(key);this.untrustedBytes.set(key,{day,bytes:(row?.day===day?row.bytes:0)+bytes});
+    while(this.untrustedBytes.size>5000)this.untrustedBytes.delete(this.untrustedBytes.keys().next().value!);
+  }
+  private key(config:Config,hint:RequestExtras,type:string,id:string):string {
+    return createHash('sha256').update(JSON.stringify([config.torboxApiKey,...(config.premiumizeApiKey?[config.premiumizeApiKey]:[]),config.streamAddons,config.playbackVideo?.url,hint.videoHash,hint.videoSize,hint.filename,type,id])).digest('hex');
+  }
+  peek(config:Config,hint:RequestExtras,type:string,id:string):VideoTimingReference|null {
+    if(!config.verify||!config.autoShift||!hint.videoHash||!/^[0-9a-f]{16}$/i.test(hint.videoHash))return null;
+    const stored=this.stored(config,hint);if(stored)return stored;
+    const hit=this.cache.get(this.key(config,hint,type,id));return hit&&hit.expires>Date.now()?hit.value:null;
+  }
+  /** Read only previously fingerprinted timing; a filename alone never vouches for a video. */
+  cached(config:Config,hint:RequestExtras,type:string,id:string):{extras:RequestExtras;reference:VideoTimingReference;status:'ready'}|null {
+    if(!config.verify||!config.autoShift)return null;
+    let extras=hint;
+    if(!extras.videoHash){
+      const hit=this.fingerprints.get(this.key(config,hint,type,id));
+      if(hit&&hit.expires>Date.now())extras={...hint,...hit.extras};
+    }
+    const reference=this.peek(config,extras,type,id);
+    return reference?{extras,reference,status:'ready'}:null;
+  }
+  async reference(config:Config,hint:RequestExtras,type:string,id:string):Promise<VideoTimingReference|null> {
+    if(!config.verify||!config.autoShift||!hint.videoHash||!/^[0-9a-f]{16}$/i.test(hint.videoHash))return null;
+    const key=this.key(config,hint,type,id);
+    const stored=this.stored(config,hint);if(stored)return stored;
+    if(!hasVideoConnection(config))return null;
+    const hit=this.cache.get(key);if(hit&&hit.expires>Date.now())return hit.value;
+    // Work is shared only between requests whose results may be shared.
+    const pendingKey=this.scopedKey(config,hint);
+    let task=this.pending.get(pendingKey);
+    if(!task){
+      const deadline=Date.now()+60000;
+      task=this.work.run(()=>this.build(config,hint,type,id,deadline),{deadline}).catch(error=>{
+        const failure=timingFailure(error);this.report({event:'video_timing_failure',stage:'probe',mediaId:id,...failure});return {reference:null,failure};
+      }).then(result=>{
+        if(result.reference){this.keep(config,hint,result.reference);this.cache.delete(key);}
+        else this.failed(key,result.failure??{code:'no_usable_tracks',retryable:false});return result.reference;
+      }).finally(()=>this.pending.delete(pendingKey));this.pending.set(pendingKey,task);
+    }
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    // A slow sparse-file probe can finish in the background and serve the next player retry.
+    try{return await Promise.race([task,new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),this.options.waitMs??20000);})]);}
+    finally{if(timer)clearTimeout(timer);}
+  }
+  /** One guess per install and title at a time; an empty answer is remembered briefly so retries do not list TorBox again. */
+  private async guessFile(config:Config,hint:RequestExtras,type:string,id:string){
+    if(!config.torboxApiKey)return null;
+    const memo=createHash('sha256').update(JSON.stringify(['guess',config.torboxApiKey,hint.videoSize??null,type,id])).digest('hex');
+    if((this.noGuess.get(memo)??0)>Date.now())return null;
+    const deadlineAt=Date.now()+Math.max(2000,(this.options.waitMs??20000)-4000);
+    const found=await (this.options.guess??guessTorBoxFile)(config,hint,type,id,{deadlineAt,...this.options.guessOptions,...(this.options.fetch?{fetch:this.options.fetch}:{})}).catch(error=>{
+      this.report({event:'video_timing_failure',stage:'discovery',mediaId:id,source:'torbox',operation:'guess',...timingFailure(error)});return null;});
+    if(!found){this.noGuess.set(memo,Date.now()+GUESS_EMPTY_MS);while(this.noGuess.size>2000)this.noGuess.delete(this.noGuess.keys().next().value!);}
+    return found;
+  }
+  /** Resolve clients that initially supply filename/size without moviehash. */
+  async prepare(config:Config,hint:RequestExtras,type:string,id:string):Promise<{extras:RequestExtras;reference:VideoTimingReference|null;status:'ready'|'unavailable'|'timeout'}> {
+    if(!config.verify||!config.autoShift)return {extras:hint,reference:null,status:'unavailable'};
+    const cached=this.cached(config,hint,type,id);if(cached)return cached;
+    const started=Date.now(),waitMs=this.options.waitMs??20000;
+    const key=this.key(config,hint,type,id);
+    const failed=this.cache.get(key);if(failed&&failed.expires>Date.now())return {extras:hint,reference:null,status:'unavailable'};
+    let task=this.fingerprintPending.get(key);
+    if(!task){
+      task=(async()=>{
+        let extras={...hint};
+        if(!extras.videoHash){
+          const hit=this.fingerprints.get(key);
+          if(hit&&hit.expires>Date.now())extras={...extras,...hit.extras};
+          else {
+            let guessed:Awaited<ReturnType<typeof guessTorBoxFile>>=null;
+            if(!hint.filename&&!config.playbackVideo){
+              // The app named no file: guess it from the TorBox account (guess.ts), or give up.
+              guessed=await this.guessFile(config,hint,type,id);
+              if(!guessed)this.emptyRound(key).resolve();
+              if(!guessed)return {extras,reference:null};
+            }else if(!hasVideoConnection(config))return {extras,reference:null};
+            const files=guessed?[guessed.file]:await this.files(config,hint,type,id);
+            for(const file of files){
+              // Size alone cannot identify a video when the player omitted its hash (a guess is fingerprinted and marked as one).
+              const basename=(name:string)=>name.replace(/\\/g,'/').split('/').at(-1)?.toLowerCase();
+              // AIOStreams reports the NZB's size for its Usenet rows, not the served file's: the file was already matched by link or library name.
+              const nzbSize=file.source==='aiostreams-usenet';
+              if(!guessed&&nzbSize&&!config.playbackVideo&&hint.filename&&!sameName(file.name,hint.filename))console.log(JSON.stringify({event:'video_timing_name_differs',mediaId:id,source:file.source}));
+              if(!guessed&&((!config.playbackVideo&&(!hint.filename||(nzbSize?!sameName(file.name,hint.filename):basename(file.name)!==basename(hint.filename))))||(!nzbSize&&hint.videoSize&&file.size>0&&!matchesVideoSize(file.size,hint.videoSize))))continue;
+              const origins=(config.streamAddons??[]).map(url=>new URL(url).origin);
+              const reader=this.reader(file,origins,id,()=>'fingerprint');
+              try{
+                const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
+                if(file.confirmSize!==undefined&&!(head.size>=file.confirmSize*NZB_FILE_RATIO.min&&head.size<=file.confirmSize*NZB_FILE_RATIO.max)){console.log(JSON.stringify({event:'video_timing_size_differs',mediaId:id,source:file.source,ratio:Math.round(head.size/file.confirmSize*1000)/1000,confirm:false}));continue;}
+                if(hint.videoSize&&!matchesVideoSize(head.size,hint.videoSize)){
+                  if(!nzbSize){console.log(JSON.stringify({event:'video_timing_size_differs',mediaId:id,source:file.source,ratio:Math.round(head.size/hint.videoSize*1000)/1000}));continue;}
+                  // fileExact: the served file has exactly AIOStreams' own file size (streamData.size); undefined when it sent none.
+                  console.log(JSON.stringify({event:'video_timing_size_differs',mediaId:id,source:file.source,ratio:Math.round(head.size/hint.videoSize*1000)/1000,kept:true,fileExact:file.fileSize?head.size===file.fileSize:undefined}));
+                }
+                extras={...extras,...(!extras.filename&&file.name?{filename:file.name}:{}),videoSize:head.size,videoHash:videoHash(head.size,head.bytes,tail.bytes),...(guessed?{videoGuess:guessed.kind}:{})};
+                if(guessed)this.report({event:'video_timing_guess',stage:'fingerprint',mediaId:id,source:'torbox',guess:guessed.kind,candidates:guessed.candidates});
+                // Carry the discovered URL into timing extraction after hashing.
+                this.discovered.set(this.key(config,extras,type,id),{expires:Date.now()+15000,files:[file]});
+                this.fingerprints.set(key,{expires:Date.now()+(guessed?GUESS_TTL_MS:600000),extras});
+                while(this.fingerprints.size>300)this.fingerprints.delete(this.fingerprints.keys().next().value!);
+                break;
+              }catch(error){const failure=timingFailure(error);this.failed(key,failure);this.report({event:'video_timing_failure',stage:'fingerprint',mediaId:id,source:file.source,...failure});}finally{reader.close();}
+            }
+          }
+        }
+        if(!extras.videoHash){const failure=this.noCandidates(key);this.failed(key,failure);this.report({event:'video_timing_failure',stage:'fingerprint',mediaId:id,...failure});return {extras,reference:null};}
+        return {extras,reference:await this.reference(config,extras,type,id)};
+      })().catch(error=>{const failure=timingFailure(error);this.failed(key,failure);this.report({event:'video_timing_failure',stage:'fingerprint',mediaId:id,...failure});return {extras:hint,reference:null};}).finally(()=>{this.fingerprintPending.delete(key);this.emptyRounds.delete(key);});
+      this.fingerprintPending.set(key,task);
+    }
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try{
+      const empty=this.emptyRound(key).promise.then(()=>'empty' as const);
+      const result=await Promise.race([task,empty,new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),waitMs);})]);
+      if(result==='empty')return {extras:hint,reference:null,status:'unavailable'};
+      if(!result)return {extras:hint,reference:null,status:'timeout'};
+      return {...result,status:result.reference?'ready':Date.now()-started>=waitMs-10?'timeout':'unavailable'};
+    }finally{if(timer)clearTimeout(timer);}
+  }
+  private async build(config:Config,hint:RequestExtras,type:string,id:string,deadline:number):Promise<{reference:VideoTimingReference|null;failure?:TimingFailure}> {
+    const started=Date.now();
+    let files=await beforeDeadline(this.files(config,hint,type,id),deadline,()=>[]);
+    if(Date.now()>=deadline)return {reference:null,failure:{code:'timeout',retryable:true}};
+    let failure:TimingFailure=files.length?{code:'no_usable_tracks',retryable:false}:this.noCandidates(this.key(config,hint,type,id));
+    const origins=(config.streamAddons??[]).map(url=>new URL(url).origin);
+    for(let phase=0;phase<2;phase++){
+    for(const file of files){
+      if(Date.now()>=deadline)return {reference:null,failure:{code:'timeout',retryable:true}};
+      const trusted=file.source==='torbox'||file.source==='premiumize';
+      if(!trusted&&this.untrustedLeft(config)<=0){failure={code:'read_budget',retryable:false};this.report({event:'video_timing_failure',stage:'head',mediaId:id,source:file.source,...failure});continue;}
+      let stage:TimingStage='head';
+      const reader=this.reader(file,origins,id,()=>stage,deadline,trusted?undefined:Math.max(1,Math.min(32*1024*1024,this.untrustedLeft(config))));
+      try{
+        const head=await reader.read(0,65535);
+        stage='tail';const tail=await reader.read(head.size-65536,head.size-1,head.url);
+        const provenance={trusted,fingerprint:videoFingerprint(head.size,head.bytes,tail.bytes),videoSize:head.size};
+        if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase()){
+          failure={code:'hash_mismatch',retryable:false};this.report({event:'video_timing_failure',stage:'fingerprint',mediaId:id,source:file.source,...failure});continue;
+        }
+        stage='index';
+        const tracks=await (this.options.indexed??readIndexedSubtitles)(head.url,reader).catch(error=>{failure=timingFailure(error);this.report({event:'video_timing_failure',stage:'index',mediaId:id,source:file.source,...failure});return null;});
+        const usable=(tracks??[]).filter(t=>!t.forced&&!/signs|songs|karaoke|forced/i.test(t.name||'')&&t.cues.length>=50);
+        const language=(s:string|undefined)=>{const rank=['en','ar'].indexOf(embeddedLanguage(s));return rank<0?9:rank;};
+        usable.sort((a,b)=>Number(/PGS|VOBSUB/.test(a.codec))-Number(/PGS|VOBSUB/.test(b.codec))||language(a.language)-language(b.language)||embeddedTrackRank(a.language,undefined,a.name)-embeddedTrackRank(b.language,undefined,b.name));
+        const references:VideoTimingTrack[]=[],seen=new Set<string>();let totalCues=0;
+        for(const track of usable){
+          const timeline=[...new Set(track.cues.map(c=>c.start/1000).filter(Number.isFinite))].sort((a,b)=>a-b);
+          const duration=track.durationSeconds;
+          if(timeline.length<50||timeline.at(-1)!-timeline[0]!<120||(duration&&timeline.at(-1)!-timeline[0]!<duration*.6))continue;
+          const reference:VideoTimingTrack={timeline,language:embeddedLanguage(track.language),...(/\b(?:sdh|cc|hoh|hearing)\b/i.test(track.name||'')?{sdh:true}:{}),...(track.durationsKnown?{cues:track.cues.map(c=>({start:c.start/1000,end:c.end/1000})).filter(c=>c.start>=0&&c.end>c.start)}:{})};
+          const identity=timingKey(reference);if(seen.has(identity))continue;
+          if(references.length>=64||totalCues+timeline.length>100000)continue;
+          seen.add(identity);references.push(reference);totalCues+=timeline.length;
+        }
+        if(references.length){
+          this.report({event:'video_timing_ready',stage:'index',mediaId:id,source:file.source,cues:totalCues,bytes:reader.bytesRead,elapsedMs:Date.now()-started});
+          const fps=usable.find(t=>t.fps)?.fps;
+          return {reference:{...references[0]!,...(references.length>1?{alternatives:references.slice(1)}:{}),source:'embedded',method:'mkv-index',bytesRead:reader.bytesRead,...provenance,...(fps?{fps}:{})}};
+        }
+        if(Date.now()>=deadline)return {reference:null,failure:{code:'timeout',retryable:true}};
+        stage='sample';
+        let skipped:number|undefined;
+        // Unindexed high-bitrate files cannot fit six sample windows in this
+        // request's budget; stop now and let a background read fill the cache.
+        const budget:SampleOptions=typeof reader.remainingBytes==='number'?{budgetBytes:reader.remainingBytes,onBudget:estimate=>{skipped=estimate;}}:{};
+        const sampled=this.options.sample?await this.options.sample(reader,head.url,head.size,deadline,budget).then(t=>t?[t]:null):await sampleTimingTracks(reader,head.url,head.size,deadline,budget);
+        if(skipped!==undefined){
+          failure={code:'sample_budget',retryable:false};
+          this.report({event:'video_timing_failure',stage:'sample',mediaId:id,source:file.source,code:failure.code,retryable:false,bytes:reader.bytesRead,elapsedMs:Date.now()-started});
+          if(trusted)this.scheduleBackground(config,file,origins,hint,id,skipped);
+          continue;
+        }
+        const sampledTracks=(sampled??[]).filter(t=>t.length>=50);
+        if(sampledTracks.length){this.report({event:'video_timing_ready',stage:'sample',mediaId:id,source:file.source,cues:sampledTracks.reduce((n,t)=>n+t.length,0),bytes:reader.bytesRead,elapsedMs:Date.now()-started});return {reference:{timeline:sampledTracks[0]!,...(sampledTracks.length>1?{alternatives:sampledTracks.slice(1).map(timeline=>({timeline}))}:{}),source:'embedded',method:'sampled',bytesRead:reader.bytesRead,...provenance}};}
+      }catch(error){failure=timingFailure(error);this.report({event:'video_timing_failure',stage,mediaId:id,source:file.source,elapsedMs:Date.now()-started,bytes:reader.bytesRead,...failure});}
+      finally{reader.close();if(!trusted)this.chargeUntrusted(config,reader.bytesRead);}
+    }
+    if(phase===0&&files.length&&files.every(file=>file.source==='torbox')&&config.streamAddons?.length&&Date.now()<deadline)files=await beforeDeadline(this.files({...config,torboxApiKey:undefined},hint,type,id),deadline,()=>[]);
+    else break;
+    }
+    this.report({event:'video_timing_failure',stage:'probe',mediaId:id,elapsedMs:Date.now()-started,...failure});
+    this.discovered.delete(this.key(config,hint,type,id));
+    return {reference:null,failure};
+  }
+  /** TorBox files only: a background read fills this connection's cache and counts toward sharing it (see keep). */
+  private scheduleBackground(config:Config,file:VideoFile,origins:string[],hint:RequestExtras,id:string,estimate:number):void{
+    if(file.source!=='torbox'||!(this.options.backgroundSampling??process.env.VIDEO_BACKGROUND_SAMPLING!=='false')||!hint.videoHash)return;
+    const key=this.scopedKey(config,hint),now=Date.now(),skip=(code:TimingFailure['code'])=>this.report({event:'video_timing_failure',stage:'sample',mediaId:id,source:file.source,code,retryable:false,bytes:estimate,background:true});
+    if(this.stored(config,hint)||this.backgroundKeys.has(key))return;
+    if((this.backgroundFailures.get(key)??0)>now)return;
+    if(estimate>BACKGROUND_SAMPLING.maxBytes){this.backgroundFailures.set(key,now+BACKGROUND_SAMPLING.retryAfterMs);return skip('read_budget');}
+    if(this.background.length>=BACKGROUND_SAMPLING.queue)return skip('queue_full');
+    this.backgroundKeys.add(key);
+    this.background.push(async()=>{
+      const day=new Date().toISOString().slice(0,10);if(this.backgroundDay.day!==day)this.backgroundDay={day,bytes:0};
+      if(this.backgroundDay.bytes+estimate>BACKGROUND_SAMPLING.dailyBytes){skip('read_budget');return;}
+      const started=Date.now(),deadline=started+BACKGROUND_SAMPLING.deadlineMs;
+      const reader=this.reader(file,origins,id,()=>'sample',deadline,Math.min(BACKGROUND_SAMPLING.maxBytes,Math.ceil(estimate*1.5)),BACKGROUND_SAMPLING.deadlineMs);
+      try{
+        const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
+        if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase())throw Object.assign(new Error('hash mismatch'),{code:'hash_mismatch'});
+        const options:SampleOptions={chunkBytes:BACKGROUND_SAMPLING.chunkBytes,probeTimeoutMs:BACKGROUND_SAMPLING.probeTimeoutMs,capWindows:true};
+        const tracks=((this.options.sample?await this.options.sample(reader,head.url,head.size,deadline,options).then(t=>t?[t]:null):await sampleTimingTracks(reader,head.url,head.size,deadline,options))??[]).filter(t=>t.length>=50);
+        if(!tracks.length)throw Object.assign(new Error('no usable tracks'),{code:'no_usable_tracks'});
+        this.keep(config,hint,{timeline:tracks[0]!,...(tracks.length>1?{alternatives:tracks.slice(1).map(timeline=>({timeline}))}:{}),source:'embedded',method:'sampled',bytesRead:reader.bytesRead,trusted:true,fingerprint:videoFingerprint(head.size,head.bytes,tail.bytes),videoSize:head.size});
+        this.report({event:'video_timing_ready',stage:'sample',mediaId:id,source:file.source,cues:tracks.reduce((n,t)=>n+t.length,0),bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true});
+      }catch(error){
+        this.backgroundFailures.set(key,Date.now()+BACKGROUND_SAMPLING.retryAfterMs);
+        while(this.backgroundFailures.size>1000)this.backgroundFailures.delete(this.backgroundFailures.keys().next().value!);
+        const code=(error as {code?:string}).code;
+        this.report({event:'video_timing_failure',stage:'sample',mediaId:id,source:file.source,...(code==='hash_mismatch'||code==='no_usable_tracks'?{code,retryable:false}:timingFailure(error)),bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true});
+      }finally{reader.close();this.backgroundDay.bytes+=reader.bytesRead;}
+    });
+    void this.drainBackground(key);
+  }
+  private async drainBackground(_key?:string):Promise<void>{
+    if(this.backgroundRunning)return;this.backgroundRunning=true;
+    try{while(this.background.length){const task=this.background.shift()!;try{await task();}catch{/* Reported inside the task. */}}}
+    finally{this.backgroundRunning=false;this.backgroundKeys.clear();}
+  }
+
+}

@@ -1,0 +1,826 @@
+/**
+ * Advertising-cue removal: provider banners (OpenSubtitles, osdb.link) and, near the edges, promotions
+ * and credits. The Wyzie banner goes wherever it is. Mixed cues keep their dialogue.
+ */
+import { createHash } from 'node:crypto';
+import { isAssContent } from './timestamps.js';
+
+/** First words after "by" / "ترجمة" that make a sentence, not a name ("Synced by tomorrow", "Ripped by a bear",
+ *  "Subtitles by default", "ترجمة هذه الرسالة صعبة"). Text after plainText() (no diacritics, أإآ → ا). */
+/** A word in any letter case, for patterns that must stay case-sensitive elsewhere ("Synced" / "SYNCED"). */
+const anyCase=(word:string)=>word.replace(/[a-z]/g,c=>`[${c}${c.toUpperCase()}]`);
+/** Stop words count only in lowercase: in a sentence the word after "by" is lowercase ("Translated by someone"),
+ *  a capitalised one is a name or handle ("Subtitles by Someone"). */
+const LATIN_STOP=String.raw`(?:the|a|an|this|that|these|those|my|your|his|her|our|their|its|me|you|him|us|them|it|one|someone|somebody|anyone|anybody|everyone|everybody|nobody|no|none|people|men|women|experts|professionals|volunteers|hand|default|force|accident|mistake|design|law|god|far|nature|machine|computer|phone|satellite|radio|now|then|tomorrow|tonight|today|yesterday|noon|midnight|morning|evening|night|next|last|end|time|myself|yourself|himself|herself|itself|ourselves|themselves|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|July|September|October|November|December|surprise|google|Google|committee|[Dd]ad|[Dd]addy|[Mm]om|[Mm]ommy|[Mm]um|[Mm]ummy|[Mm]a|[Pp]a|[Pp]apa|[Mm]ama|[Gg]randpa|[Gg]randma|[Gg]ranny|[Gg]randmother|[Gg]randfather|[Mm]other|[Ff]ather|[Uu]ncle|[Aa]unt|[Aa]untie|[Ss]ir|[Mm]adam|[Mm]a'am|[Dd]octor|[Cc]aptain|[Cc]oach|[Ss]arge|[Ss]ergeant|[Cc]olonel|[Gg]eneral|[Mm]aster|[Bb]oss|[Hh]oney|[Bb]aby|[Ss]on|[Gg]od|[Ll]ord|[Jj]esus)\b`;
+const ARABIC_STOP=String.raw`(?:هذه|هذا|هذي|ذلك|تلك|هؤلاء|كل|بعض|غير|من|في|فى|على|عن|الى|ما|لا|لم|لن|هي|هو|انا|انت|نحن|هم|كان|كانت|الرسال\S*|الكلام|النص\S*|الكتاب|الجمل\S*|الكلم\S*|اللغ\S*|الاسم|لاحقا|غدا|الان|اليوم|قريبا)(?:\s|$)`;
+/** Ambiguous credit and promotion cues are only stripped near the opening or ending. */
+const INTRO_WINDOW_SECONDS = 30;
+const OUTRO_WINDOW_SECONDS = 90;
+/** Credit cards sit later than ads: after a cold open (40-120 s in a scan of 3,978 cached files, 2026-11-13) and before
+ *  a post-credit scene. A tenth of the runtime, at least the ad windows and at most 150 s / 300 s. */
+const CREDIT_INTRO_MAX_SECONDS = 150;
+const CREDIT_OUTRO_MAX_SECONDS = 300;
+
+const AD_PATTERNS: RegExp[] = [
+  /opensubtitles/i,
+  /osdb\.link/i,
+  /subscene/i,
+  /subdl\.com/i,
+  /addic7ed/i,
+  /yifysubtitles/i,
+  /\bsubtitles?\s+(from|downloaded)\b/i,
+  /watch\s+online\s+movies/i,
+  /\bapi\.OpenSubtitles\.org\b/i,
+  /support\s+us\s+and\s+become/i,
+  /advertise\s+your\s+product/i,
+  /\b(?:www\.)?(?:fb|facebook|instagram|twitter|x)\.(com|net|org|link|io)\b/i,
+  /\bwww\.[a-z0-9-]+\.(com|net|org|link|io)\b/i,
+  /premium\s+member/i,
+  /\bencoded?\s+by\b/i,
+];
+
+const WYZIE_AD_PATTERNS = [
+  /\b(?:store|www)\.wyzie\.io\b/i,
+  /\byou['’]re on the free plan\..{0,160}unlock every source/i,
+];
+/** Download-site banners, removed wherever they are (YTS/YIFY put them in the first seconds). Text after plainText(). */
+const SITE_AD_LINES = [
+  /^(?:[-–—*|=~•·]\s*)*(?:https?:\/\/)?(?:www\.)?addic7ed\.com\/?(?:\s*[-–—*|=~•·])*$/i,
+  // OpenSubtitles' Arabic VIP banner: the line above its URL ("ادعمنا وكن عضوا VIP") stayed in 18 files (2026-11-15).
+  /^ادعمنا\s+وكن\s+عضو[اي]?\s*vip\b/i,
+  /\bopensubtitles\.(?:org|com)\b/i,
+  /\byts\.(?:mx|bz|am|lt|ag|rs|do|pm|ms)\b/i,
+  /(?:الموقع\s+الرسمي\s+لافلام|موقع\s+افلام)\s+yify/i,
+  /\bdigi\s*movies\b/i,
+  /^للحصول\s+على\s+معلومات\s+حول\s+احدث\s+عنوان\s+الموقع/,
+  // tvsubtitles.net appends its banner as cue 9999 with a damaged time ("00:00:0,500"); Podnapisi signs its files.
+  /\btvsubtitles\.net\b/i,
+  /\bpodnapisi\.net\b/i,
+  /^original\s+by\s+\S+.*addic7ed\.com/i,
+  /^for\s+www\.addic7ed\.com\.?$/i,
+  // OpenSubtitles' own banners, which it also injects mid-file (they used to go only near the edges).
+  /\bosdb\.link\b/i,
+  /^advertise\s+your\s+product\s+or\s+brand\s+here\b/i,
+  /^support\s+us\s+and\s+become\s+vip\s+member\b/i,
+  /^help\s+other\s+users\s+to\s+choose\s+the\s+best\s+subtitles\b/i,
+  /^please\s+rate\s+this\s+subtitle\s+at\b/i,
+  /^watch\s+online\s+movies\s+and\s+series\s+for\s+free\b/i,
+];
+/** Credit lines no character says, removed wherever they are (seen mid-file in 2,413 cached Arabic files, 2026-10-31):
+ *  rip/sync/quote credits, team pages, handles, rights notices and decorated sign-offs. Text after plainText(). */
+const CREDIT_ANYWHERE_LINES = [
+  /^retail\s+by\s*[:：]/i,
+  /سحب\s*و\s*تعديل|سحب\s+الترجمة\s*[:：]/,
+  /\bosn\+?\s*ترجمة|ترجمة\s*[|:：]*\s*osn\b/i,
+  /^(?=.*[@A-Za-z0-9_]{3,}).*حسابي\s+(?:في|على)\s+(?:اكس|تويتر|انستا\S*|تيك\s*توك|تلجرام|تيليجرام)/,
+  /^(?=.*(?:[©@]|www\.|[A-Za-z]{3,})).*جميع\s+الحقوق\s+محفوظة/,
+  /^ترجمة\s+فريق\s+\S+(?:\s+\S+)?\s*\(|\bt\.me\/\w+/i,
+  /مقدمة\s+لكم\s+من\s+فريق/,
+  // The combined card "NETFLIX : الترجمة  D.LUFFY :تعديل التوقيت"; a lone timing line mid-film stays.
+  /^(?=.*الترجمة\s*[:：]|.*[:：]\s*الترجمة)(?=.*تعديل\s+التوقيت).*$/,
+  /^(?:تمت\s+)?(?:ال)?مزامنة\s+و\s*(?:ال)?تصحيح(?:ات)?\s+(?:بواسطة|من\s+قبل)/,
+  /الاقتباس\s*[|،,و]\s*(?:ال)?مراجعة/,
+  /من\s+السهل\s+ترجمات\s+المزامن|easy\s+subtitles\s+synchroni[sz]er/i,
+  /^[=*×~-]*\s*ترجمة\s*و\s*تدقيق\s*[=*×~-]/,
+  /^[*~=]+\s*(?:مع\s+تمنيات[يى]\s+ب)?مشاهدة\s+ممتعة\s*[*~=]+$|مع\s+تمنيات[يى]\s+بمشاهدة\s+ممتعة|^(?=.*[A-Za-z]{3,})[\w\s.@-]*مشاهدة\s+ممتعة[\w\s.@-]*$/,
+];
+/** A name wrapped in decoration (=حيدر المدني-د.شذى=) that sits in a cue with one of those credits. */
+const DECORATED_NAME = /^[=*×~|#\s-]+[^=*×~|#\n]{2,60}[=*×~|#\s-]+$/;
+const SOCIAL_CREDIT = /^(?:(?:my|our)\s+(?:facebook|instagram|telegram|youtube|tiktok|twitter)\s+(?:page|profile|channel)|(?:follow|subscribe to|visit|like)\s+(?:me|us|my page|our page)\s+on\s+(?:facebook|instagram|telegram|youtube|tiktok|twitter)|(?:صفحتي|صفحتى|صفحتنا|قناتي|قناتنا)\s+(?:الرسمية\s*)?(?:على\s+)?(?:الفيس\s?بوك|فيس\s?بوك|فيسبوك|تليجرام|تيليجرام|يوتيوب|انستغرام|انستجرام)|(?:صفحتي|صفحتى|صفحتنا)\s+الرسمية)(?:\s*[:：|.\-]|\s*$)/i;
+const SOCIAL_ATTRIBUTION = /^[\p{L}\p{M} .’'&-]{2,100}\s+(?:subtitles|translations)\s*[.!]?$/iu;
+const TIMING_CREDIT = /^تعديل\s+(?:التوقيت|و\s*توقيت)(?:\s*[:：|\-]|\r?\n|\s*$|\s+(?:بواسطة|من\s+قبل))/;
+
+/** Outside the opening and closing minutes a credit is removed only when it is signed like one. */
+const CREDIT_SIGNATURE = /\|\||[@©#]|<font[^<>]*color/i;
+/** A heading that ends in "من قبل" ("تمت هذه الترجمة من قبل"); text after plainText(). */
+const MIN_QABL_HEADING = /^(?!.*(?:^|\s)(?:لم|لا|لن|ما)\s)(?:تمت?\s+)?(?:اعاد[ةه]\s+)?(?:هذه\s+)?(?:ال)?(?:ترجم|تعديل|توقيت|مزامن|تدقيق|مراجع|تترات|ضبط)\S*(?:\s+\S+){0,3}?\s+من\s+قبل\s*[:：]?$/m;
+/** "من قبل" alone is "before" in speech: a signature only with a colon or closing a credit heading. */
+const CREDIT_SIGNATURE_WORDS = { test: (plain: string) => /بواسطة|من\s+قبل\s*[:：]/.test(plain) || /من\s+قبل/.test(plain) && MIN_QABL_HEADING.test(plain) };
+const RELEASE_TIMING_CREDIT = /^syn(?:c|ch)(?:ed|roni[sz]ed)\s+for\s+(?:(?:the|a)\s+)?(?:[\w.-]+\s+){0,4}version\s*[:：-]/i;
+
+/** Addresses that are screen text in a story, not a release's signature: government, school and army sites and a few
+ *  household names. A lookahead placed after a whole-line address pattern has seen "www" (so speech never scans it). */
+const STORY_SITE=String.raw`(?![^\n]*\.(?:gov|mil|edu|int)(?:\.[a-z]{2})?\b)(?![^\n]*\b(?:google|wikipedia|amazon|apple|microsoft|youtube|nasa|fbi|cia|whitehouse|bbc|cnn|nytimes)\.(?:com|org|gov|co)\b)`;
+/** Explicit attribution lines observed in the November 9 audit. These are removed line by line,
+ * even outside the edge windows; a credit must never consume dialogue elsewhere in its cue. */
+const EXPLICIT_CREDIT_LINES = [
+  /^(?:re-)?sync(?:ed|hroni[sz]ed)?\s+(?:and\s+)?correct(?:ed|ions)?\s+by\s+\S/i,
+  /^(?:ال)?ترجمة(?:\s*و\s*(?:ال)?مراجعة)?\s+بواسطة\s+\S/,
+  /^تمت\s+الترجمة(?:\s+الى\s+\S+)?\s+بواسطة\s+\S/,
+  /^ترجمة\s+الحوار\s+بواسطة\s*[:：]\s*$/,
+  /^تم\s+تعديل\s+ترجمة\s+هذه\s+الحلقة\s+بواسطة\s+مستخدم\s+يوتيوب\s+\S/,
+  // A colon and a short attribution, rather than arbitrary dialogue containing "translation".
+  /^ترجمة\s*[:：]\s*[\p{L}\p{M}\p{N}_.@-]+(?:\s+[\p{L}\p{M}\p{N}_.@-]+){0,4}$/u,
+  /^رجاء\s+دعمي\s+عل[ىي]\s+اليوتيوب\s+لاجل\s+استمراري\s+في\s+الترجمة(?:\s|$)/,
+  ...CREDIT_LINES_20261111(),
+];
+/** Credit shapes that still got through in a scan of 3,600 cached downloads (2026-11-11). Each is a whole line
+ *  in a shape dialogue does not take ("Let's sync up.", "a Twitter panty-flasher" and "ترجمة" in speech stay). */
+function CREDIT_LINES_20261111():RegExp[] {
+  const mail=String.raw`[\w.+-]+@(?:yahoo|hotmail|gmail|outlook|live|msn|aol|ymail|windowslive|masrawy|icloud|rocketmail)\.[a-z.]{2,8}`;
+  const handle=String.raw`[\w.@-]+`;
+  return [
+    // 1. sync and correction credits: "&", commas, "Sync by", "Synchro:", "Extracted & Re-sync By:"
+    /^(?:re-?)?sync(?:ed|hro(?:ni[sz]ed)?)?\s*(?:&|and|,)\s*(?:(?:re-?)?correct(?:ed|ions?)|transcript)\s*(?:by\b|[:：])\s*[:：]?\s*\S/i,
+    new RegExp(String.raw`^(?:${anyCase('re')}-?)?${anyCase('sync')}(?:${anyCase('ed')})?\s+${anyCase('by')}\s*[:：]?\s*(?!${LATIN_STOP})${handle}(?:\s+${handle})?(?:\s*,\s*${anyCase('correct')}(?:${anyCase('ed')}|${anyCase('ions')})\s+${anyCase('by')}\s+${handle}(?:\s+${handle})?)?[\s=~*-]*$`),
+    /^synchro\s*[:：]\s*\S/i,
+    /^extracted\s+(?:(?:&|and)\s*re-?sync(?:ed)?\s+)?by\s*[:：]\s*\S/i,
+    /^ripped\s+(?:&|and)\s+synced\s+by\s+\S/i,
+    /^translat(?:ed|ing)\s*(?:&|and)\s*(?:edited|synced|time\s+modifying)\s+by\s*[:：]?\s*\S/i,
+    // 2. English caption-house cards
+    /^closed[- ]captioned\s+by\s+\S/i,
+    /^subtitles?\s*\((?:english\s*)?(?:sdh|cc)\)\s*[:：]\s*\S/i,
+    /^visiontext\s+subtitles?\s*[:：]\s*\S/i,
+    /^original\s+subtitles?\s+by\s+\S/i,
+    /^subtitles?\s+translation\s+by\s*[:：]?\s*\S/i,
+    new RegExp(String.raw`^subtitles?\s*[:：]\s*${handle}$`,'i'),
+    /^english\s+sdh$/i,
+    /\benglish\s+srt\s+subtitles\b/i,
+    // 3. handles, mail addresses and profile links on a line of their own
+    /^twitter(?:\s*x)?\s*[:：]\s*@?[\w.]+(?:\s+facebook\s*[:：]\s*[\w.]+)?$/i,
+    new RegExp(String.raw`(?:^|\s)e-?mail\s*[:：]\s*[\w.+-]+@[\w-]+\.[\w.]+$`,'i'),
+    new RegExp(String.raw`^(?=.{0,160}$)(?!.*\b(?:is|my|your|me|send|write|at|it's)\b)(?:\S+\s+){0,6}${mail}[\s*$A-Za-z_-]*$`,'i'),
+    /^(?:https?:\/\/)?(?:www\.)?(?:facebook|fb|twitter|x|instagram)\.com\/[\w.-]+\/?$/i,
+    /^(?=.{0,200}$).*\b[\w-]+\.blogspot\.com\b/i,
+    /^https?:\/\/[\w.-]+\.[a-z]{2,6}\/?\s*=-/i,
+    /^(?=.*(?:https?:\/\/|www\.|\.com\b)).*\bproudly\s+presents\s*$/i,
+    // 4. site and forum banners
+    new RegExp(String.raw`^(?:https?:\/\/)?(?=www\.)${STORY_SITE}www\.[\w-]+\.(?:com|net|org|co|tv|cc|info)\/?$`,'i'),
+    /^morehdmovies\b/i,
+    /\b(?:eqla3|arbcinema|cimaclub|awafim|arbwarez|my-subs)\.(?:com|tv|co|net)\b/i,
+    /منتد[ىي]\s.{0,60}ستار\s*تايمز/,
+    /^تم\s+(?:التنزيل|التحميل)\s+من(?:\s+(?:موقع\s+)?\S*(?:www\.|\.[a-z]{2,4}\b|rarbg|yify|yts)\S*.*)?$/i,
+    // 5. Arabic translator cards
+    /^ترجم[ةه]\s*و\s*(?:تعديل|تدقيق|مراجعة|تنفيذ|اعداد)\s*(?:[:：=|]\s*\S|["“«])/,
+    /^ترجم[ةه]\s*\|\s*\S/,
+    /^تمت\s+الترجم[ةه]\s+(?:في|فى)\s+معامل(?:\s|$)/,
+    /^[A-Za-z0-9_.@-]+(?:\s+[A-Za-z0-9_.@-]+){0,2}\s*[:：,،]*\s*(?:ترجم[ةه](?:\s*و\s*(?:تنفيذ|اعداد|تعديل|تدقيق))?|تعديل\s+(?:ال)?توقيت|تمت\s+الترجم[ةه]\s+بواسطة)(?:\s*[:：]|\s*$|\s+[A-Za-z0-9_.@:\/-])/,
+    /^قام\s+ب(?:الترجم[ةه]|التعديل|ضبط\s+(?:ال)?توقيت)\s*(?:[:：]|لهذه\s+النسخ[ةه])/,
+    /^(?:ال)?اصلاح\s*و\s*(?:ال)?مزامن[ةه]\s+(?:بواسطة|من\s+قبل)/,
+    /^ترجم[ةه]\s+الشارت(?:ين|ات|[ةه])(?:\s*[:：].*)?$/,
+    /^ترجم[ةه]\s*\([^()\n]{2,40}\)\.?$/,
+    /\(\(\s*ترجم[ةه]\s*[:：]/,
+    /^\(?ترجم[ةه]\s*[:：]\s*\(/,
+    /^ترجم[ةه]\s+حصري[ةه]\s+(?:ل|من(?:\s|$))/,
+    /^تم\s+تعديل\s+(?:ال)?ترجم[ةه]\s+بواسطة/,
+    /^(?:ال)?ترجم[ةه]\s*و\s*ضبط\s+(?:ال)?توقيت\s*[:：]/,
+    /^فريق\s+\S+(?:\s+\S+)?\s+للترجم[ةه]\s*[:：]?\s*(?:يقدم(?:\s+لكم)?(?:\s.*)?)?$/,
+    // official dubbing houses
+    /^(?:تمت\s+)?(?:ال)?ترجم[ةه]\s+(?:بواسطة\s+)?(?:المؤسس[ةه]\s+العربي[ةه]\s+للانتاج|كابتيفيت\s+ارابيا|استوديو\s+\S+)/,
+    // 6. the Netflix series card
+    /^(?:مسلسلات|مسلسل|افلام|فيلم)\s+netflix(?:\s+(?:ال)?اصلي[ةه]?)?$/i,
+  ];
+}
+const LINES_20261113=CREDIT_LINES_20261113();
+const LINES_20261115=CREDIT_LINES_20261115();
+/** Every 2026-11-15 shape needs one of these. */
+const LINES_20261115_TOKEN=/\bby\b|تزامن|بواسطة|من\s+قبل|fb\s*\/|facebook\s*\/|edited|ترجم|تدقيق|مراجع|مزامن|توقيت|تعديل|زورون|مدون|شكر|sync|subs?\b|subs|fansub|anime|manga|blog|wordpress|translat|caption|modification|yyets|dvd4arab|\.info\b|[:：]/i;
+/** A "<verbs> by <names>" credit. With only verbs speech uses too, the line also needs a credit's shape: "By" in
+ *  capitals, a colon, two names joined, a handle ("ThreeSixes", "AL-Saied", "Milan_97") or one lowercase word that is not
+ *  a plural ("actumaxime", "moob"; "Corrected by teachers" stays). "Corrected by Dad" and "Edited by Maxwell Perkins" stay. */
+function byCredit(shape:RegExp,creditVerb:RegExp,join:RegExp):{test(text:string):boolean} {
+  return {test(text){
+    const m=shape.exec(text);
+    if(!m)return false;
+    const [,verbs,by,colon,names]=m as unknown as [string,string,string,string,string];
+    if(creditVerb.test(verbs)||by!=='by'||colon||join.test(names))return true;
+    return /[\d_@]|\p{L}[-.]\p{L}|\p{Ll}\p{Lu}|\p{Lu}{2}/u.test(names)||/^\p{Ll}{4,}$/u.test(names)&&!/s$/.test(names);
+  }};
+}
+/** Shapes that still got through in a scan of 3,633 cached downloads (2026-11-15), each one a line no character says. */
+function CREDIT_LINES_20261115():Array<{test(text:string):boolean}> {
+  const latin=String.raw`[A-Za-z0-9_.@'-]+(?:\s+[A-Za-z0-9_.@'()-]+){0,3}`;
+  const arabicName=String.raw`[\u0621-\u064a]+(?:\s+[\u0621-\u064a.]+){0,3}`;
+  const domain=String.raw`(?:https?:\/\/)?(?:www\.)?[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|info|tv|me|cc|co|fr|tr|io)\b`;
+  // One shape for every credit verb: "<verb(s)> by[:] <up to 4 names of up to 4 words, joined by & and , / +>".
+  // Not when the first word after "by" makes a sentence (LATIN_STOP) or the line ends like one.
+  // Verbs only a credit uses ("Synced by", "Subtitles by"), and verbs speech uses too ("Corrected by Dad",
+  // "Edited by Maxwell Perkins", "Translated by Grandpa"): those need a credit's shape as well (see byCredit).
+  const creditVerbs=['synchronised','synchronized','synched','synced','sync','synchro','ripped','subtitled','subtitles','subtitle','subs','corrections','captioned','captions','transcripts','transcript','retimed'];
+  const speechVerbs=['translated','corrected','correction','edited','encoded','transcribed'];
+  const verb=String.raw`(?:${anyCase('re')}-?)?(?:${[...creditVerbs,...speechVerbs].sort((a,b)=>b.length-a.length).map(anyCase).join('|')}|${anyCase('colored')}\s+${anyCase('hi')}|${anyCase('coloured')}\s+${anyCase('hi')})`;
+  const token=String.raw`[\p{L}\p{N}_.@'’()\[\]-]+`,name=String.raw`(?!${LATIN_STOP})${token}(?:\s+${token}){0,3}`;
+  const join=String.raw`\s*(?:&|\b${anyCase('and')}\b|,|\+|\/|\|)\s*`;
+  const arabicVerb=String.raw`(?:ال)?(?:ترجم[ةه]|مزامن[ةه]|تدقيق|مراجع[ةه]|تنسيق|(?:تعديل|ضبط)\s+(?:ال)?توقيت)`;
+  const arabicCardName=String.raw`(?!${ARABIC_STOP})(?:(?:د|م)\s*\.\s*|(?:ال)?(?:دكتور|مهندس)\s+)?(?!ال)[\p{L}\p{N}_.@'-]+(?:\s+(?![&!-])[\p{L}\p{N}_.@'-]+){0,3}`;
+  const arabicCardJoin=String.raw`\s*(?:&|!|،|,|\+|\/|\||-|\sو\s*)\s*`;
+  const creditName=String.raw`(?!${ARABIC_STOP})${token}(?:\s+${token}){0,3}`,arabicJoin=String.raw`\s*(?:&|،|,|\+|\/|\||-|\sو\s*)\s*`;
+  return [
+    byCredit(new RegExp(String.raw`^(?=.{0,100}$)(?![^\n]*[.?!؟…,،;]$)(${verb}(?:\s*(?:,|&|${anyCase('and')}|\+|\/)\s*${verb}){0,3})\s+(${anyCase('by')})\s*([:：]?)\s*(${name}(?:${join}${name}){0,3})\s*$`,'u'),
+      new RegExp(String.raw`(?:^|[^\p{L}])(?:${anyCase('re')}-?)?(?:${creditVerbs.map(anyCase).join('|')}|${anyCase('colored')}|${anyCase('coloured')})(?!\p{L})`,'u'),new RegExp(join)),
+    // Arabic: "مزامنة: محمد علي", "تدقيق: محمد علي", "ترجمة: محمد & علي", "مزامنة بواسطة محمد و علي". "من قبل" needs a
+    // colon: without one it is "by" in speech too ("مراجعة من قبل الطبيب").
+    new RegExp(String.raw`^(?=.{0,100}$)(?![^\n]*[.?!؟…]$)${arabicVerb}(?:\s*و\s*${arabicVerb}|\s*و\s*(?:ال)?تعديل){0,3}\s*(?:[:：]|\sبواسطة\s*[:：]?|\sمن\s+قبل\s*[:：])\s*${creditName}(?:${arabicJoin}${creditName}){0,4}\s*$`,'u'),
+    // Card labels that are words in speech too ("إعداد: محمد علي", "توقيت: محمد علي", "تحرير: محمد"): a colon only.
+    new RegExp(String.raw`^(?=.{0,100}$)(?![^\n]*[.?!؟…]$)(?:ال)?(?:اعداد|توقيت|تعديل|تصحيح|تحرير|تنقيح|استخراج|سحب)(?:\s*و\s*(?:${arabicVerb}|(?:ال)?(?:اعداد|توقيت|تعديل|تصحيح|تحرير|تنقيح|استخراج|سحب))){0,3}\s*[:：]\s*(?![\p{N}])${creditName}(?:${arabicJoin}${creditName}){0,4}\s*$`,'u'),
+    // "ترجمة وتعديل محمد النعيمي & د.علي طلال & فؤاد الخفاجي": the double heading followed straight by names (unsigned,
+    // mid-film). A name does not start with "ال" ("ترجمة وتعديل النصوص"), except a title ("الدكتور علي").
+    new RegExp(String.raw`^(?=.{0,120}$)(?![^\n]*[.?!؟…،,]$)ترجم[ةه]\s*و\s*(?:ال)?(?:تعديل|تدقيق|مراجع[ةه]|تنسيق|توقيت|اعداد|تنفيذ)\s+${arabicCardName}(?:${arabicCardJoin}${arabicCardName}){0,4}\s*$`,'u'),
+    // A translation-language card and its sync line: "ترجمة إلى اللغة التركية و" / "التزامن ufukbaba"
+    /^ترجم[ةه]\s+(?:الى|ل)\s*(?:ال)?لغ[ةه]\s+\S+(?:\s+و)?$/,
+    /^(?:ال)?تزامن\s+[A-Za-z0-9_.@-]+$/,
+    // 1. sync credits with a colon and a longer name: "Synced by: George Samir Gerges"; release resyncs
+    new RegExp(String.raw`^(?:re-?)?synced\s+by\s*[:：]\s*${latin}\s*$`,'i'),
+    /^(?:web[-\s]?dl|web[-\s]?rip|blu-?ray|hdtv)\s+(?:re-?)?sync(?:ed)?\s+(?:by\s+)?[\w.@-]+$/i,
+    /^synced\s+with\s+subcake\b/i,
+    /^captioning\s+(?:sponsored|provided|made\s+possible)\s+by\b/i,
+    /^time\s+modification\s*[:：]/i,
+    /^translated\s+by\s*[:：]\s*\S/i,
+    /^(?:edited|re-?synced|edited\s*(?:&|and)\s*re-?synced)\s+by\s*[:：]\s*\S/i,
+    /^(?:fb|facebook)\s*\/\s*[\w.]+(?:\s|$)/i,
+    /^ترجم[ةه]\s*@\s*translated\s+by\s*@?$/i,
+    /\byyets\.net\b|\bdvd4arab\b|\bover-blog\.com\b|\b[\w-]+\.wordpress\.com\b/i,
+    // 2. fansub and subtitle-site domains ("ArabicSubs.com", "H-fansubs.com", "manga-sekai.com", "www.sub-way.fr")
+    new RegExp(String.raw`(?:^|[\s(\[|~=-])(?:https?:\/\/)?(?:www\.)?[\w-]*(?:subs?|fansubs?|anime|manga)[\w-]*\.(?:com|net|org|info|tv|me|cc|fr|tr)\b`,'i'),
+    // 3. "visit us" lines with a site or page: "Www.Suzaku-V.Info :زورونا للمزيد من اعمالنا", "زوروني بالمدونة الخاصة بترجماتي"
+    /زورون[يا]\s+(?:ب|على\s+|في\s+)?(?:ال)?(?:مدون|صفح|قنا|موقع)|زورونا\s+للمزيد|^blog\s*[:：]/,
+    new RegExp(String.raw`${domain}\s*[:：]\s*(?:مدونت[يا]|مدونتنا|موقعنا|موقعي|صفحتي|صفحتنا|قناتي|قناتنا)\s*$`,'i'),
+    /^(?:النص|السكربت)\s*[:：]\s*[\w.-]+\.(?:net|com|org)$/,
+    // 4. right-to-left cards that put the label last: "Sato :تدقيق", "@Shadow95subs :تويتر", "CAPA & جوج :ترجمة وتدقيق"
+    new RegExp(String.raw`^@?${latin}\s*[:：]\s*(?:تدقيق|مراجع[ةه]|تعديل|تويتر|انستقرام|انستغرام|انستا|فيسبوك|فيس\s?بوك|تليجرام|تلجرام)$`),
+    /[:：]\s*ترجم[ةه]\s*و\s*(?:تدقيق|تعديل|مراجع[ةه])$/,
+    // 5. Arabic card lines: headings that end in "بواسطة", thanks to the translator, "presented by" team lines
+    // "من قبل" is also "before" ("عند مراجعة ملفات قضاياهم من قبل", "لم أرَ هذا التعديل من قبل"): there the credit
+    // word must open the line, and a negation means speech.
+    /^(?!.*(?:^|\s)(?:لم|لا|لن|ما)\s)(?=.*(?:ترجم|تعديل|توقيت|مزامن|تدقيق|مراجع|تترات))[^.?!؟…،,]{0,80}\sبواسطة\s*[:：]?$/,
+    MIN_QABL_HEADING,
+    /^مع\s+(?:جزيل\s+)?الشكر\s+(?:لل|الى\s+(?:ال)?)مترجم/,
+    /(?:ال)?ترجم[ةه]\s+مقدم[ةه]\s+(?:لكم\s+)?(?:من|بواسطة)|(?:ال)?ترجم[ةه]\s+لصالح\s+(?:ال)?فريق/,
+    /ترجم[ةه]\s*\(?\s*copyright\b/i,
+    /(?:التدقيق|المراجع[ةه])\s+لل?ترجم[ةه]/,
+    /^(?:تدقيق|مراجع[ةه](?:\s+نهائي[ةه])?(?:\s*و\s*تعديل)?)\s*[:：]\s*[A-Za-z0-9_.@-]+(?:\s+[A-Za-z0-9_.@-]+){0,2}$/,
+    /^تعديل\s+و\s*مزامن[ةه]\s+(?:ال)?توقيت\s*[:：]/,
+    /مزامن[ةه]\s*[،,]?\s*تم\s+تصحيحها\s+بواسطة/,
+    // 6. a Latin signature before the credit: "MAX PAiN .قام بالترجمة: …", "Aimad Beddouza ترجمة عماد بدوزة"
+    new RegExp(String.raw`^${latin}\s*[.:：,،]*\s*قام\s+ب(?:الترجم[ةه]|التعديل|المراجع[ةه]|ضبط\s+(?:ال)?توقيت)\s*[:：]`),
+    new RegExp(String.raw`^[A-Za-z]+(?:\s+[A-Za-z]+){0,2}\s+ترجم[ةه]\s+${arabicName}$`),
+  ];
+}
+const LINES_20261116=CREDIT_LINES_20261116();
+/** Every 2026-11-16 shape needs one of these. */
+const LINES_20261116_TOKEN=/heat\s*down|pepars|egy\s*translator|titrafilm|transperfect|fast\s+titles|visiontext|captionmax|sky\s*access|subtit|translat|sync|correct|encode|repair|extract|ripped|preuzeto|gabung|cardroom|filetranslator|donate|viki\.com|irc\.|www|@|©|ترجم|مترجم|توقيت|مزامن|تايبست|استخراج|سحب|المستخدمين|استمتعت|مشاهد|متابع|حقوق|حصر|لمزيد|احدث|لطلب|تنزيل|تحميل|موقع|منتد|قنا[ةه]|زور|اهداء|انتظرونا|تلگرام|اینستاگرام|ترجمه|بررسی|west\w*\s+art|[:：]/i;
+/** Shapes that still got through in a scan of 3,573 prod downloads fetched since the 95f3074 deploy (2026-11-16),
+ *  English ones included: those are AI sources, and a credit left in one comes back translated into Arabic. */
+function CREDIT_LINES_20261116():RegExp[] {
+  const latin=String.raw`[A-Za-z0-9_.@'-]+(?:\s+[A-Za-z0-9_.@'()-]+){0,3}`;
+  const deco=String.raw`[™»«☆★✦⟡♥|\s]`;
+  return [
+    // 1. download sites, apps and gambling ads, wherever they are
+    // HeatDown is a download site; "turn the heat down" is speech: only the name alone on its line, or its address.
+    /^[-=~.:\s>]*heat\s*down(?:\.com)?[-=~.:\s<]*$|\bheatdown\.com\b|^pepars\b|\begy\s*translator\b/i,
+    /\banimanga\.gen\.tr\b|\bmovieddl\b|\bforom\.com\b|\bsous-titres\.eu\b|\buksubtitles\.ru\b|\bmissax\.com\b|\bfilmkio\b|\b4us\.tv\b/i,
+    /^[-=~.:\s>]*(?:for\s+)?(?:www\s*\.\s*)?addic7ed\s*\.\s*com[-=~.:\s<]*$|\bopen-subtitles\b|simplefiletranslator|support\s+us\s+and\s+donate|^gabung\s+sekarang\b|\bamericascardroom\b|\bwest\w*\s+art\s+tv\b|@\s*viki\.com\b|@irc\.[\w-]+\.net\b|\bpreuzeto\b/i,
+    // a line that is only a web address ("www. addic7ed .com", "-=www.ydy.com/bbs=-", ".:: FilmKio.Com ::."), not
+    // screen text in the story ("www.fbi.gov")
+    new RegExp(String.raw`^[-=~.:\s>]*(?=www)${STORY_SITE}(?:www\s*\.\s*)[\w-]+(?:\s*\.\s*[\w-]+)+(?:\/\S*)?[-=~.:\s<]*$`,'i'),
+    // a line that is only an e-mail address, decoration allowed ("::nlsinh@gmail.com::", "[r3mi_mk@wp.pl]")
+    /^[^\s@]*[\w.+-]+@(?:gmail|hotmail|yahoo|outlook|live|ymail|aol|icloud|protonmail|proton|skype|wp|iboon|mail)\.(?:com|net|pl|me|ru)[\])}:<>=~|]*$/i,
+    // OpenSubtitles' banner after machine translation; site promos in Arabic
+    /(?:ساعد|مساعد[ةه])\s+(?:ال)?مستخدمين\s+(?:ال)?اخرين\s+(?:في\s+|على\s+|ل)?اختيار\s+افضل\s+(?:ال)?ترجمات/,
+    /^لتحميل\s+(?:ال)?ترجمات\s*[،,]?\s*يرجى|^هل\s+تريد\s+ترجمات\s+لاي\s+فيديو|^قم\s+بتنزيل\s+(?:ال)?افلام/,
+    /^للحصول\s+على\s+احدث\s+(?:ال)?(?:اصدارات|افلام|مسلسلات)|^لمشاهد[ةه]\s+احدث\s+(?:ال)?(?:افلام|مسلسلات)|^لمزيد\s+من\s+(?:ال)?ترجمات|^لطلب\s+(?:ال)?ترجمات/,
+    /زور(?:وا|ا|و|ونا)\s+صفحت(?:ي|نا)|لا\s+تنس[ىي]?\s+زيارتنا|^مقدم[ةه]\s+من\s+موقع\s+\S|قنا[ةه]\s+(?:ال)?ترجم[ةه]\s*[:：]?\s*\S|^\S+\.(?:team|com|net)\s+من\s+موقع$|(?:ال)?ترجم[ةه]\s+تقديم\s+موقع/i,
+    // 2. studio and fansub credits in English
+    /^subtitling\s*[:：]\s*\S|^subtitling\s+[A-Z][A-Z0-9 .&-]+$|^visiontext\s+subtit|\bcaptionmax\b|\bsky\s+access\s+services\b|\btitrafilm\b|\btransperfect\s+media\b|\bfast\s+titles\s+media\b/i,
+    /^[Ss]ubtitles\s*[:：]\s*[A-Z][\w.'-]*(?:\s+[A-Z][\w.'-]*){0,3}$/,
+    /^\S+\s+ل\s+addic7ed\.com\.?$|مزامن[ةه]\s*[،,]\s*صححها\s+\S|^حصري[اً]?\s+(?:على|علي|ل)\s*(?:موقع|منتد)/i,
+    /ان\s+(?:تكون\s+)?(?:ال)?ترجم\S*\s+(?:قد\s+)?(?:حازت|نالت)/,
+    /^translation\s*[:：]\s*\p{Lu}[\p{L}.'-]*(?:\s+\p{Lu}[\p{L}.'-]*){1,3}$/u,
+    /^(?:original\s+)?(?:re-?)?sync(?:ed)?\s+by\s+\S+(?:\s+\S+)?\s*[-–|]\s*correct(?:ed|ions?)\s+by\s+\S+$/i,
+    /^original\s+(?:re-?)?sync(?:ed)?\s+by\s+[\w.@-]+$/i,
+    /^\(?re-?sync(?:ed)?\s+by\s*[:：]?\s*["“]?[\w.@-]+["”]?\)?$/i,
+    /^(?:tl|tlc|encode|encoding|typeset|ts|timing|kfx|qc)(?:\s*(?:,|&|and)\s*(?:tl|tlc|encode|encoding|typeset|ts|timing|kfx|qc))+\s*[:：]\s*\S+$/i,
+    /^translated\s+into\s+\w+\s+by\s*[:：]?|^repair\s+and\s+synchroni[sz]ation\s+by\b|^sync\s*(?:&|and)\s*corrections?\b|^extracted\s*(?:&|and)\s*re-?sync(?:ed)?\s+by\b|^subtitles\s*[-–]\s*ripped\b/i,
+    /^(?=.*©).*\bsync(?:ed)?\s+for\b/i,
+    /^all\s+rights?\s+reserved\s*©/i,
+    // 3. Arabic credit cards that put the name first or in decoration
+    new RegExp(String.raw`[:：]\s*(?:ترجم[ةه]\s*و\s*(?:انتاج|تنفيذ)(?:\s*و\s*\S+)?|استخراج\s*و\s*(?:مزامن[ةه]|تعديل))$`),
+    new RegExp(String.raw`^${deco}*(?:بترجم[ةه]\s*و\s*(?:تدقيق|مراجع[ةه])|ترجم[ةه]\s*و\s*(?:تنفيذ|انتاج))${deco}*$`),
+    // "|| Blayzie-Bone & CheeTaH ترجمة||", "||| DISNEY+ ترجمة |||", "☆ ترجمة - محمد الدليمي ☆", "⟡ مترجم : احسان ⟡"
+    new RegExp(String.raw`^[™»«☆★✦⟡♥|]{1,3}\s*[^™»«☆★✦⟡♥|]{0,50}(?:ترجم|مترجم|توقيت|مزامن)[^™»«☆★✦⟡♥|]{0,50}\s*[™»«☆★✦⟡♥|]{1,3}$`),
+    /^(?:disney\+?|netflix|osn)\s*ترجم[ةه]$/i,
+    /^[A-Za-z][\w.&+-]*(?:\s+[\w.&+-]+){0,4}\s+ترجم[ةه]$/,
+    new RegExp(String.raw`^${latin}\s*[:：]?\s*(?:(?:ضبط|تعديل)\s+)?(?:ال)?توقيت(?:\s+لهذه\s+النسخ[ةه]|\s+الكارا\S*)?$`),
+    /^[A-Za-z0-9_.@ -]{1,30}\s*[:：]\s*(?:(?:op|ed)\s+)?ترجم[ةه]$/i,
+    /^(?:توقيت(?:\s*و\s*\S+)?|ترجم[ةه]\s+نهاي[ةه]\s+(?:ال)?حلقات|ترجم[ةه]\s+(?:ال)?شار[ةه])\s*[:：]\s*[A-Za-z0-9_.@-]+$/,
+    // "((ترجمة: عماد عبدالله))", "((M-EnC :اعادة ضبط التوقيت))"; a sign in the story ("((مكتب الترجمة))") has no colon.
+    /^\(\((?=.*[:：]).*(?:توقيت|ترجم).*\)\)$/,
+    /تايبست/,
+    /^(?:تقسيم|اعداد|ضبط)\s+و\s*.{0,30}(?:ال)?ترجم[ةه]\s*[:：]/,
+    /^تعديل\s+(?:ال)?وقت\s+و\s*(?:ال)?ترجم[ةه]$/,
+    /^@?من\s+قبل\s*[:：]\s*[A-Za-z0-9_.@-]+$/,
+    /^\(?ترجم[ةه]\s*[:：]\s*\(?\s*د\s*\./,
+    /^ترجم[ةه]\s*و\s*(?:تعديل|دبلج[ةه])\s*[:：]?\s*(?:د\.?\s*|دكتور\s+)\S/,
+    /^ترجم[ةه]\s*[-–]\s*[A-Za-z]/,
+    /^ترجم[ةه]\s*"\s*[A-Za-z][\w .]+"\s*ترجم[ةه]$/,
+    /^ترجم[ةه]\s+"?اسم"?\s+\S/,
+    // machine-translated studio credits: "ترجمة الترجمة بواسطة: …", "ترجمة العنوان الفرعي: …", "الترجمة الاصلية: …"
+    /^ترجم[ةه]\s+(?:ال)?(?:ترجم[ةه](?:\s+(?:ال)?نصي[ةه])?|عنوان\s+(?:ال)?فرعي|افلام)\s*(?:بواسطة)?\s*[:：]/,
+    /^ترجم[ةه]\s+(?:ال)?نص\s+(?:الى|ل)\s*\S+\s*[:：]/,
+    /^(?:ال)?ترجم[ةه]\s+(?:ال)?اصلي[ةه]\s*[:：]\s*\S/,
+    /^العنوان\s+الفرعي\s+(?:هو\s+ترجم[ةه]|(?:ال)?مزامن[ةه])/,
+    /^ترجمات\s+(?:بواسطة\s+\S|من\s+شرك[ةه])|^[*\s]*ترجمات\s+بواسطة\s+\S/,
+    /^(?:طبعت\s+)?(?:ال)?ترجم[ةه]\s+(?:في\s+)?استو?د[يو]|^تمت\s+(?:ال)?ترجم[ةه]\s+في\s+استو?ديو/,
+    /^(?:"?(?:ال)?مترجم\s*[:：]\s*\S|مترجم\s+(?:ال)?(?:فيلم|مسلسل|حلق[ةه])\s+\S)|^[\w.@ -]+[:：]\s*مترجم$/,
+    /^قام\s+ب(?:ترجم[ةه]|سحب)\s+(?:هذا\s+(?:ال)?(?:فيلم|مسلسل)|(?:ال)?ترجم[ةه])$|^سحب\s+(?:ال)?ترجم[ةه]\s+[A-Za-z0-9_.@-]+$/,
+    /^تمت?\s+تعديل\s+(?:ال)?ترجم[ةه]\s+(?:بوسط[ةه]|بواسط[ةه])|^تم\s+تعديل\s+(?:ال)?ترجم[ةه]\s+لتتناسب|^تم\s+تحسين\s+توقيت\s+هذه\s+(?:ال)?ترجم|^تم\s+استخراج\s+و\s*تعديل\s+(?:ال)?ترجم/,
+    /تمت\s+(?:ال)?ترجم[ةه]\s+من\s+طرف|^\(?\s*تمت\s+(?:ال)?ترجم[ةه]\s+بواسط[ةه]/,
+    /^(?:==\s*)?تمت\s+(?:ال)?مزامن[ةه]\s+و\s*تصحيح\S*\s+(?:بواسطة|من\s+قبل)|^تمت\s+مزامنتها\s+و\s*تصحيحها\s+(?:بواسطة|من\s+قبل)|^(?:ال)?مزامن[ةه]\s+و\s*(?:ال)?تصحيحات\s+(?:ال)?اصلي[ةه]\s+(?:بواسطة|من\s+قبل)/,
+    /^اعاد[ةه]\s+(?:ال)?مزامن[ةه]\s+و\s*(?:ال)?تحرير/,
+    /ترجم[ةه]\s+انمي\s+ويب|^فريق\s+\S+(?:\s+\S+)?\s+لترجم[ةه]\s+(?:ال)?انمي|^ترجمات\s+سمك[ةه]\s+بابل$|ترجم[ةه]\s+احترافي[ةه]\)?$/,
+    // 4. sign-offs about the translation itself (a plain "I hope you enjoyed it" is dialogue and stays)
+    /(?:تكون|تنال)\s+(?:ال)?ترجم\S*\s+(?:قد\s+)?(?:حازت|نالت|موفق|اعجاب|رضا)|تنال\s+ترجمت[يى]|استمتعت(?:م|وا)\s+ب(?:ال)?ترجم|استمتعتم\s+بمشاهد[ةه]\s+ممتع[ةه]/,
+    /^تمنيات[يى]\s+لكم\s+بمشاهد[ةه]\s+ممتع[ةه]|^\(\s*مشاهد[ةه]\s+ممتع[ةه]\s*\)$|^اتمنى\s+لكم\s+متابع[ةه]\s+ممتع[ةه]/,
+    /^نرجو\s+ان\s+تكونوا\s+قد\s+استمتع\S*\s+ب(?:ال)?موسم|^انتظرونا\s+(?:في|فى)\s+(?:ال)?موسم/,
+    /^صاحب\s+هذه\s+(?:ال)?ترجم[ةه]|حقوق\s+(?:هذه\s+)?(?:ال)?ترجم[ةه]\s+محفوظ|جميع\s+الحقوق\s+محفوظ[ةه]\s+لموقع|الحقوق\s+المتعلق[ةه]\s+ب(?:ال)?ترجم/,
+    /ترجم[ةه]\s+حصر\S*\s+(?:فقط\s+)?(?:لصالح|ل|على|لمنتد)|بالترجم[ةه]\s+(?:ال)?حصري[ةه]|وبترجمتنا|^اهداء\s+(?:الى\s+)?(?:ال)?مترجم/,
+    // 5. Persian fansub cards (AI sources): team, Telegram and Instagram lines
+    /تلگرام|اینستاگرام|کاری\s+از\s+تیم|^بررسی\s+ترجمه/,
+  ];
+}
+/** Every 2026-11-13 shape needs one of these: dialogue lines without them skip the group (a 40,000-cue file stays fast). */
+const LINES_20261113_TOKEN=/ترجم|اصدار|انجليزي|بيكسلوجيك|بكسلي|pixelogic|iyuno|\bsdi\b|ميدل\s+ايست|ميديا|توقيت|سينمانا|[:：@©]|piratebay|t\.me\/|sub-text|https?:/i;
+/** Shapes that still got through in a scan of 3,978 cached downloads (2026-11-13), after conversion as served. */
+function CREDIT_LINES_20261113():RegExp[] {
+  return [
+    // 1. official vendor cards (Netflix/Prime): "ترجمات: وسائل الإعلام بيكسلوجيك", "الإنجليزية إس دي إتش", "أس.دي.آي ميدل إيست، لبنان"
+    /^(?:ال)?ترجمات(?:\s*\((?:ال)?انجليزي[ةه]\s*(?:sdh|cc)\))?\s*[:：]\s*\S/i,
+    /^(?:ال)?انجليزي[ةه]\s+(?:اس\s+دي\s+اتش|sdh)$/i,
+    /^(?:وسائل\s+(?:ال)?اعلام\s+بيكسلوجيك|(?:ال)?وسائط\s+(?:ال)?بكسلي[ةه]|pixelogic(?:\s+media)?|iyuno(?:[-\s]sdi)?(?:\s+group)?|sdi\s+media(?:\s+\S+){0,2}|اس\.?\s*دي\.?\s*اي\.?\s+(?:ميدل\s+ايست|ميديا).*)[.\s]*$/i,
+    // 2. half a split card: "NETFLIX : الترجمة", "OSN : الترجمة" (the timing half is removed elsewhere)
+    /^[A-Za-z0-9+&. ]{2,24}\s*[:：]\s*(?:ال)?ترجم[ةه]$/,
+    // 3. Arabic translator lines in other spellings
+    /^(?:ال)?ترجم[ةه]\s+مستخرج[ةه]\s+من\s+\S/,
+    /^استخرج(?:ت)?\s+(?:ال)?ترجم[ةه]\s+(?:بواسطة|من\s+قبل)/,
+    /^تمت?\s+(?:ال)?ترجم[ةه](?:\s+الى\s+\S+)?\s+بواسطة\s*[:：]?\s*[^\s:：]/,
+    /^(?:ال)?ترجم[ةه]?(?:\s+(?:ال)?اصلي[ةه])?\s+من\s+قبل\s*(?:[:：].*)?$/,
+    /^ترجم(?:ها|ه)\s+لكم\s+\S/,
+    /^(?:ال)?ترجم[ةه]\s*و\s*(?:ال)?انتاج\s*[:：]/,
+    /تعديل\s+(?:ال)?توقيت\s+لي?تناسب\s+(?:ال)?ترجم[ةه]/,
+    /^[\w.@-]+\s*\*\s*تعديل\s+(?:ال)?توقيت\s*\*/,
+    /^سينمانا\s+شبكتي/,
+    // 4. social handles, pages and channel links on a line of their own
+    /^(?:l{1,2}\s*)?(?:twitter|x|facebook|fb|instagram|insta|telegram|tiktok|youtube|snapchat)\s*[:：]\s*@?[\w.]+(?:\s+@?[\w.]+){0,2}(?:\s*l{1,2})?$/i,
+    /^ترجم[ةه]\s*[:：]?\s*@\w+(?:\s*(?:و|&)\s*@\w+)*$/,
+    /هذا\s+(?:ال)?اصدار\s+مقدم\s+لكم/,
+    /^[:：]?\s*ترجم[ةه]\s+(?:ال)?شار[ةه]\s+(?:ال)?(?:بداي[ةه]|نهاي[ةه])\s*[:：]?$/,
+    /^(?:like|follow|join|subscribe\s+to)\s+(?:me|us|my|our)\b.{0,40}@\w/i,
+    /^تابع(?:وني|ونا|وا|ي)?\s+(?:قناتي|قناتنا)\s+على\s+.{0,30}@\w/,
+    /^@{2,}.*@{2,}$/,
+    /^[[(\s]*©\s*(?:by\s*[:：]?\s*)?[A-Za-z][\w.-]*\s*$/i,
+    /thepiratebay\.|\bt\.me\/|\bsub-text\.me\b/i,
+    // 5. sync credits with a colon, shareware banners and links that open a line
+    /^(?:re-?)?sync(?:ed|hro)?\s*[:：]\s*\S/i,
+    /^synchroni[sz]ation\s*[:：]\s*\S/i,
+    /^subtitles?\s*[:：]\s*[\w.-]+\.(?:com|net|org|tv)\b/i,
+    /^script\s*[:：].*\([\w.-]+\.(?:com|net|org)\)\s*$/i,
+    // a link alone on its line, or the old shareware shape "http://x.sf.net - what it does"
+    /^[-=\s]*https?:\/\/\S+(?:\s+-\s+.*)?$/i,
+    /^e-?\s*mail\s*[:：]?\s*[\w.+-]+@[\w-]+\.[\w.]+$/i,
+  ];
+}
+/** Inside the credit windows only. Shapes left over in a scan of 3,293 cached downloads on 2026-12-02 (after stripAds):
+ *  signatures written name-first ("Mr-Tea :سحب وتعيدل"), role lists ("ترجمة، توقيت، تدقيق، مراجعة: iTesla"),
+ *  sign-offs, social pages, spaced links and machine-translated credits. Text is plainText() (no diacritics/tatweel). */
+const LEAD=String.raw`^[\s:：.،,"“«(\[*~=|-]*`;
+const ROLE=String.raw`(?:ال)?(?:ترجم[ةه]|تعديل|تعيدل|توقيت|تدقيق|مراجع[ةه]|تنقيح|استخراج|سحب|ضبط|مزامن[ةه]|تحرير|تنسيق|توفير)`;
+const ROLE_TAIL=String.raw`(?:\s+(?:ال)?(?:خام|ترجم[ةه]|توقيت|وقت|اصلي[ةه]|لغوي[ةه]|نهائي[ةه]|شار[ةه]|بداي[ةه]|نهاي[ةه]|للنسخ[ةه]|سلسل[ةه]|مستخرج[ةه]))*`;
+const ROLES=String.raw`(?:تمت?\s+)?${ROLE}${ROLE_TAIL}(?:\s*(?:[،,]|و)\s*${ROLE}${ROLE_TAIL})*`;
+const EDGE_LINES_20261202:RegExp[]=[
+  // a Latin signature, then the work it did: "Mr-Tea سحب", "ilovetv :ترجمة وتنقيح", "b r k a n :تدقيق", "\"B-KING\" تم تعديل الوقت"
+  new RegExp(String.raw`${LEAD}(?:[A-Za-z](?:\s[A-Za-z]){2,11}|[A-Za-z0-9][\w.!$@/'-]*(?:\s+[A-Za-z0-9][\w.!$@/'-]*){0,3})["”»]?\s*[:：/|.]*\s*(?:تم\s+)?${ROLE}(?=\s|$|[:：،,/.]|و)(?![^\n]*[?؟!]$)`),
+  // the work, then a name after a mark: "ترجمة، توقيت، تدقيق، مراجعة: iTesla", "ضبط التوقيت/ Alsharif", "ترجمه :: فهم", ": تعديل وتوقيت \N|| X ||"
+  new RegExp(String.raw`${LEAD}${ROLES}\s*(?:[:：/|]+|\.{2,}|\\N|بواسطة|عن\s+طريق|بمعرف[ةه]\s*[:：]?|ل\s*[:：])\s*(?!${ARABIC_STOP})\S(?![^\n]*[?؟!.]$)`),
+  // the work, then a Latin or @ name (maybe after an Arabic one): "تعديل الترجمة Zery3a", "ترجمة شريف @sharifUTD", "(ترجمة (سائد smcopra"
+  new RegExp(String.raw`${LEAD}${ROLES}(?:\s+[("“«]?[ء-ي]+[)"”»]?){0,3}\s+[("“«]?[A-Za-z@][\w.@!$'-]*(?![^\n]*[?؟!]$)`),
+  // only the work: ":تعديل", "مراجعة لغوية وضبط التوقيت", "تعديل توقيت ترجمة شبيه توم كروز الثاني" (two roles in a row)
+  new RegExp(String.raw`${LEAD}${ROLES}[\s:：.]*$`),
+  new RegExp(String.raw`${LEAD}(?:تمت?\s+)?${ROLE}\s+(?:و\s*)?${ROLE}\s+(?:و\s*)?${ROLE}(?=\s|$)`),
+  /ترجم[ةه]\s*\\N/,
+  // sign-offs and notes from the translator
+  /^[\s(]*مع\s+تحيات\s*["“«(]|مع\s+تحيات\s*$|^تقبلوا\s+تحيات/,
+  /انتظروا\s+ترجمت|ترجمت[يى]\s+(?:ال)?قادم|ينال\s+(?:ال)?تعديل|ترجمت\s+(?:منها|منه|ما)\s+(?:قدر|استطع)/,
+  /(?:ال)?حلق[ةه]\s+(?:ال)?قادم[ةه].{0,60}(?:بترجم[ةه]|مع\s+ترجم[ةه])/,
+  /^ب?ترجم[ةه]\s*[:：]?\s*[A-Za-z@][\w.@!$'-]*$|^و?(?:ال[يى]|الى)\s+(?:ال)?حلق[ةه]\s+(?:ال)?قادم[ةه]/,
+  /زورونا|زوروا\s+موقعنا|للمزيد\s+من\s+(?:ال)?ترجمات|لمزيد\s+من\s+(?:ال)?افلام/,
+  /^تابع(?:وني|ونا)\s+على\s+(?:تويتر|فيس\s*بوك|الفيس|انستغرام|انستجرام|انستا|تي?لي?[غج]رام|التي?لي?[غج]رام|يوتيوب|تيك\s*توك)/,
+  /ترجمات[يى]\s+خاص[ةه]|بقنا[ةه]\s+(?:ال)?تي?لي?[غج]رام/,
+  /^و?حصري(?:ا)?\s+(?:على|ل)\s*\S|^@\w+\s+حصري/,
+  /^قنا[ةه]\s+.{2,40}(?:ال)?سينمائي[ةه]/,
+  /لا\s+(?:يجوز|احلل)\s+.{0,40}ترجم|ترجمت[يى]\s+على\s+(?:ال)?مواقع|جميع\s+الحقوق\s+محفوظ[ةه]\s+لصاحب/,
+  /^اهداء\s+(?:الى|ل)\s*\S/,
+  /\(?imdb\)?.{0,50}(?:تقييم|المرتب)|(?:تقييم|المرتب[ةه]).{0,50}imdb/i,
+  // machine-translated credits ("Sync and corrections by …", "Subtitles by …" in Arabic words)
+  /(?:ال)?(?:اصلاح|مزامن[ةه]|تصحيحات)(?:\s*و\s*(?:ال)?(?:اصلاح|مزامن[ةه]|تصحيحات))?\s+(?:بواسطة|عن\s+طريق)/,
+  /مترجم[ةه]?\s+بواسطة|^ترجم[ةه]\s+(?:ال)?ترجم[ةه]\s+من\s+قبل|^تمت\s+ترجم[ةه]\s+\S+\s+بواسطة|^(?:ال)?تسمي[ةه]\s+(?:ال)?توضيحي[ةه]\s*[:：]|(?:ال)?تدقيق\s+(?:ال)?لغوي\s*[:：]?$|الترجمات\s+بواسطة/,
+  // English
+  // round 2 of the 2026-12-02 scan: halves of split cards, more sign-offs and site plugs
+  /^بواسطة\s*[:：]?\s*[A-Za-z@][\w.@!$'-]*$|^بترجم[ةه]\s*(?:ل\s*)?[:：]|^ال[يى]\s+اللقاء\s+بترجم|بترجمات\s+اخر[ىي]\s+ل/,
+  new RegExp(String.raw`${LEAD}(?:تمت?\s+)?${ROLE}\s+(?:ال)?ترجم[ةه]\s+[ء-ي]+(?:\s+[ء-ي]+){0,2}$`),
+  /^(?:@[\w.]{3,30}\s*){2,4}$/,
+  /^[\w.+-]+@[\w-]+\.[\w.]+$/,
+  /تفضلوا\s+بزيارتنا|زيار[ةه]\s+مدونت[يى]|(?:لل|ل)مزيد\s+من\s+اعمال[يى]|مقدم\s+لكم\s+من\s+(?:طرف|قبل)|^فريق\s+\S+\s+للترجم[ةه]$/,
+  /\bsubtitled\s+by\s+@\w+/i,
+  /\b[\w-]+\.online\b/i,
+  /^(?:[A-Za-z][\w.-]*\s*\/\s*){2,}[A-Za-z][\w.-]*$/,
+  new RegExp(String.raw`${LEAD}[A-Za-z0-9][\w.!$@/'-]*(?:\s+[A-Za-z0-9][\w.!$@/'-]*){0,3}\s*[:：]\s*(?:انتاج|رفع)(?:\s*و\s*(?:انتاج|رفع|${ROLE}))*$`),
+  /^official\s+yify\b/i,
+  /^(?:the\s+end\s+)?(?:subtitles?|captions?)\s+by\s*[:：]?$/i,
+  /^[Cc]aptions?\s+by\s+[A-Z]{3,}/,
+  /^(?:subs?\s+)?(?:fixed|cleaned|corrected|edited|synced|resynced|subbed|translated)\s*(?:&|and|,)\s*[\w ,&-]{0,70}?\b(?:fixed|cleaned|corrected|edited|synced|resynced|subbed|translated|added)\s+by\s*[:：]?\s*[\w.@-]+(?:\s+[\w.@-]+)?$/i,
+  /\bS\d{1,2}E\d{1,3}\b.{0,30}\b(?:edited|synced|resynced|corrected|translated)\s+by\s*[:：]?\s*[\w.@-]+$/i,
+  /^dialogue\s+adaptation\b.{0,40}\bby\b/i,
+  // Tronar's card split over two lines: "Cleaned, corrected, missing" / "dashes added and partly resynced by Tronar"
+  /^cleaned,\s*corrected\b|\bpartly\s+resynced\s+by\b|^(?:dialog|dashes)\b.{0,40}\badded\b/i,
+  // links and pages: "WWW..العبدلي..COM", "-=www. Ydy. com/bbs=-", "[ Y2flix.cc - Watch Movies … Online ]", "YavkA.net @ 2026"
+  /www\s*\.+\s*[\p{L}\w-]+\s*\.+\s*(?:com|net|org|tv)\b|www\.[\w-]+\.(?:com|net|org|tv)\b/iu,
+  /watch\s+movies\b.{0,40}\bonline\b|\by2flix\b/i,
+  /\b[\w-]+\.(?:net|com|org)\s*@\s*\d{4}\b/i,
+  /^page\s+.{1,40}\s+on\s+facebook$/i,
+  /فيس\s*بوك\s*\.\s*كوم/,
+  /^by\s*[:：]\s*@\w+|^(?:twitter|instagram|facebook|telegram)\b.{0,10}@\w+|^(?:twitter|instagram|facebook|telegram)$|\b(?:twitt?er|ansta|insta|instagram)\s*[:：]\s*@?\w{3,}/i,
+];
+/** Inside the credit windows only: line shapes that are credits there but could be speech or screen text mid-film. */
+const EDGE_CREDIT_LINES = [
+  /^[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|tv|me|cc|info|co)\/?$/i,
+  /^[[(*\s]*@[A-Za-z0-9_.]{3,30}[\])*\s]*$/,
+  new RegExp(String.raw`^(?![^\n]*[.?!؟…]$)(?:${anyCase('subtitles')}\s+|${anyCase('subtitle')}\s+)?${anyCase('ripped')}\s+(?:(?:&|${anyCase('and')})\s+(?:${anyCase('corrected')}|${anyCase('synced')})\s+)?${anyCase('by')}\s*[:：]?\s*(?!${LATIN_STOP})\S+(?:\s+\S+)?$`),
+  new RegExp(String.raw`^(?![^\n]*[.?!؟…]$)(?:${anyCase('synchronised')}|${anyCase('synchronized')})\s+${anyCase('by')}\s*[:：]?\s*(?!${LATIN_STOP})\S+(?:\s+\S+)?$`),
+  // A name of one or two words ("تعديل التوقيت ابراهيم صالح"), not a sentence ("تعديل التوقيت سيؤثر على الخطة.")
+  /^(?:ripped|synced|translated|subtitles?)\s+(?:(?:and|&)\s+\w+\s+)?by\s*[:：]?$/i,
+  /^ترجم[ةه]\s+[\p{L}.]+(?:\s+[\p{L}.]+){0,3}\s+&\s+[\p{L}.]+(?:\s+[\p{L}.]+){0,3}$/u,
+  /^[:：]?\s*(?:ال)?ترجم[ةه]\s+(?:ال)?عربي[ةه]\s+ل(?:ل)?(?:فيلم|مسلسل)/,
+  /^تعديل\s+(?:ال)?توقيت\s+\p{L}+(?:\.\p{L}+)*(?:\s+\p{L}+(?:\.\p{L}+)*)?$/u,
+  /^(?:ن|ا)?تمن[ىي]\s+لكم\s+مشاهد[ةه]\s+ممتع[ةه]|^مشاهد[ةه]\s+ممتع[ةه]\s+نتمناها/,
+  // Influencer dialogue says these too; at the edges they are the translator's page.
+  /^(?:like|follow|join|subscribe\s+to)\s+(?:me|us|my|our)\b.{0,40}(?:facebook|youtube|instagram|telegram|tiktok|twitter|channel|page)\b/i,
+  /^تابع(?:وني|ونا|وا|ي)?\s+(?:على\s+)?(?:صفحتي|صفحتنا|قناتي|قناتنا)/,
+  // 2026-11-16: labels with no name that are only credits near the edges ("Twitter:", "Resync By", "ضبط التوقيت")
+  /^(?:twitter|instagram|facebook|telegram|subtitles|translation)\s*[:：]$/i,
+  /^\(?re-?sync(?:ed)?\s+by\)?$/i,
+  /^(?:(?:تعديل|ضبط)(?:\s*و\s*(?:تعديل|ضبط))?\s+(?:ال)?توقيت|توقيت|فريق\s+(?:ال)?ترجم[ةه]|ترجم[ةه]\s+(?:ال)?شار[ةه]|(?:ال)?ترجم[ةه]\s+و\s*(?:ال)?معالج[ةه])$/,
+  /^اعاد[ةه]\s+(?:ال)?مزامن[ةه](?:\s+و\S{0,3})?$|^مزامن[ةه]\s+ل$/,
+  /^[-\s]*شكرا\s+للمتابع[ةه](?:\s*[-–].*)?[-\s]*$/,
+  /^@\s*[A-Za-z][\w .]{1,30}@?$|^@[ء-ي]{3,20}$/,
+  /^ترجمه\s+[ء-ي]+(?:\s+[ء-ي]+){1,2}$/,
+  ...EDGE_LINES_20261202,
+];
+function explicitCreditLine(plain:string):boolean {
+  if(plain.length>300)return false;
+  // Official cards quote the whole line ("تمت الترجمة بواسطة كابتيفيت ارابيا"); trailing decoration goes too.
+  // Right-to-left files can open with » and close with « as well.
+  let text=plain.replace(/^[-–—:：.،؛!\s=*×~"“«»]+/,'').replace(/[\s"”»«=~*-]+$/,'');
+  // A short Latin signature can precede the heading: "Abo Arwa ,, تمت الترجمة بواسطة".
+  const withoutSignature=text.replace(/^[A-Za-z0-9_.@-]+(?:\s+[A-Za-z0-9_.@-]+){0,2}\s*[,،|:：]+\s*(?=تمت\s+الترجمة)/,'');
+  if(withoutSignature!==text&&/^تمت\s+الترجمة\s+بواسطة\s*[:：]?\s*$/.test(withoutSignature))return true;
+  text=withoutSignature;
+  if(text.length>300)return false;
+  if(explicitCreditShape(text))return true;
+  // A credit in brackets or after an emoji: "(ترجمة: محمد علي)", "[ترجمة: …]", "🎬 ترجمة: …".
+  if(!CREDIT_HINT.test(text))return false;
+  const bare=unwrap(text);
+  return bare!==text&&bare.length>0&&explicitCreditShape(bare);
+}
+function explicitCreditShape(text:string):boolean {
+  return EXPLICIT_CREDIT_LINES.some(pattern=>pattern.test(text))||LINES_20261113_TOKEN.test(text)&&LINES_20261113.some(pattern=>pattern.test(text))||LINES_20261115_TOKEN.test(text)&&LINES_20261115.some(pattern=>pattern.test(text))||LINES_20261116_TOKEN.test(text)&&LINES_20261116.some(pattern=>pattern.test(text));
+}
+/** Punctuation, symbols and emoji around a line, except the credit marks @ # ©. At the end a sentence's punctuation
+ *  and a heading's colon stay ("Ripped by wolves!" is speech, "Translated by:" a heading). */
+const WRAPPING=/^(?:(?![@#©])[\p{P}\p{S}\p{Extended_Pictographic}\s\uFE0F\u200D])+|(?:(?![@#©.?!؟…,،;:：])[\p{P}\p{S}\p{Extended_Pictographic}\s\uFE0F\u200D])+$/gu;
+function unwrap(text:string):string { return text.replace(WRAPPING,''); }
+/** Every credit shape worth a second look once unwrapped has one of these ("(laughs)" and "♪ la la ♪" skip it). */
+const CREDIT_HINT=/ترجم|توقيت|تعديل|مزامن|تزامن|تدقيق|مراجع|اعداد|تصحيح|تحرير|تنقيح|استخراج|سحب|مترجم|مشاهد|تحيات|نلقاكم|مشرف|\bby\b|sync|subtit|subs\b|translat|caption|ripped|www|\.(?:com|net|org)\b|@|©|[:：]/i;
+
+const CREDIT_PATTERNS: RegExp[] = [
+  SOCIAL_CREDIT,
+  TIMING_CREDIT,
+  /\bsync(?:ed|hroni[sz]ed)?\s+(and\s+)?correct(ed|ions)?\s+by\b/i,
+  RELEASE_TIMING_CREDIT,
+  // Observed bare-name translator signature; avoid treating arbitrary Arabic dialogue as a credit.
+  /^ترجمة\s+عنان\s+خضر[.!]?$/,
+  // A signed translator line: "Mr-MiKe © ترجمة" or "ترجمة © Mr-MiKe". A short line pairing © with ترجمة is never dialogue.
+  /^(?=[^\n]{0,80}(?:\n|$))(?=[^\n]*©)[^\n]*(?:ترجمة|ترجمه)/,
+  // At the edges only, any name; still not a sentence ("Translated by someone", "Ripped by a bear", "Subtitles by default").
+  new RegExp(String.raw`^(?![^\n]*[.?!؟…]\s*(?:\n|$))(?:${anyCase('translated')}|${anyCase('translation')}|${anyCase('subtitles')}|${anyCase('subtitle')}|${anyCase('captioned')})\s+(?:${anyCase('and')}\s+(?:${anyCase('edited')}|${anyCase('synced')})\s+)?${anyCase('by')}\b(?!\s*${LATIN_STOP})`),
+  // "Taken by surprise", "Copied from my notes" are speech: taken/copied count only from a site.
+  new RegExp(String.raw`^(?![^\n]*[.?!؟…]\s*(?:\n|$))(?:${anyCase('ripped')}|${anyCase('downloaded')})[ \t]+(?:${anyCase('from')}|${anyCase('by')})\b(?![ \t]*${LATIN_STOP})`),
+  new RegExp(String.raw`^(?:${anyCase('taken')}|${anyCase('copied')})[ \t]+${anyCase('from')}[ \t]+[^\s.]*(?:www\.|\.(?:com|net|org|tv|me|cc|info|co)\b)`),
+  /^(?:please\s+)?support\s+(?:this\s+(?:subtitle|translation)|the\s+translator|our\s+subtitles)\b/i,
+  /^(?:ترجمة(?:\s*و\s*(?:تعديل|تدقيق|مراجعة|تنسيق|توقيت))?|ترجم(?:ة|ها)|تمت\s+الترجمة|اعداد\s+وترجمة)(?:\s*[:：|\-=*×]|[ \t]*\r?\n|\s*$|\s+(?:د\.|الدكتور|بواسطة|من\s+قبل))/i,
+  /^(?:مسحوب[هة]?|منقول[هة]?|مأخوذ[هة]?)\s+من\s+قبل(?:\s|$|[:：])/i,
+  // Official end credits (Netflix/OSN): a quoted or bare translator name, the quality supervisor.
+  /^["“«]?ترجمة\s*[:：]?\s*["“«][^"”»\n]{2,40}["”»]?\s*$/,
+  // One line only ("ترجمة الوثائق\nستستغرق يومين" is speech), and a name, not a noun ("ترجمة الوثيقة صعبة جدا").
+  new RegExp(String.raw`^ترجمة[ \t]+(?!${ARABIC_STOP})(?:فريق[ \t]+)?(?!ال)[\p{L}\p{N}._-]+(?:[ \t]+[\p{L}\p{N}._@-]+){0,3}$`,'u'),
+  /^مشرف\s+الجودة\s*[:：]?\s*\S/,
+  // Translator sign-offs.
+  /^\(*\s*مع\s+تحيات(?:نا|ي)?\s*[:：(]*\s*(?:المترجم\s+)?[\p{L}*(]/u,
+  /^نلقاكم\s+(?:في|فى)\s+(?:ال)?حلق/,
+  /^(?:مع\s+تمنيات[يى]\s+ب)?مشاهدة\s+ممتعة[.!\s]*$/,
+  /^(?:ادعم|دعم)\s+(?:هذه\s+الترجمة|المترجم|فريق\s+الترجمة)/,
+];
+/** Betting sponsors that pirate releases put before the film (seen: a 46 s OneXBet clip, translated by AI). */
+const BETTING_BRAND = /(?:\b1\s?x\s?bet|\bone\s?x\s?bet|\bmelbet|\bmostbet|\bbetwinner|\blinebet|\b22bet|\bparimatch|(?:ون|وان)\s*اكس\s*بت)/i;
+const BETTING_WORDS = /\b(?:bet(?:s|ting)?|casinos?|roulette|slots?|jackpot|bookmaker|odds|sports?)\b|كازينو|رهان|مراهن|رولات|روليت|رياضات|جاكبوت/i;
+/** A brand cue in the first two minutes is removed. The whole opening block before a clear gap (30 s) goes only
+ *  when it reads like the ad: at least two cues, and 30%, with betting words, so opening dialogue is never taken. */
+function sponsorPreroll(blocks: Block[]): Set<number> {
+  const timed = blocks.map((b, i) => ({ start: b.start, text: b.text, i })).filter((b): b is { start: number; text: string; i: number } => b.start !== null);
+  const hit = timed.findIndex((b) => b.start <= 120 && BETTING_BRAND.test(plainText(b.text)));
+  if (hit < 0) return new Set();
+  for (let k = hit + 1; k < timed.length; k++) {
+    if (timed[k]!.start - timed[k - 1]!.start < 30) continue;
+    const block = timed.slice(0, k), betting = block.filter((b) => BETTING_BRAND.test(plainText(b.text)) || BETTING_WORDS.test(plainText(b.text))).length;
+    if (timed[k - 1]!.start <= 150 && betting >= 2 && betting >= block.length * 0.3) return new Set(block.map((b) => b.i));
+    break;
+  }
+  return new Set([timed[hit]!.i]);
+}
+/** HTML entities some providers leave in subtitle text ("&rlm;ترجمة: …", "Sync &amp; corrections by …"). */
+const NAMED_ENTITIES: Record<string, string> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ', rlm: '', lrm: '', zwj: '', zwnj: '', shy: '' };
+function decodeEntities(text: string): string {
+  if (!text.includes('&')) return text;
+  return text.replace(/&(?:#x([\da-f]{1,6})|#(\d{1,7})|([a-z]{2,5}));/gi, (entity, hex?: string, dec?: string, name?: string) => {
+    if (name !== undefined) return NAMED_ENTITIES[name.toLowerCase()] ?? entity;
+    const code = parseInt(hex ?? dec!, hex ? 16 : 10);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+  });
+}
+function plainText(text: string): string {
+  return decodeEntities(text.replace(/\{[^{}]*\}/g, '').replace(/<[^<>]+>/g, ' '))
+    // Arabic providers prefix credits with bidi controls (Relay uses U+202B).
+    // Ignore them for detection only; retained dialogue keeps its original text.
+    .replace(/[\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, '')
+    .replace(/[\u064b-\u065f\u0670\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/[ \t]+/g, ' ')
+    // Ignore #/| heading marks at line edges (e.g. "# ترجمة #") when identifying a credit line.
+    .replace(/^[ \t#|]+|[ \t#|]+$/gm, '').replace(/^[#|\s]+|[#|\s]+$/g, '').trim();
+}
+/** A cue that reads as a credit and carries a signature (|| @ © # coloured font, بواسطة). */
+function signedCard(text: string): boolean {
+  return (CREDIT_SIGNATURE.test(text) || CREDIT_SIGNATURE_WORDS.test(plainText(text))) && looksLikeCredit(text);
+}
+/** A line that can only be a name on a credit card: short, no dialogue dash, no question or sentence ending. */
+function cardName(line: string): boolean {
+  const plain = plainText(line);
+  return !plain || plain.length <= 60 && !/^[-–—]/.test(plain) && !/[?!؟…]|[.،,]\s*$/.test(plain);
+}
+/** A line that is only a card's remainder: a decorated name, or a card word ("Presents"), never short speech. */
+function cardLeftover(line: string): boolean {
+  const plain = plainText(line);
+  if (!plain) return false;
+  if (/^([^\p{L}\p{N}\s]\S{0,2})\s*.{2,60}?\s*\1$/u.test(plain) || DECORATED_NAME.test(plain)) return true;
+  return /^(?:proudly\s+)?presents?$|^brings\s+you$|^in\s+association\s+with$|^يقدم(?:ون)?(?:\s+لكم)?$/i.test(plain);
+}
+export function looksLikeCredit(text: string): boolean {
+  // Right-to-left files often store a heading's colon first (":تمت الترجمة بواسطة").
+  const t = plainText(text).replace(/^[-–—:：.،؛!\s=*×~]+/, '');
+  if (t.length > 300) return false;
+  if (CREDIT_PATTERNS.some(re => re.test(t))) return true;
+  if (!CREDIT_HINT.test(t)) return false;
+  const bare = unwrap(t);
+  return bare !== t && bare.length > 0 && CREDIT_PATTERNS.some(re => re.test(bare));
+}
+export function looksLikeAd(text: string): boolean {
+  const t = plainText(text);
+  if (!t) return false;
+  return [...AD_PATTERNS,...WYZIE_AD_PATTERNS].some((re) => re.test(t));
+}
+
+interface Block {
+  raw: string;
+  start: number | null;
+  end: number | null;
+  text: string;
+}
+
+/** A cue time; milliseconds are optional ("00:00:05 --> 00:00:07" used to skip every check). */
+const TIME = String.raw`(?:\d{1,2}:)?\d{1,2}:\d{1,2}(?:[.,]\d{1,3})?`;
+const ARROW = new RegExp(String.raw`(${TIME})\s*-->(?:\s*(${TIME}))?`);
+function parseTime(v: string): number {
+  const m = /(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})(?:[.,](\d{1,3}))?/.exec(v);
+  if (!m) return 0;
+  return (
+    Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number((m[4] ?? '0').padEnd(3, '0')) / 1000
+  );
+}
+/** SRT/VTT chunks with no timing that follow a cue are its text after a blank line, unless they are a VTT block or
+ *  a bare cue number. */
+function parseBlocks(normalised: string): Block[] {
+  const blocks: Block[] = [];
+  for (const raw of normalised.split(/\n\s*\n/)) {
+    const lines = raw.split('\n'), timing = lines.findIndex(line => /-->/.test(line));
+    const previous = blocks[blocks.length - 1];
+    if (timing < 0 && previous && previous.start !== null && /\p{L}/u.test(raw) && !/^\s*(?:NOTE|STYLE|REGION|WEBVTT)\b/.test(raw)) {
+      previous.raw += '\n\n' + raw;
+      previous.text += '\n\n' + raw;
+      continue;
+    }
+    // One-digit fields ("00:00:0,500") are still a time: an unreadable one used to skip every check.
+    const arrow = timing < 0 ? null : ARROW.exec(lines[timing]!);
+    // Only the cue identifier precedes timing. Numeric dialogue is still text.
+    const text = timing < 0 ? '' : lines.slice(timing + 1).join('\n');
+    blocks.push({ raw, start: arrow ? parseTime(arrow[1]!) : null, end: arrow?.[2] ? parseTime(arrow[2]) : null, text });
+  }
+  return blocks;
+}
+
+/** The same subtitle is cleaned on every check, pick and timing pass: log each removal once a day per file. Every
+ *  removal is logged with the rule that made it, so false positives show up: credit_removed_midfile outside the
+ *  credit windows, credit_removed_edge inside them. */
+const loggedCredits=new Map<string,number>();
+let lastContent='',lastSubtitleId='';
+function logCreditOnce(content:string,at:number,text:string,rule:string,edge=false):void {
+  if(content!==lastContent){lastContent=content;lastSubtitleId=createHash('sha256').update(content).digest('hex').slice(0,12);}
+  const key=lastSubtitleId+'|'+at+'|'+text,now=Date.now();
+  if((loggedCredits.get(key)??0)>now)return;
+  loggedCredits.set(key,now+86_400_000);
+  while(loggedCredits.size>5000)loggedCredits.delete(loggedCredits.keys().next().value!);
+  console.log(JSON.stringify({event:edge?'credit_removed_edge':'credit_removed_midfile',subtitle:lastSubtitleId,at,rule,text}));
+}
+/** A credit heading waiting for its name ("Translated by:", "تمت الترجمة بواسطة", ":تمت الترجمة بواسطة"). */
+const HEADING_END=/(?:[:：]|بواسطة|من\s+قبل|\bby)\s*[=*~-]*$|^[:：]|^(?:تمت\s+)?(?:ال)?ترجم[ةه](?:\s*و\s*\S+)*$/i;
+/** A short line that can only be the name under a heading: no sentence punctuation, no dialogue dash, few words. */
+function headingName(plain:string):boolean {
+  return plain.length>0&&plain.length<=40&&plain.split(/\s+/).length<=4&&!/[.?!؟…،,"]|^[-–—]/.test(plain);
+}
+/** A name card waits this long at most after its heading cue. */
+const HEADING_NAME_GAP_SECONDS = 3;
+/** A translator card after a cold open longer than the credit window: the cue after the longest silence (≥ 5 s)
+ *  that follows a cue past the window, in the opening six minutes. */
+const COLD_OPEN_MAX_SECONDS = 360;
+const COLD_OPEN_MIN_GAP_SECONDS = 5;
+function coldOpenCard(blocks: Block[], creditIntro: number): number {
+  let best = -1, bestGap = COLD_OPEN_MIN_GAP_SECONDS - 0.001, previousStart: number | null = null, previousEnd = 0;
+  blocks.forEach((b, i) => {
+    if (b.start === null) return;
+    // Only after a cold open that is still running past the credit window: the cue before the silence starts after it.
+    if (previousStart !== null && previousStart > creditIntro && b.start <= COLD_OPEN_MAX_SECONDS && b.start - previousEnd > bestGap && b.text.split('\n').filter(line => line.trim()).length <= 2) {
+      best = i; bestGap = b.start - previousEnd;
+    }
+    previousStart = b.start; previousEnd = Math.max(previousEnd, b.end ?? b.start);
+  });
+  return best;
+}
+
+const MAX_CUE_LINES = 200;
+const MAX_CUE_TEXT = 20_000;
+function countLines(text: string): number {
+  let n = 1;
+  for (let i = text.indexOf('\n'); i !== -1 && n <= MAX_CUE_LINES; i = text.indexOf('\n', i + 1)) n++;
+  return n;
+}
+
+/** Strip promotional cues from SRT/VTT and renumber; ASS is returned untouched. A partial file (an AI translation
+ *  still running) has no ending yet: outro rules are skipped so its last cue is not taken for a closing credit. */
+export function stripAds(content: string, options: { removeCredits?: boolean; partial?: boolean } = {}): { content: string; removed: number } {
+  if (isAssContent(content)) return { content, removed: 0 };
+
+  const normalised = content.replace(/\r\n/g, '\n');
+  const isVtt = /^\s*WEBVTT/.test(normalised);
+  const blocks = parseBlocks(normalised);
+
+  const lastStart = blocks.reduce((max, b) => (b.start !== null && b.start > max ? b.start : max), 0);
+  const creditIntro = Math.max(INTRO_WINDOW_SECONDS, Math.min(CREDIT_INTRO_MAX_SECONDS, lastStart * 0.1));
+  const creditOutro = Math.max(OUTRO_WINDOW_SECONDS, Math.min(CREDIT_OUTRO_MAX_SECONDS, lastStart * 0.1));
+  const atEnd = (start: number, window: number) => !options.partial && start >= lastStart - window;
+  const credits = options.removeCredits !== false;
+  const coldOpen = credits ? coldOpenCard(blocks, creditIntro) : -1;
+  // The file's first cue is a credit edge even when it starts late: a translator card right after an untranslated
+  // cold open ("ترجمة شريف / @name" at 3:35, the file's first cue, 2026-12-02 scan).
+  const firstCue = blocks.findIndex(b => b.start !== null);
+
+  // Count affected cues, including mixed cues whose dialogue remains.
+  let removed = 0;
+  const sponsor = sponsorPreroll(blocks);
+  // A heading-only credit cue whose name may follow in the next cue.
+  let pendingHeading: number | null = null;
+  const kept = blocks.filter((b, index) => {
+    if (b.start === null) return true;
+    const start = b.start;
+    const nearEdge = start <= INTRO_WINDOW_SECONDS || atEnd(start, OUTRO_WINDOW_SECONDS);
+    const creditEdge = start <= creditIntro || atEnd(start, creditOutro) || index === coldOpen || index === firstCue && start <= COLD_OPEN_MAX_SECONDS;
+    const log=(line:string,rule:string)=>{const text=plainText(line).replace(/\s+/g,' ').slice(0,80);if(text)logCreditOnce(content,Math.round(start),text,rule,creditEdge);};
+    if (sponsor.has(index)) { log(b.text,'sponsor'); removed++; pendingHeading = null; return false; }
+    // No real cue has hundreds of lines (timing-less chunks get appended to the cue before them): leave such a
+    // cue as it is rather than run every per-line credit rule over it.
+    if (b.text.length > MAX_CUE_TEXT || countLines(b.text) > MAX_CUE_LINES) { pendingHeading = null; return true; }
+    const headingBefore = pendingHeading;
+    pendingHeading = null;
+    // The name under a heading that had a cue of its own ("Translated by:" / "John Smith").
+    if (credits && headingBefore !== null && start - headingBefore <= HEADING_NAME_GAP_SECONDS) {
+      const names = b.text.split('\n').filter(line => line.trim());
+      if (names.length && names.length <= 2 && names.every(line => headingName(plainText(line)))) {
+        log(b.text, 'heading_name'); removed++; return false;
+      }
+    }
+    const hasSocialCredit=creditEdge&&credits&&b.text.split('\n').some(line=>SOCIAL_CREDIT.test(plainText(line).replace(/^[-–—]\s*/,'')));
+    let anywhereCredit=false,dropped=0,headingDropped=false;
+    let lines=b.text.split('\n').filter(line=>{
+      const plain=plainText(line);
+      if(credits&&explicitCreditLine(plain)){
+        log(line,'explicit');
+        dropped++;headingDropped=/(?:[:：]|بواسطة|من\s+قبل|\bby)\s*[=*~-]*$/i.test(plain);return false;
+      }
+      if(credits&&CREDIT_ANYWHERE_LINES.some(pattern=>pattern.test(plain))){log(line,'anywhere');anywhereCredit=true;dropped++;return false;}
+      const rule=WYZIE_AD_PATTERNS.some(pattern=>pattern.test(plain))?'wyzie':SITE_AD_LINES.some(pattern=>pattern.test(plain))?'site_ad':nearEdge&&looksLikeAd(line)?'ad':'';
+      if(rule){log(line,rule);dropped++;}
+      return !rule;
+    });
+    // One linear pass: each removed line is logged as it goes (a rescan with includes() was quadratic on big cues).
+    const drop=(rule:string,keep:(line:string)=>boolean)=>{const next:string[]=[];for(const line of lines){if(keep(line))next.push(line);else log(line,rule);}lines=next;};
+    // In the first 30 s / last 90 s, what is left of a banner or credit card goes with it: "Presents" under the
+    // dvd4arab link, "^X^ Yasser Asa'ad ^X^" under a credit heading. Speech ("أي نوع من الأماكن هذا؟") stays.
+    if(nearEdge&&dropped&&credits&&lines.length<=2)drop('card_leftover',line=>!cardLeftover(line));
+    if(anywhereCredit)drop('decorated_name',line=>!DECORATED_NAME.test(line.replace(/\{[^{}]*\}|<[^<>]+>/g,'').replace(/[؜​-‏‪-‮⁦-⁩]/g,'').trim()));
+    // Outside the first 30 s / last 90 s: the whole cue must read as a credit and carry a signature (|| @ © #
+    // coloured font, بواسطة). Runs before the wider credit window, so a signed card there still goes whole.
+    if(!nearEdge&&credits&&lines.length<=4&&lines.some(line=>line.trim())){
+     const joined=lines.join('\n');
+     // The signature is rare and cheap to test: check it before the credit patterns (same result, a fraction of the work).
+     // A card whose heading the first pass already took is judged as it was ("Translated By: X / Edited By: Y").
+     if(signedCard(joined)||dropped&&b.text.split('\n').length<=4&&lines.every(cardName)&&signedCard(b.text)){
+      log(joined,'signed_card');
+      lines=[];
+     }
+    }
+    if(creditEdge&&credits){
+      const linesBefore=lines.length;
+      const timingCredit=lines.some(line=>TIMING_CREDIT.test(plainText(line)));
+      // Timing credits can share a cue with dialogue. Remove only those lines.
+      drop('timing_credit',line=>{
+        const plain=plainText(line).replace(/^[-–—]\s*/,'');
+        return !TIMING_CREDIT.test(plain) && !RELEASE_TIMING_CREDIT.test(plain) && !(timingCredit && /^\s*[|#]+[\w@ .-]*[|#]+\s*$/.test(line.replace(/\{[^{}]*\}/g,'')));
+      });
+      if(hasSocialCredit){
+        // Remove the page heading and the companion translator signature,
+        // while retaining unrelated dialogue in the same cue.
+        const heading=lines.findIndex(line=>/^(?:ترجمة|ترجمه|ترجمها)$/i.test(plainText(line).replace(/^[-–—]\s*/,'')));
+        if(heading>=0){for(const line of lines.slice(heading))log(line,'social_credit');lines=lines.slice(0,heading);}
+        else drop('social_credit',line=>!looksLikeCredit(line)&&!SOCIAL_ATTRIBUTION.test(plainText(line).replace(/^[-–—]\s*/,'')));
+      // A whole cue that reads as a credit goes only in the first 30 s / last 90 s: later in the credit window a
+      // "Translated by X" first line can sit on top of a recap ("سابقاً في دكستر"), so it goes line by line.
+      }else if(nearEdge&&(looksLikeCredit(lines.join('\n'))||dropped&&lines.every(cardName)&&looksLikeCredit(b.text))){log(lines.join('\n'),'edge_card');lines=[];}
+      // Line by line: a credit shares its card with a show title or a page name
+      // ("Brooklyn Nine Nine / Translated by X / like my page on facebook: / x subs").
+      // A heading with no name ("تمت الترجمة بواسطة:", "ترجمة وتدقيق") takes the short name line under it.
+      let heading=headingDropped;
+      drop('edge_line',line=>{
+        const plain=plainText(line).replace(/^[-–—]\s*/,'');
+        if(heading){heading=false;if(plain&&plain.length<=40&&plain.split(/\s+/).length<=4&&!/[.?!؟…،,]/.test(plain))return false;}
+        if(plain&&(EDGE_CREDIT_LINES.some(pattern=>pattern.test(plain))||looksLikeCredit(line))){
+          heading=/[:：]$|^[:：]/.test(plain)||/^(?:تمت\s+)?(?:ال)?ترجم[ةه](?:\s*و\s*\S+)*$/.test(plain)||/^(?:ripped|synced?|translated|subtitles?)\s+(?:(?:and|&)\s+\w+\s+)?by\s*[:：]?$/i.test(plain);
+          return false;
+        }
+        return true;
+      });
+      // Credit lines the first pass already took count too: their names below must still go with them.
+      const creditLines=linesBefore-lines.length+dropped;
+      if(creditLines>=2&&lines.length<=2&&lines.every(line=>{const plain=plainText(line);return plain.length<=40&&!/[.?!؟…,،"]|^[-–—]/.test(plain);})){if(lines.length)log(lines.join('\n'),'card_names');lines=[];}
+      // The names under a credit heading: decorated (= name =, || name ||), quoted, or joined with &.
+      else if(creditLines)drop('card_names',line=>{
+        const plain=plainText(line);
+        return !(DECORATED_NAME.test(line.replace(/\{[^{}]*\}|<[^<>]+>/g,'').replace(/[؜​-‏‪-‮⁦-⁩]/g,'').trim())
+          ||/^["“«][^"“”«»]{2,40}["”»]$/.test(plain)||/\s&\s/.test(plain)&&plain.length<=60&&!/[.?!؟…،,]/.test(plain));
+      });
+    }
+    // Drop cues with no visible text: styling only, or bare dialogue dashes.
+    let visible=false;
+    lines=lines.filter(line=>{
+      if(!line.trim())return true;
+      const keep=plainText(line).replace(/^[-–—\s]+$/,'').length>0;
+      if(keep)visible=true;
+      return keep;
+    });
+    const text=lines.join('\n');
+    if(!visible){
+      // A credit cue that ends in a heading: its name may sit in the next cue.
+      const last=b.text.split('\n').map(line=>plainText(line)).filter(Boolean).pop();
+      if(credits&&last&&HEADING_END.test(last)&&b.text!=='')pendingHeading=b.end??start;
+      removed++;return false;
+    }
+    if(text===b.text)return true;
+    removed++;
+    // Text after a blank line in the cue: no blank line may open or close what is left of it.
+    while(lines.length&&!lines[0]!.trim())lines.shift();
+    while(lines.length&&!lines[lines.length-1]!.trim())lines.pop();
+    const rawLines=b.raw.split('\n'),timing=rawLines.findIndex(line=>/-->/.test(line));
+    b.raw=rawLines.slice(0,timing+1).concat(lines).join('\n');
+    return true;
+  });
+
+  if (removed === 0) return { content, removed: 0 };
+
+  // Renumber SRT cues so the sequence stays contiguous.
+  let n = 0;
+  const rebuilt = kept
+    .map((b) => {
+      if (b.start === null) return b.raw.trim();
+      const lines = b.raw.trim().split('\n');
+      if (!isVtt && /^\s*\d+\s*$/.test(lines[0] ?? '')) lines.shift();
+      n += 1;
+      return isVtt ? lines.join('\n').trim() : `${n}\n${lines.join('\n').trim()}`;
+    })
+    .filter((s) => s.length > 0);
+
+  return { content: rebuilt.join('\n\n') + '\n', removed };
+}

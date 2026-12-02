@@ -1,0 +1,56 @@
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/ui/fonts/wiki-font-0.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url(/ui/fonts/wiki-font-1.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url(/ui/fonts/wiki-font-2.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url(/ui/fonts/wiki-font-3.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'Rethink Sans';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url(/ui/fonts/wiki-font-4.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'Rethink Sans';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url(/ui/fonts/wiki-font-5.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'Rethink Sans';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url(/ui/fonts/wiki-font-6.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'Rethink Sans';
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url(/ui/fonts/wiki-font-7.ttf) format('truetype');
+}

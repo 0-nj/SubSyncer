@@ -1,0 +1,383 @@
+import { createHash } from 'node:crypto';
+import type { Config } from '../config.js';
+import type { RequestExtras } from '../types.js';
+import { publicFetch } from '../public-fetch.js';
+import { isFetchableUrl } from '../net.js';
+import {isAioUsenetStream,isPublicVideoUrl,isTorBoxVideo} from './range.js';
+import {selfHostDebrid} from '../runtime-settings.js';
+import {TimingError,timingFailure,retryAfterMs,refusalDetail,errorDetail,type TimingDiagnostic,type TimingFailure} from './diagnostics.js';
+export interface VideoFile {url:string;name:string;size:number;hash?:string;source:'torbox'|'premiumize'|'stream-addon'|'aiostreams-usenet'|'aiostreams-debrid';
+ /** AIOStreams Usenet: its streamData.size (the same NZB-listed size as videoSize, kept for the size log). */fileSize?:number;
+ /** A same-name AIOStreams Usenet repost: use it only if its served file is a little under this size (the played row's NZB size,
+  *  which counts yEnc/PAR2 overhead: served files measured 0.926 and 0.934 of it, 2026-12-02). */confirmSize?:number}
+/** Served file ÷ NZB size accepted for a same-name repost. */
+export const NZB_FILE_RATIO={min:.85,max:1};
+/** AIOStreams' size of the file inside a Usenet row (what its formatter shows), when it sent one. */
+export function aioFileSize(stream:any):number|undefined{const v=stream?.streamData?.size;return Number.isSafeInteger(v)&&v>0?v:undefined;}
+export interface VideoSourceOptions {
+ fetch?:typeof fetch;onDiagnostic?:(event:TimingDiagnostic)=>void;
+ freshAccount?:boolean;skipStreamLookup?:boolean;skipImmediateRefresh?:boolean;discoveryDeadlineAt?:number;
+ /** Wait before asking AIOStreams a second time (tests set 0). */aioRetryMs?:number;
+}
+const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+const filesCache=new Map<string,{expires:number;files:any[];checked:number}>();
+const peeks=new Map<string,Promise<any[]>>();
+/** A saved list older than this is topped up with TorBox's newest items before use: the debrid addon adds the
+ *  torrent when play is pressed, about two seconds before the subtitle request (2026-11-20: a 2-minute-old list
+ *  missed it, and the fresh list came 6.5 s later, after the response). */
+export const TORBOX_PEEK_AFTER_MS=3000;
+/** TorBox lists newest first: this many rows per kind cover what a play just added. */
+export const TORBOX_PEEK_ROWS=25;
+function torboxEntries(item:any,kind:string):any[]{
+  const out:any[]=[];
+  for(const file of Array.isArray(item?.files)?item.files:[]){
+    const entry={containerId:Number(item.id),fileId:Number(file.id),kind,addedAt:Date.parse(item.created_at)||0,container:String(item.name||'').slice(0,500),name:String(file.short_name||file.name||''),size:Number(file.size),hash:typeof file.opensubtitles_hash==='string'?file.opensubtitles_hash:undefined};
+    if(Number.isSafeInteger(entry.containerId)&&Number.isSafeInteger(entry.fileId)&&Number.isSafeInteger(entry.size)&&usable(entry))out.push(entry);
+  }
+  return out;
+}
+/** The newest rows of every kind, fresh from TorBox (one small request each, in parallel); a failing kind adds nothing. */
+async function newestFiles(key:string,fetcher:typeof fetch):Promise<any[]>{
+  const lists=await Promise.all(['torrents','usenet','webdl'].map(kind=>sourceJson(`https://api.torbox.app/v1/api/${kind}/mylist?limit=${TORBOX_PEEK_ROWS}&offset=0&bypass_cache=true`,{Authorization:'Bearer '+key},fetcher)
+    .then(data=>(Array.isArray(data.data)?data.data:[]).flatMap((item:any)=>torboxEntries(item,kind))).catch(()=>[])));
+  return lists.flat();
+}
+const pending=new Map<string,Promise<any[]>>();
+/** A key TorBox refuses (401/403 on every list) stays refused: one dead key asked 311 times in three hours (2026-11-12). */
+const AUTH_FAILURE_MS=15*60000;
+const authFailures=new Map<string,{until:number;error:unknown}>();
+export const sourceJson=async(url:string,headers:Record<string,string>={},fetcher:typeof fetch=publicFetch as typeof fetch):Promise<any>=>{
+  const r=await fetcher(url,{headers:{Accept:'application/json','User-Agent':'SubSyncer/1.5.5',...headers},signal:AbortSignal.timeout(12000)});
+  if(!r.ok)throw new TimingError('Timing connection unavailable',r.status===429?'rate_limited':'http_error',r.status===429||r.status>=500,r.status,retryAfterMs(r.headers.get('retry-after')),undefined,await refusalDetail(r));
+  let data:any;try{data=await r.json();}catch{throw new TimingError('Invalid timing connection response','invalid_response',false,r.status);}
+  if(data?.success===false)throw new TimingError('Timing connection rejected','connection_rejected',false,r.status,undefined,undefined,errorDetail([data?.error,data?.detail,data?.message].find(x=>typeof x==='string'&&x)??'success=false'));return data;
+};
+/** TorBox list paging: up to 2,000 items per kind, as before. */
+const TORBOX_PAGE=200,TORBOX_MIN_PAGE=25,TORBOX_LIST_CEILING=2000;
+const VIDEO_EXTENSION=/\.(mkv|mp4|m4v|webm)$/i;
+const basename=(s:string)=>s.replace(/\\/g,'/').split('/').at(-1)!.toLowerCase();
+/** Same file name; a missing extension on either side is ignored (Usenet), two different ones are not. */
+export function sameName(a:string,b:string):boolean{
+  const x=basename(a),y=basename(b);
+  return x===y||(!VIDEO_EXTENSION.test(x)||!VIDEO_EXTENSION.test(y))&&x.replace(VIDEO_EXTENSION,'')===y.replace(VIDEO_EXTENSION,'');
+}
+/** Some HTTP addons put the exact basename in display metadata instead of behaviorHints. */
+function streamFilename(stream:any):string {
+ try{const path=decodeURIComponent(new URL(stream.url).pathname.split('/').at(-1)||'');if(/\.(mkv|mp4|m4v|webm)$/i.test(path))return path;}catch{}
+ const names=String(stream.description||stream.title||'').split(/\r?\n/).map(line=>line.trim().replace(/^(?:\[[^\]\r\n]{0,100}\]\s*)+/,'').replace(/^[📁📄🎬]\s*/u,''))
+  .filter(line=>/^[^<>\r\n]{1,300}\.(mkv|mp4|m4v|webm)$/i.test(line)&&!line.includes('://'));
+ return new Set(names).size===1?names[0]!:'';
+}
+
+/** Recognize a whole-GiB display estimate; exact basenames are required by callers. */
+export function matchesVideoSize(actual:number,reported:number):boolean {
+  if(actual===reported)return true;
+  const gib=1024**3;
+  return Number.isSafeInteger(actual)&&actual>0&&Number.isSafeInteger(reported)&&reported>=gib&&reported%gib===0&&Math.round(actual/gib)*gib===reported;
+}
+
+export function matchesFile(file:{name:string;size:number;hash?:string},hint:RequestExtras):boolean {
+  if(hint.videoHash&&file.hash?.toLowerCase()===hint.videoHash.toLowerCase())return true;
+  if(!file.size&&hint.filename&&sameName(file.name,hint.filename))return true;
+  if(hint.videoSize&&file.size===hint.videoSize)return !!hint.videoHash||!hint.filename||sameName(file.name,hint.filename);
+  return !!hint.filename&&sameName(file.name,hint.filename)&&(!hint.videoSize||matchesVideoSize(file.size,hint.videoSize));
+}
+/** A video name, or an extensionless release name that is exactly the file the player reports. */
+function videoName(name:string,hint?:RequestExtras):boolean{return VIDEO_EXTENSION.test(name)||!!hint?.filename&&sameName(name,hint.filename);}
+function usable(file:{name:string;size:number},hint?:RequestExtras):boolean{return videoName(file.name,hint)&&file.size>128*1024&&!/\bsample\b/i.test(file.name);}
+
+async function accountFiles(key:string,fetcher:typeof fetch,fresh=false,onDiagnostic?:VideoSourceOptions['onDiagnostic']):Promise<any[]> {
+  const identity=hash(key),cached=filesCache.get(identity);
+  if(!fresh&&cached&&cached.expires>Date.now()){
+    if(Date.now()-cached.checked<TORBOX_PEEK_AFTER_MS)return cached.files;
+    let peek=peeks.get(identity);
+    if(!peek){
+      peek=newestFiles(key,fetcher).then(newest=>{
+        const known=new Set(cached.files.map(f=>f.kind+':'+f.containerId+':'+f.fileId));
+        const added=newest.filter(f=>!known.has(f.kind+':'+f.containerId+':'+f.fileId));
+        const files=added.length?[...added,...cached.files]:cached.files;
+        filesCache.set(identity,{...cached,files,checked:Date.now()});
+        return files;
+      }).finally(()=>peeks.delete(identity));
+      peeks.set(identity,peek);
+    }
+    return peek;
+  }
+  const refused=authFailures.get(identity);
+  if(refused&&refused.until>Date.now())throw refused.error;
+  if(refused)authFailures.delete(identity);
+  const running=pending.get(identity);if(running)return running;
+  const task=(async()=>{
+    const all:any[]=[];let answered=0,failed=0,authFailed=0,lastError:unknown;
+    await Promise.all(['torrents','usenet','webdl'].map(async kind=>{
+      try {
+        // Pages of 200: a large account's 1,000-item page (season packs, anime batches) passed the 10 MB response cap
+        // and the whole lookup failed. A page still too large is asked again at half the size, down to 25.
+        let limit=TORBOX_PAGE;
+        for(let offset=0;offset<TORBOX_LIST_CEILING;){
+          let data:any;
+          try{data=await sourceJson(`https://api.torbox.app/v1/api/${kind}/mylist?limit=${limit}&offset=${offset}${fresh?'&bypass_cache=true':''}`,{Authorization:'Bearer '+key},fetcher);}
+          catch(error){if(error instanceof Error&&error.message==='Remote response too large'&&limit>TORBOX_MIN_PAGE){limit=Math.max(TORBOX_MIN_PAGE,limit>>1);continue;}throw error;}
+          answered++;
+          const rows=Array.isArray(data.data)?data.data:[];
+          for(const item of rows)all.push(...torboxEntries(item,kind));
+          if(rows.length<limit)break;
+          offset+=rows.length;
+        }
+      }catch(error){failed++;lastError=error;if(error instanceof TimingError&&(error.status===401||error.status===403))authFailed++;onDiagnostic?.({event:'video_timing_failure',stage:'discovery',source:'torbox',operation:'list_'+kind,...timingFailure(error)});}
+    }));
+    if(!answered){
+      if(failed&&authFailed===failed){authFailures.set(identity,{until:Date.now()+AUTH_FAILURE_MS,error:lastError});while(authFailures.size>500)authFailures.delete(authFailures.keys().next().value!);}
+      throw lastError;
+    }
+    // A partial outage is not an authoritative empty inventory. Do not let it
+    // conceal files for two minutes on the next retry.
+    if(!failed)filesCache.set(identity,{files:all,expires:Date.now()+(all.length?120000:15000),checked:Date.now()});
+    while(filesCache.size>50)filesCache.delete(filesCache.keys().next().value!);return all;
+  })().finally(()=>pending.delete(identity));pending.set(identity,task);return task;
+}
+/** One TorBox account file, as listed (no download link yet). */
+export interface TorBoxEntry {containerId:number;fileId:number;kind:string;addedAt:number;container:string;name:string;size:number;hash?:string}
+/** The account's video files (cached two minutes; `fresh` asks TorBox again). */
+export function torboxInventory(key:string,fetcher:typeof fetch=publicFetch as typeof fetch,fresh=false,onDiagnostic?:VideoSourceOptions['onDiagnostic']):Promise<TorBoxEntry[]>{return accountFiles(key,fetcher,fresh,onDiagnostic);}
+/** A play link for one account file; nothing is added to the account. */
+export async function torboxLink(key:string,file:TorBoxEntry,fetcher:typeof fetch=publicFetch as typeof fetch):Promise<VideoFile|null>{
+  const param={torrents:'torrent_id',usenet:'usenet_id',webdl:'web_id'}[file.kind as 'torrents'];if(!param)return null;
+  const q=new URLSearchParams({token:key,[param]:String(file.containerId),file_id:String(file.fileId)});
+  const data=await sourceJson(`https://api.torbox.app/v1/api/${file.kind}/requestdl?${q}`,{},fetcher);
+  return typeof data.data==='string'&&isFetchableUrl(data.data)?{...file,url:data.data,source:'torbox'}:null;
+}
+// ---------- Premiumize ----------
+// The link comes from Premiumize's own API for the install's key (cloud file, or an instant link for a cached
+// torrent: /transfer/directdl stores nothing in the cloud). SubSyncer then reads parts of it from the server, so the
+// account is seen from two addresses (the viewer's and the server's): setup says so.
+const PREMIUMIZE_API='https://www.premiumize.me/api';
+/** The last path part, as written (basename() lower-cases for comparing). */
+const fileName=(s:string)=>s.replace(/\\/g,'/').split('/').at(-1)!.slice(0,500);
+const premiumize=(path:string,key:string,fetcher:typeof fetch,body?:URLSearchParams)=>body
+ ?fetcher(PREMIUMIZE_API+path,{method:'POST',headers:{Accept:'application/json','User-Agent':'SubSyncer/1.5.5',Authorization:'Bearer '+key,'Content-Type':'application/x-www-form-urlencoded'},body,signal:AbortSignal.timeout(12000)}).then(async r=>{
+   if(!r.ok)throw new TimingError('Timing connection unavailable',r.status===429?'rate_limited':'http_error',r.status===429||r.status>=500,r.status,retryAfterMs(r.headers.get('retry-after')));
+   let data:any;try{data=await r.json();}catch{throw new TimingError('Invalid timing connection response','invalid_response',false,r.status);}
+   if(data?.status!=='success')throw new TimingError('Timing connection rejected','connection_rejected',false,r.status,undefined,undefined,errorDetail(typeof data?.message==='string'?data.message:'status='+String(data?.status)));
+   return data;})
+ :sourceJson(PREMIUMIZE_API+path,{Authorization:'Bearer '+key},fetcher).then(data=>{if(data?.status!=='success')throw new TimingError('Timing connection rejected','connection_rejected',false,200,undefined,undefined,errorDetail(typeof data?.message==='string'?data.message:'status='+String(data?.status)));return data;});
+const pmCloud=new Map<string,{expires:number;files:Array<{id:string;name:string;size:number}>}>();
+/** The cloud's video files (two minutes; `fresh` asks again). */
+async function premiumizeCloud(key:string,fetcher:typeof fetch,fresh=false):Promise<Array<{id:string;name:string;size:number}>>{
+ const identity=hash('pm:'+key),cached=pmCloud.get(identity);
+ if(!fresh&&cached&&cached.expires>Date.now())return cached.files;
+ const data=await premiumize('/item/listall',key,fetcher);
+ const files=(Array.isArray(data.files)?data.files:[]).map((f:any)=>({id:String(f.id??''),name:fileName(String(f.name||f.path||'')),size:Number(f.size)}))
+  .filter((f:any)=>/^[\w-]{1,64}$/.test(f.id)&&Number.isSafeInteger(f.size)&&usable(f));
+ pmCloud.set(identity,{files,expires:Date.now()+(files.length?120000:15000)});while(pmCloud.size>50)pmCloud.delete(pmCloud.keys().next().value!);
+ return files;
+}
+/** A cloud file matching the playing video, with its download link. */
+export async function premiumizeCloudFile(key:string,hint:RequestExtras,fetcher:typeof fetch=publicFetch as typeof fetch,fresh=false):Promise<VideoFile|null>{
+ const file=(await premiumizeCloud(key,fetcher,fresh)).find(f=>matchesFile(f,hint));if(!file)return null;
+ const details=await premiumize('/item/details?id='+encodeURIComponent(file.id),key,fetcher);
+ return typeof details.link==='string'&&isFetchableUrl(details.link)?{url:details.link,name:file.name,size:file.size,source:'premiumize'}:null;
+}
+/** Instant links for a cached torrent (nothing is added to the cloud), narrowed to the playing video. */
+export async function premiumizeTorrentFile(key:string,infoHash:string,hint:RequestExtras,fetcher:typeof fetch=publicFetch as typeof fetch):Promise<VideoFile|null>{
+ if(!/^[a-f0-9]{40}$/i.test(infoHash))return null;
+ const data=await premiumize('/transfer/directdl',key,fetcher,new URLSearchParams({src:'magnet:?xt=urn:btih:'+infoHash.toLowerCase()}));
+ for(const entry of Array.isArray(data.content)?data.content:[]){
+  const file={url:String(entry?.link??''),name:fileName(String(entry?.path??'')),size:Number(entry?.size),source:'premiumize' as const};
+  if(isFetchableUrl(file.url)&&Number.isSafeInteger(file.size)&&usable(file,hint)&&matchesFile(file,hint))return file;
+ }
+ return null;
+}
+/** Video links SubSyncer may follow: TorBox itself, or the stream addon's own address redirecting there. */
+function torBoxRoute(url:string,config:Config):boolean {
+  try{const u=new URL(url);return isTorBoxVideo(u)||(config.streamAddons??[]).some(manifest=>new URL(manifest).origin===u.origin);}catch{return false;}
+}
+/** Whether a stream addon is AIOStreams, by its manifest id (cached a day; a failed check is retried after ten minutes). */
+const aioManifests=new Map<string,{aio:boolean;expires:number}>();
+export async function isAioStreamsAddon(manifest:string,fetcher:typeof fetch=publicFetch as typeof fetch):Promise<boolean>{
+  const hit=aioManifests.get(manifest);if(hit&&hit.expires>Date.now())return hit.aio;
+  let aio=false,ttl=86_400_000;
+  try{const data=await sourceJson(manifest,{},fetcher);aio=typeof data?.id==='string'&&/^com\.aiostreams(?:\.|$)/i.test(data.id);}catch{ttl=600_000;}
+  aioManifests.delete(manifest);aioManifests.set(manifest,{aio,expires:Date.now()+ttl});
+  while(aioManifests.size>2000)aioManifests.delete(aioManifests.keys().next().value!);
+  return aio;
+}
+/** AIOStreams adds its own stream data (`streamData`) only for callers whose User-Agent starts with "AIO". */
+export const AIO_USER_AGENT='AIO-compatible SubSyncer';
+/** A row of AIOStreams' own built-in Usenet (not a debrid service), as AIOStreams labels it. */
+export function isAioBuiltinUsenet(stream:any):boolean{return stream?.streamData?.type==='usenet'&&stream?.streamData?.service?.id==='aiostreams';}
+/** Debrid services whose AIOStreams rows a self-hosted server may open (one IP address per account: the viewer's and the server's are the same). */
+export const SELF_HOST_DEBRID_SERVICES=new Set(['realdebrid','alldebrid']);
+/** A cached Real-Debrid/AllDebrid row of AIOStreams, as AIOStreams labels it (uncached rows would start a download). */
+export function isAioSelfHostDebrid(stream:any):boolean{
+  const service=stream?.streamData?.service;
+  return stream?.streamData?.type==='debrid'&&SELF_HOST_DEBRID_SERVICES.has(service?.id)&&service?.cached!==false;
+}
+/** A link on the addon's own origin that leads to the Usenet stream: the playback link (redirects there) or the stream itself. */
+export function aioUsenetLink(url:string,origin:string):boolean{
+  let u:URL;try{u=new URL(url);}catch{return false;}
+  return u.origin===origin&&!u.username&&!u.password&&(isAioUsenetStream(u)||/^\/api\/v1\/debrid\/playback\/[^?#]{8,2000}$/.test(u.pathname)&&!u.search);
+}
+/** A stream picked from the SubSyncer list on the install's own AIOStreams. The player has already opened this exact link,
+ *  so reading it starts nothing new; AIOStreams' answers change between queries (other NZBs, new links), so the link is
+ *  not looked up again. Bytes are read only where it leads to AIOStreams' Usenet stream (or TorBox), see range.ts. */
+async function aioUsenetRoute(url:string,config:Config,fetcher:typeof fetch):Promise<boolean>{
+  for(const manifest of config.streamAddons??[]){
+    let origin:string;try{origin=new URL(manifest).origin;}catch{continue;}
+    if(aioUsenetLink(url,origin)&&await isAioStreamsAddon(manifest,fetcher))return true;
+  }
+  return false;
+}
+export async function findVideoFiles(config:Config,hint:RequestExtras,type:string,id:string,options:VideoSourceOptions={}):Promise<VideoFile[]> {
+  const upstream=options.fetch??publicFetch as typeof fetch;
+  const playable=config.playbackVideo&&isPublicVideoUrl(config.playbackVideo.url)?config.playbackVideo:undefined;
+  // Usenet via AIOStreams is read as an untrusted source: its timing serves this install only, never the shared library.
+  // Checked first: an AIOStreams link is also on a stream addon's origin, which otherwise may only redirect to TorBox.
+  const played=playable&&await aioUsenetRoute(playable.url,config,upstream)?{...playable,source:'aiostreams-usenet' as const}
+    :playable&&torBoxRoute(playable.url,config)?{...playable,source:'stream-addon' as const}:undefined;
+  const signal=options.discoveryDeadlineAt===undefined?undefined:AbortSignal.timeout(Math.max(1,Math.ceil(options.discoveryDeadlineAt-Date.now())));
+  const fetcher:typeof fetch=signal?((url,init)=>upstream(url,{...init,signal:init?.signal?AbortSignal.any([signal,init.signal]):signal})):upstream;
+  const found:VideoFile[]=[];
+  let lastFailure:TimingFailure|undefined;
+  const report=(event:TimingDiagnostic)=>{
+    if(event.code&&(lastFailure?.status!==429||event.status===429))lastFailure={code:event.code,retryable:event.retryable??false,status:event.status,retryAfterMs:Math.max(event.retryAfterMs??0,event.status===429&&lastFailure?.status===429?lastFailure.retryAfterMs??0:0)||undefined};
+    options.onDiagnostic?.(event);
+  };
+  const accountLookup=async(fresh:boolean)=>{
+    if(!config.torboxApiKey)return;
+    try{
+    const inventory=await accountFiles(config.torboxApiKey,fetcher,fresh,report);
+    const candidates=inventory.filter(f=>matchesFile(f,hint));
+    options.onDiagnostic?.({event:'video_timing_discovery',stage:'discovery',source:'torbox',operation:'account_lookup',attempt:fresh?2:1,received:inventory.length,candidates:candidates.length});
+    if(!candidates.length)options.onDiagnostic?.({event:'video_timing_failure',stage:'discovery',source:'torbox',operation:'account_lookup',code:'no_candidates',retryable:true,candidates:0});
+    candidates.sort((a,b)=>Number(b.hash===hint.videoHash)-Number(a.hash===hint.videoHash));
+    for(const file of candidates.slice(0,2))try{
+      const link=await torboxLink(config.torboxApiKey,file,fetcher);
+      if(link)found.push(link);
+    }catch(error){report({event:'video_timing_failure',stage:'discovery',source:'torbox',operation:'download_link',...timingFailure(error)});}
+  }catch(error){report({event:'video_timing_failure',stage:'discovery',source:'torbox',operation:'account_lookup',...timingFailure(error)});}
+  };
+  // AIOStreams is asked at the same time as TorBox, not after it: a Usenet play is never in the TorBox account, and the
+  // subtitle list has only a few seconds. A failed early answer is asked again in the loop below.
+  const streamUrl=(manifest:string)=>`${manifest.replace(/\/manifest\.json$/,'').replace(/\/+$/,'')}/stream/${type}/${encodeURIComponent(id)}.json`;
+  const early=new Map<string,Promise<any>>();
+  // Also in a TorBox-only round (skipStreamLookup): AIOStreams' answer is already on its way, so it is used then too.
+  if(hint.filename&&!played)for(const manifest of config.streamAddons??[]){
+    const answer=isAioStreamsAddon(manifest,fetcher).then(aio=>aio?sourceJson(streamUrl(manifest),{'User-Agent':AIO_USER_AGENT},fetcher):undefined);
+    answer.catch(()=>{});early.set(manifest,answer);
+  }
+  await accountLookup(options.freshAccount??false);
+  if(found.length)return found;
+  if(config.premiumizeApiKey&&(hint.filename||hint.videoSize))try{
+   const file=await premiumizeCloudFile(config.premiumizeApiKey,hint,fetcher,options.freshAccount??false);
+   options.onDiagnostic?.({event:'video_timing_discovery',stage:'discovery',source:'premiumize',operation:'cloud_lookup',candidates:file?1:0});
+   if(file)return [file];
+  }catch(error){report({event:'video_timing_failure',stage:'discovery',source:'premiumize',operation:'cloud_lookup',...timingFailure(error)});}
+  // The stream picked through SubSyncer is the fallback: an account match stays trusted and shareable.
+  if(played)return [played];
+  // Stream addons rediscover the file from its movie/episode identity. No torrent is added.
+  // A skipped stream lookup still runs when TorBox itself failed: the addon is then the only way to the file.
+  const aioOnly=!!options.skipStreamLookup&&!lastFailure;
+  for(const manifest of aioOnly?[...early.keys()]:config.streamAddons??[])try {
+    const aio=await isAioStreamsAddon(manifest,fetcher),origin=new URL(manifest).origin;
+    const ask=()=>sourceJson(streamUrl(manifest),aio?{'User-Agent':AIO_USER_AGENT}:{},fetcher);
+    const first=aio?await early.get(manifest)?.catch(()=>undefined):undefined;
+    if(aioOnly&&!first)continue;
+    for(let attempt=1,data=first??await ask();;attempt++){
+    const before=found.length;
+    let identityRejected=0,unsupportedRejected=0,invalidRejected=0,premiumizeAsked=0,usenetAmbiguous=0,aioUsenetRows=0;const sameRows:string[]=[];
+    // AIOStreams' own Usenet rows for the file the app named: used only when exactly one fits, since opening another
+    // row's link could make AIOStreams grab a different NZB from the indexer.
+    const usenet:VideoFile[]=[],inLibrary:VideoFile[]=[],bySize:VideoFile[]=[],debrid:VideoFile[]=[];let debridRows=0;
+    const debridOn=aio&&selfHostDebrid();
+    for(const stream of Array.isArray(data.streams)?data.streams:[]){
+      if(aio&&isAioBuiltinUsenet(stream)){
+        aioUsenetRows++;
+        // For the log: how each same-name row compares with the request (size ratio, library mark); no names or links.
+        {const h=stream.behaviorHints??{},n=String(h.filename||streamFilename(stream)),z=Number(h.videoSize)||0;
+         if(hint.filename&&sameName(n,hint.filename)&&sameRows.length<8)sameRows.push((stream.streamData?.library===true?'L':'')+(z&&hint.videoSize?Math.round(z/hint.videoSize*1000)/1000:'?'));}
+        if(typeof stream.url!=='string'||!hint.filename||!aioUsenetLink(stream.url,origin)){unsupportedRejected++;continue;}
+        const h=stream.behaviorHints??{},fileSize=aioFileSize(stream),file:VideoFile={url:stream.url,name:String(h.filename||streamFilename(stream)),size:Number(h.videoSize)||0,source:'aiostreams-usenet',...(fileSize?{fileSize}:{})};
+        if(!(Number.isSafeInteger(file.size)&&file.size>=0&&videoName(file.name,hint)&&(file.size===0||usable(file,hint)))){invalidRejected++;continue;}
+        // A library row of the same name is the file just played: AIOStreams' row size can differ from what the player saw.
+        const library=stream.streamData?.library===true&&sameName(file.name,hint.filename!);
+        if(!library&&!matchesFile(file,hint)){
+          // The request names the played row's NZB size; AIOStreams' later answers can list other posts of the same release
+          // (other indexers, other NZB sizes). Same name and a near NZB size: kept only if its served file fits (service.ts).
+          const ratio=hint.videoSize&&file.size?hint.videoSize/file.size:0;
+          if(sameName(file.name,hint.filename!)&&ratio>=.8&&ratio<=1.25)bySize.push({...file,confirmSize:hint.videoSize!});
+          identityRejected++;continue;
+        }
+        if(!library)usenet.push(file);else inLibrary.push(file);continue;
+      }
+      // Self-hosted only: a cached Real-Debrid/AllDebrid row for exactly the file the app named (name and size). Its playback
+      // link on the install's AIOStreams resolves the file from this server, which shares the viewer's IP address.
+      if(debridOn&&isAioSelfHostDebrid(stream)){
+        debridRows++;
+        if(typeof stream.url!=='string'||!aioUsenetLink(stream.url,origin)){unsupportedRejected++;continue;}
+        const h=stream.behaviorHints??{},file:VideoFile={url:stream.url,name:String(h.filename||stream.streamData?.filename||streamFilename(stream)),size:Number(h.videoSize)||aioFileSize(stream)||0,source:'aiostreams-debrid'};
+        if(!(Number.isSafeInteger(file.size)&&file.size>0&&usable(file,hint))){invalidRejected++;continue;}
+        if(!hint.filename||!hint.videoSize||!matchesFile(file,hint)){identityRejected++;continue;}
+        debrid.push(file);continue;
+      }
+      // Other Usenet rows (nzbDAV, AltMount, Easynews, …) are never opened: their playback could reach a provider directly.
+      if(aio&&stream?.streamData?.type==='usenet'){unsupportedRejected++;continue;}
+      // Premiumize: the row's own torrent, opened through the install's Premiumize key (never through the addon's link).
+      const infoHash=typeof stream.infoHash==='string'?stream.infoHash:typeof stream.behaviorHints?.infoHash==='string'?stream.behaviorHints.infoHash:'';
+      if(config.premiumizeApiKey&&infoHash&&premiumizeAsked<2){
+        const h=stream.behaviorHints??{},row={name:String(h.filename||streamFilename(stream)),size:Number(h.videoSize)||0};
+        if(row.name&&matchesFile(row,hint)){premiumizeAsked++;try{const file=await premiumizeTorrentFile(config.premiumizeApiKey,infoHash,hint,fetcher);if(file){found.push(file);continue;}}
+          catch(error){report({event:'video_timing_failure',stage:'discovery',source:'premiumize',operation:'directdl',...timingFailure(error)});}}
+      }
+      if(/\b(?:real[- ]?debrid|all[- ]?debrid|premiumize|debrid[- ]?link)\b|\[(?:RD|AD|PM|DL)\]|\b(?:RD|AD|PM|DL)[+⚡]/i.test(String(stream.name||'')+' '+String(stream.description||'')+' '+String(stream.title||''))){unsupportedRejected++;continue;}
+      if(typeof stream.url==='string'&&!torBoxRoute(stream.url,config)){unsupportedRejected++;continue;}
+      const hints=stream.behaviorHints??{},file={url:stream.url,name:String(hints.filename||streamFilename(stream)),size:Number(hints.videoSize)||0,hash:typeof hints.videoHash==='string'?hints.videoHash:undefined,source:'stream-addon' as const};
+      if(!(typeof file.url==='string'&&isPublicVideoUrl(file.url)&&Number.isSafeInteger(file.size)&&file.size>=0&&videoName(file.name,hint)&&(file.size===0||usable(file,hint)))){invalidRejected++;continue;}
+      if(!matchesFile(file,hint)){identityRejected++;continue;}
+      found.push(file);
+    }
+    // A file just played is in the AIOStreams library: that row is the one, even when other NZBs share its name.
+    const pick=inLibrary.length===1?inLibrary[0]:!inLibrary.length&&usenet.length===1?usenet[0]:undefined;
+    if(pick)found.push(pick);else usenetAmbiguous=usenet.length+inLibrary.length;
+    // Same name and size from several torrents is one file: open one row only (each playback link adds its torrent).
+    if(debrid.length&&!pick)found.push(debrid[0]!);
+    // AIOStreams answers differently between queries (other NZBs, the library row added after the play started): ask once more.
+    // Also in a TorBox-only round: the played NZB shows up as a library row (with the real file size) only once AIOStreams
+    // has resolved it, a few seconds after play (2026-12-02: absent at 1.3 s, present at 5.4 s).
+    const retry=aio&&!!hint.filename&&!pick&&!debrid.length&&attempt===1&&!signal?.aborted;
+    options.onDiagnostic?.({event:'video_timing_discovery',stage:'discovery',source:'stream-addon',operation:'streams',received:Array.isArray(data.streams)?data.streams.length:0,candidates:found.length-before,identityRejected,unsupportedRejected,invalidRejected,...(usenetAmbiguous?{usenetAmbiguous}:{}),...(debridRows?{debridRows,debridMatches:debrid.length}:{})});
+    if(aio&&hint.filename)console.log(JSON.stringify({event:'aiostreams_usenet_rows',mediaId:id,attempt,rows:aioUsenetRows,sameName:sameRows}));
+    if(retry&&found.length===before){await new Promise(r=>setTimeout(r,options.aioRetryMs??1000));data=await ask();continue;}
+    // Still nothing: the two same-name rows (posts of one release) nearest the played NZB size, each kept only if its file fits.
+    if(!pick&&!usenet.length&&!inLibrary.length&&bySize.length&&found.length===before){
+      bySize.sort((a,b)=>Math.abs(a.size-hint.videoSize!)-Math.abs(b.size-hint.videoSize!));
+      found.push(...bySize.slice(0,2));
+      options.onDiagnostic?.({event:'video_timing_discovery',stage:'discovery',source:'aiostreams-usenet',operation:'streams',candidates:Math.min(2,bySize.length),bySize:bySize.length});
+    }
+    if(found.length===before)options.onDiagnostic?.({event:'video_timing_failure',stage:'discovery',source:'stream-addon',operation:'streams',code:'no_candidates',retryable:true,received:Array.isArray(data.streams)?data.streams.length:0,candidates:0});
+    break;}
+    if(found.length>=3)break;
+  }catch(error){report({event:'video_timing_failure',stage:'discovery',source:'stream-addon',operation:'streams',...timingFailure(error)});}
+  // The file may appear during the first lookup: retry once (TorBox cache bypassed), but never after a failure.
+  if(!found.length&&!lastFailure&&!options.skipImmediateRefresh&&!signal?.aborted)await accountLookup(true);
+  if(!found.length&&lastFailure)throw new TimingError('Timing sources unavailable',lastFailure.code,lastFailure.retryable,lastFailure.status,lastFailure.retryAfterMs);
+  return found.slice(0,3);
+}
+export async function validateTimingConnections(config:Config,fetcher:typeof fetch=publicFetch as typeof fetch):Promise<Array<{id:string;name:string;valid:boolean;required:boolean;message:string}>> {
+  const rows:Array<{id:string;name:string;valid:boolean;required:boolean;message:string}>=[];
+  const check=async(id:string,name:string,run:()=>Promise<void>)=>{
+    try{await run();rows.push({id,name,valid:true,required:true,message:'Connected for video timing'});}catch{rows.push({id,name,valid:false,required:true,message:'Could not validate the timing connection. Check your key or manifest URL.'});}
+  };
+  if(config.premiumizeApiKey)await check('premiumize','Premiumize video timing',async()=>{const data=await premiumize('/account/info',config.premiumizeApiKey!,fetcher);if(!data.customer_id)throw Error();});
+  if(config.torboxApiKey)await check('torbox','TorBox video timing',async()=>{const data=await sourceJson('https://api.torbox.app/v1/api/user/me',{Authorization:'Bearer '+config.torboxApiKey},fetcher);if(data.success!==true||!data.data)throw Error();});
+  for(const [i,url] of (config.streamAddons??[]).entries())await check('stream-addon-'+(i+1),'Streaming addon '+(i+1),async()=>{const data=await sourceJson(url,{},fetcher);if(!data.resources?.some((r:any)=>r==='stream'||r?.name==='stream'))throw Error();});
+  return rows;
+}
+
+/** Account additions are a useful fallback, not a watched-episode feed. */
+export async function recentTorBoxFiles(config:Config,options:VideoSourceOptions={}):Promise<Array<{name:string;at:number}>> {
+ if(!config.torboxApiKey)return [];
+ return (await accountFiles(config.torboxApiKey,options.fetch??publicFetch as typeof fetch))
+  .sort((a,b)=>b.addedAt-a.addedAt||a.name.localeCompare(b.name,'en',{numeric:true})||a.fileId-b.fileId)
+  .slice(0,80).map(file=>({name:file.name,at:file.addedAt}));
+}

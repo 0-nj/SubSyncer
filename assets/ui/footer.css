@@ -1,0 +1,13 @@
+/* Shared footer identity, with comfortable targets and a circular avatar. */
+.foot{display:flex;flex-direction:row;justify-content:space-between;align-items:center;direction:ltr}
+.foot a{color:var(--ink);text-decoration:none}
+.foot .footer-social{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;flex-shrink:0;border-radius:8px}
+.footer-social svg{width:24px;height:24px;display:block}
+.foot .footer-credit{display:inline-flex;align-items:center;gap:8px;min-height:44px;font-size:16px;font-weight:700;white-space:nowrap}
+.footer-credit img{display:block;width:28px;height:28px;object-fit:cover;border-radius:50%;flex-shrink:0}
+.foot a:hover{opacity:.75}
+.foot a:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+/* Leave room for the footer's 44px links within the fixed-height homepage. */
+.landing{grid-template-rows:64px minmax(0,1fr)48px}
+@media(max-width:620px){.landing{grid-template-rows:56px minmax(0,1fr)48px}}
+@media(max-height:500px){.landing{grid-template-rows:48px minmax(0,1fr)48px}}

@@ -1,0 +1,82 @@
+export type AIProvider = 'gemini' | 'openrouter';
+export interface AIConfig {
+  provider: AIProvider;
+  apiKey: string;
+  apiKeys?: string[];
+  model: string;
+  targetLanguage: string;
+  sourceLanguage?: string;
+  arabic?:import('../shift/arabic.js').ArabicOptions;
+  /** Arabic dialect country code (sa, eg, …); absent = Modern Standard Arabic. Dialect files stay private. */
+  dialect?: string;
+}
+export interface AIMetadata {
+  title?: string;
+  mediaId?: string;
+  mediaType?: 'movie' | 'series';
+  season?: number;
+  episode?: number;
+  release?: string;
+  source?: string;
+  /** Cleanup preference captured when this artifact was generated. */
+  removeCredits?: boolean;
+}
+export interface AITranslateRequest {
+  /** Internal deadline shared with queue admission and source loading. */
+  deadlineAt?:number;
+  subtitle: string;
+  config: AIConfig;
+  /** Stable per-installation/user identifier, never persisted in plaintext. */
+  scope: string;
+  metadata?: AIMetadata;
+  /** Named characters with gender for the prompt ("Walter White (m), Skyler White (f)"); never stored. */
+  characters?: string;
+  /** TMDB genres, year and anime flag: which film-term packs the prompt draws on (terms/genre-terms.ts). */
+  titleFacts?: import('./terms/genre-terms.js').TitleFacts;
+  /** A Spanish/Portuguese/Russian/Polish subtitle of the same title for gender and number hints (oracle.ts); never stored. */
+  oracle?: { language: string; subtitle: string };
+  /** Publish to the shared catalog (trusted sources only); the filter or per-owner cap can still keep it private. */
+  sharePublic?: boolean;
+  beforeGenerate?: () => void | Promise<void>;
+  /** Called (and may throw) once no cached result can answer, before any provider call: a held-back key never blocks a cache hit. */
+  beforeProvider?: () => void;
+  onProgress?: (progress:{completed:number;total:number;provider:AIProvider;model:string})=>void;
+  /** The translated SRT so far (the unbroken run of finished batches from the start), while more remain. */
+  onPartial?: (srt:string)=>void;
+  shouldCancel?:()=>boolean;
+}
+export interface AIArtifact {
+  id: string;
+  key: string;
+  srt: string;
+  createdAt: number;
+  provider: AIProvider;
+  model: string;
+  sourceLanguage: string;
+  targetLanguage: string;
+  public: boolean;
+  metadata: AIMetadata;
+  cueCount: number;
+  contentHash: string;
+  timingHash: string;
+  scopeHash: string;
+  cacheHit: boolean;
+  providersUsed?:Array<{provider:AIProvider;model:string}>;
+  /** Set on lookups of a public file that reports from distinct installs hid; never stored. */
+  reportHidden?: boolean;
+}
+export type AICatalogItem = Omit<AIArtifact, 'srt' | 'key' | 'contentHash' | 'timingHash' | 'scopeHash' | 'cacheHit'>;
+export interface AILatestQuery {
+  limit?: number;
+  cursor?: string;
+  language?: string;
+  /** Include this account's private records as well as public records. */
+  scope?: string;
+  mediaId?: string;
+  mediaType?: 'movie' | 'series';
+  release?: string;
+  source?: string;
+  provider?: AIProvider;
+  model?: string;
+}
+export interface AILatestPage { items: AICatalogItem[]; nextCursor?: string }

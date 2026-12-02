@@ -1,0 +1,225 @@
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import {createHash} from 'node:crypto';
+import { lookup } from 'node:dns/promises';
+import { isPublicAddress,pickAddress,pinnedLookup } from '../public-fetch.js';
+import {isFetchableUrl} from '../net.js';
+import {TimingError,retryTiming,retryAfterMs,type TimingDiagnostic} from './diagnostics.js';
+
+/** Keep recognized non-TorBox debrid accounts out of server-side video reads. */
+export function isRestrictedDebridVideo(raw:string):boolean {
+ try{const host=new URL(raw).hostname.toLowerCase();return /(?:real-?debrid|all-?debrid|premiumize|debrid-?link)/.test(host)||['rdeb.io','rdcdn.com'].some(domain=>host===domain||host.endsWith('.'+domain));}catch{return true;}
+}
+/** Debrid hosts never read, even from a link an API returned: every one except Premiumize (opt-in, with its own key). */
+export function isRefusedDebridVideo(raw:string):boolean {
+ try{const host=new URL(raw).hostname.toLowerCase();return /(?:real-?debrid|all-?debrid|debrid-?link)/.test(host)||['rdeb.io','rdcdn.com'].some(domain=>host===domain||host.endsWith('.'+domain));}catch{return true;}
+}
+export function isPublicVideoUrl(raw:string):boolean{return isFetchableUrl(raw)&&!isRestrictedDebridVideo(raw);}
+
+/** The only hosts SubSyncer reads video bytes from. */
+export function isTorBoxVideo(url: URL): boolean {
+  return url.protocol === 'https:' && !url.username && !url.password && (!url.port || url.port === '443') &&
+    ['torbox.app','torbox.live','torbox.link','torbox.io','torbox.space','torbox.wtf','torbox.zip','tb-cdn.earth'].some(domain => url.hostname === domain || url.hostname.endsWith('.'+domain));
+}
+/** AIOStreams' built-in Usenet streaming (`/api/v1/usenet/stream/<token>[/<file>]`): AIOStreams fetches the articles
+ *  itself, so the Usenet provider sees AIOStreams' address only. Any other AIOStreams path (its `/static/500.mp4`
+ *  placeholder for a bad token, proxies, playback redirects) is not this. */
+export function isAioUsenetStream(url:URL):boolean{
+  return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&/^\/api\/v1\/usenet\/stream\/[A-Za-z0-9._~%-]{8,}(?:\/[^/]{1,300})?$/.test(url.pathname);
+}
+/** Real-Debrid and AllDebrid download hosts, read only on a self-hosted server (runtime-settings selfHostDebrid). */
+export function isSelfHostDebridVideo(url:URL):boolean{
+  return url.protocol==='https:'&&!url.username&&!url.password&&(!url.port||url.port==='443')&&
+    ['real-debrid.com','rdeb.io','rdb.so','alldebrid.com','debrid.it'].some(domain=>url.hostname===domain||url.hostname.endsWith('.'+domain));
+}
+/** AIOStreams' built-in proxy (`/api/v1/proxy/…`), where a proxied debrid row's playback link can lead. */
+export function isAioProxyStream(url:URL):boolean{
+  return url.protocol==='https:'&&!url.username&&!url.password&&/^\/api\/v1\/proxy\/[^?#]{8,4000}$/.test(url.pathname);
+}
+export interface RangeResult { bytes:Buffer; size:number; url:string }
+// Memory only: signed URLs are hashed as keys and never written to diagnostics.
+const sharedRanges=new Map<string,{value:RangeResult;expires:number}>();
+const cooldowns=new Map<string,{until:number;host:string}>();
+const noMultipart=new Set<string>();
+let sharedBytes=0;
+const rangeKey=(value:string)=>createHash('sha256').update(value).digest('hex');
+export function clearVideoReadCache():void {sharedRanges.clear();cooldowns.clear();noMultipart.clear();sharedBytes=0;}
+class MultipartUnsupported extends Error {}
+/** Parse binary MIME parts without decoding subtitle bytes as HTTP headers. */
+export function parseRangeParts(body:Buffer,contentType:string,ranges:Array<{from:number;to:number}>,url:string):RangeResult[]{
+ const match=/boundary=(?:"([^"\r\n]+)"|([^;\s\r\n]+))/i.exec(contentType),boundary=match?.[1]??match?.[2];
+ if(!boundary||boundary.length>100)throw new TimingError('Invalid multipart range','range_refused',false);
+ const marker=Buffer.from('--'+boundary),found=new Map<number,RangeResult>();let position=body.indexOf(marker),fileSize=0;
+ while(position>=0){
+  const start=position+marker.length;if(body.subarray(start,start+2).toString()==='--')break;
+  const headersEnd=body.indexOf('\r\n\r\n',start),next=body.indexOf(Buffer.concat([Buffer.from('\r\n'),marker]),start);
+  if(headersEnd<0||headersEnd-start>2048||next<headersEnd+4)throw new TimingError('Invalid multipart range','range_refused',false);
+  const header=body.subarray(start,headersEnd).toString('ascii'),range=/content-range:\s*bytes (\d+)-(\d+)\/(\d+)/i.exec(header);
+  if(!range)throw new TimingError('Missing multipart range','range_refused',false);
+  const from=Number(range[1]),to=Number(range[2]),size=Number(range[3]),expected=ranges.find(r=>r.from===from);
+  if(!expected||found.has(from)||![from,to,size].every(Number.isSafeInteger)||to!==Math.min(expected.to,size-1)||to<from||size<=to||(fileSize&&fileSize!==size)||next-headersEnd-4!==to-from+1)throw new TimingError('Mismatched multipart range','range_refused',false);
+  fileSize=size;found.set(from,{bytes:Buffer.from(body.subarray(headersEnd+4,next)),size,url});position=next+2;
+ }
+ if(found.size!==ranges.length)throw new TimingError('Incomplete multipart range','range_refused',false);
+ return ranges.map(r=>found.get(r.from)!);
+}
+// A CDN host that answers 429 has blocked this server's address for every file it serves (TorBox: about 500 reads a
+// minute, then Retry-After 300), so the pause covers the whole host — for its Retry-After, else 300 s on TorBox, 30 s elsewhere.
+const hostKey=(url:string)=>{try{return 'host:'+new URL(url).hostname;}catch{return '';}};
+function noteRateLimit(raw:string,url:string,target:URL,retryAfter:string):number {
+ const wait=Math.max(1000,retryAfterMs(retryAfter)??(isTorBoxVideo(target)?300_000:30_000)),until=Date.now()+wait;
+ for(const key of [rangeKey(raw),rangeKey(url),hostKey(url)])if(key)cooldowns.set(key,{until,host:target.hostname});
+ while(cooldowns.size>256)cooldowns.delete(cooldowns.keys().next().value!);
+ return wait;
+}
+function checkCooldown(...urls:string[]):void {
+ for(const url of urls)for(const key of [rangeKey(url),hostKey(url)]){const hit=key?cooldowns.get(key):undefined;if(!hit)continue;
+  if(hit.until<=Date.now()){cooldowns.delete(key);continue;}
+  throw new TimingError('Video host rate limited','rate_limited',true,429,hit.until-Date.now(),hit.host);
+ }
+}
+/** Video reads are TorBox-only: a plain https host that is not TorBox (another debrid, a CDN) is 'not_torbox';
+ *  plain http, credentials in the link, or a redirect loop stay 'unsafe_address'. */
+function notTorBoxOrUnsafe(target:URL,hops:number):TimingError {
+  return hops<=5&&target.protocol==='https:'&&!target.username&&!target.password?new TimingError('Video host is not TorBox','not_torbox',false):new TimingError('Unsafe video address','unsafe_address',false);
+}
+export class VideoReader {
+  private used=0;
+  private requests=0;
+  private multipart?:boolean;
+  private controller=new AbortController();
+  private timer:ReturnType<typeof setTimeout>;
+  private chunks=new Map<string,RangeResult>();
+  private chunkBytes=0;
+  private pending=new Map<string,Promise<RangeResult>>();
+  constructor(private raw:string, private addonOrigins:string[]=[], private maxBytes=32*1024*1024, timeoutMs=45000,private torBoxOrigins:string[]=[],private onDiagnostic?:(event:TimingDiagnostic)=>void,private usenetOrigins:string[]=[],private debridOrigins?:string[]) {
+    this.timer=setTimeout(()=>this.controller.abort(),timeoutMs);this.timer.unref();
+  }
+  close():void {clearTimeout(this.timer);this.controller.abort();this.chunks.clear();this.chunkBytes=0;}
+  /** Video bytes come from TorBox only (its known domains, or a CDN origin its API just returned); other hosts may only redirect there. */
+  /** A link the provider's own API returned for the install's key (TorBox, Premiumize) is read as is, whatever its host. */
+  private apiOrigin(url:URL):boolean {return url.protocol==='https:'&&!url.username&&!url.password&&this.torBoxOrigins.includes(url.origin)&&!isRefusedDebridVideo(url.href);}
+  /** The install's own AIOStreams (manifest checked in sources.ts), on its Usenet stream path only. */
+  private aioUsenet(url:URL):boolean {return this.usenetOrigins.includes(url.origin)&&isAioUsenetStream(url);}
+  /** Self-hosted only (debridOrigins set): Real-Debrid/AllDebrid hosts, or the install's AIOStreams proxy in front of them. */
+  private debrid(url:URL):boolean {return !!this.debridOrigins&&(isSelfHostDebridVideo(url)||this.debridOrigins.includes(url.origin)&&isAioProxyStream(url));}
+  private videoAllowed(url:URL):boolean {return this.apiOrigin(url)||this.aioUsenet(url)||this.debrid(url)||!isRestrictedDebridVideo(url.href)&&isTorBoxVideo(url);}
+  private allowed(url:URL):boolean {
+    return this.apiOrigin(url)||this.debrid(url)||!isRestrictedDebridVideo(url.href)&&(this.videoAllowed(url) || (url.protocol === 'https:' && !url.username && !url.password && this.addonOrigins.includes(url.origin)));
+  }
+  /** Batch scattered subtitle packets; unsupported hosts use bounded ordinary reads. */
+  async readMany(ranges:Array<{from:number;to:number}>,url=this.raw):Promise<RangeResult[]> {
+    if(!ranges.length)return [];
+    if(ranges.length>64||ranges.some(r=>!Number.isSafeInteger(r.from)||!Number.isSafeInteger(r.to)||r.from<0||r.to<r.from)||new Set(ranges.map(r=>r.from)).size!==ranges.length)throw new TimingError('Invalid video ranges','range_refused',false);
+    const count=ranges.reduce((sum,r)=>sum+r.to-r.from+1,0);
+    if(count>4*1024*1024||this.used+count>this.maxBytes)throw new TimingError('Video read budget exceeded','read_budget',false);
+    checkCooldown(this.raw,url);
+    const capability=rangeKey(new URL(url).origin);
+    if(noMultipart.has(capability))this.multipart=false;
+    if(ranges.length>1&&!noMultipart.has(capability)){
+      try{const result=await retryTiming(()=>this.readMultipart(ranges,url),failure=>this.onDiagnostic?.({event:'video_timing_retry',stage:'probe',attempt:2,...failure}));this.multipart=true;return result;}
+      catch(error){if(!(error instanceof MultipartUnsupported))throw error;this.multipart=false;noMultipart.add(capability);while(noMultipart.size>128)noMultipart.delete(noMultipart.values().next().value!);}
+    }
+    const result:RangeResult[]=new Array(ranges.length);let next=0,failed=false;
+    const settled=await Promise.allSettled(Array.from({length:Math.min(4,ranges.length)},async()=>{while(!failed&&next<ranges.length){const index=next++,range=ranges[index]!;try{result[index]=await this.read(range.from,range.to,url);}catch(error){failed=true;throw error;}}}));
+    const failure=settled.find(row=>row.status==='rejected');if(failure?.status==='rejected')throw failure.reason;
+    return result;
+  }
+  private async readMultipart(ranges:Array<{from:number;to:number}>,url:string,hops=0):Promise<RangeResult[]> {
+    if(this.controller.signal.aborted)throw new TimingError('Video range unavailable','timeout',true);
+    checkCooldown(this.raw,url);
+    const target=new URL(url);if(hops>5||!this.allowed(target))throw notTorBoxOrUnsafe(target,hops);
+    const addresses=await lookup(target.hostname,{all:true});if(!addresses.length||addresses.some(a=>!isPublicAddress(a.address)))throw new TimingError('Unsafe video address','unsafe_address',false);
+    const address=pickAddress(addresses),payloadLimit=ranges.reduce((n,r)=>n+r.to-r.from+1,0),bodyLimit=payloadLimit+64*2048;
+    this.requests++;
+    return new Promise((resolve,reject)=>{
+      const req=(target.protocol==='https:'?httpsRequest:httpRequest)(target,{method:'GET',signal:this.controller.signal,headers:{Range:'bytes='+ranges.map(r=>r.from+'-'+r.to).join(','),'User-Agent':'SubSyncer/1.5.5','Accept-Encoding':'identity'},lookup:pinnedLookup(address)},res=>{
+        const status=res.statusCode??500;
+        if(status>=300&&status<400&&res.headers.location){res.destroy();this.readMultipart(ranges,new URL(res.headers.location,target).href,hops+1).then(resolve,reject);return;}
+        if(status===429){const wait=noteRateLimit(this.raw,url,target,String(res.headers['retry-after']??''));res.destroy();reject(new TimingError('Video host rate limited','rate_limited',true,429,wait,target.hostname));return;}
+        if(!this.videoAllowed(target)){res.destroy();reject(notTorBoxOrUnsafe(target,hops));return;}
+        const type=String(res.headers['content-type']??'');
+        if([200,400,416].includes(status)||(status===206&&!/^multipart\/byteranges\b/i.test(type))){res.destroy();reject(new MultipartUnsupported());return;}
+        if(status!==206){res.destroy();reject(new TimingError('Video range refused','http_error',status>=500,status,undefined,target.hostname));return;}
+        if(Number(res.headers['content-length'])>bodyLimit){res.destroy();reject(new TimingError('Oversized video ranges','range_refused',false));return;}
+        let received=0;const chunks:Buffer[]=[];
+        res.on('data',(b:Buffer)=>{received+=b.length;if(received>bodyLimit){res.destroy(new TimingError('Oversized video ranges','range_refused',false));return;}chunks.push(b);});
+        res.on('error',e=>reject(e instanceof TimingError?e:new TimingError('Video range interrupted','range_interrupted',true)));
+        res.on('end',()=>{try{const parts=parseRangeParts(Buffer.concat(chunks),type,ranges,target.href),used=parts.reduce((n,p)=>n+p.bytes.length,0);if(this.used+used>this.maxBytes)throw new TimingError('Video read budget exceeded','read_budget',false);this.used+=used;resolve(parts);}catch(error){reject(error);}});
+      });req.on('error',()=>reject(new TimingError('Video range unavailable',this.controller.signal.aborted?'timeout':'network_error',!this.controller.signal.aborted)));req.end();
+    });
+  }
+  async read(from:number,to:number,url=this.raw,hops=0):Promise<RangeResult> {
+    if(this.controller.signal.aborted)throw new TimingError('Video range unavailable','timeout',true);
+    if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||to<from||to-from+1>4*1024*1024||hops>5)throw new TimingError('Video range unavailable','range_refused',false);
+    const key=JSON.stringify([url,from,to,hops]),hit=this.chunks.get(key);if(hit)return hit;
+    for(const [savedKey,value] of this.chunks){
+      const [savedUrl,start]=JSON.parse(savedKey) as [string,number];
+      if((savedUrl===url||value.url===url)&&from>=start&&to<start+value.bytes.length)return {bytes:value.bytes.subarray(from-start,to-start+1),size:value.size,url:value.url};
+    }
+    const pending=this.pending.get(key);if(pending)return pending;
+    checkCooldown(this.raw,url);
+    const sharedKey=rangeKey(JSON.stringify([url,from,to])),shared=sharedRanges.get(sharedKey);
+    if(shared&&shared.expires>Date.now()&&this.allowed(new URL(url))&&this.videoAllowed(new URL(shared.value.url))){
+      if(this.used+shared.value.bytes.length>this.maxBytes)throw new TimingError('Video read budget exceeded','read_budget',false);
+      this.used+=shared.value.bytes.length;
+      while(this.chunks.size&&(this.chunkBytes+shared.value.bytes.length>2*1024*1024||this.chunks.size>=16)){const oldest=this.chunks.keys().next().value!;this.chunkBytes-=this.chunks.get(oldest)!.bytes.length;this.chunks.delete(oldest);}
+      this.chunks.set(key,shared.value);this.chunkBytes+=shared.value.bytes.length;
+      return shared.value;
+    }
+    const task=retryTiming(()=>this.readOnce(from,to,url,hops),failure=>this.onDiagnostic?.({event:'video_timing_retry',stage:'probe',attempt:2,...failure})).then(value=>{
+      if(value.bytes.length<=2*1024*1024&&!this.controller.signal.aborted){
+        while(this.chunks.size&&(this.chunkBytes+value.bytes.length>2*1024*1024||this.chunks.size>=16)){const oldest=this.chunks.keys().next().value!;this.chunkBytes-=this.chunks.get(oldest)!.bytes.length;this.chunks.delete(oldest);}
+        this.chunks.set(key,value);this.chunkBytes+=value.bytes.length;
+        if(value.bytes.length<=256*1024){
+          while(sharedRanges.size&&(sharedBytes+value.bytes.length>8*1024*1024||sharedRanges.size>=128)){
+            const oldest=sharedRanges.keys().next().value!;sharedBytes-=sharedRanges.get(oldest)!.value.bytes.length;sharedRanges.delete(oldest);
+          }
+          const prior=sharedRanges.get(sharedKey);if(prior)sharedBytes-=prior.value.bytes.length;
+          sharedRanges.set(sharedKey,{value,expires:Date.now()+30000});sharedBytes+=value.bytes.length;
+        }
+      }
+      return value;
+    }).finally(()=>this.pending.delete(key));
+    this.pending.set(key,task);return task;
+  }
+  private async readOnce(from:number,to:number,url:string,hops:number):Promise<RangeResult> {
+    checkCooldown(this.raw,url);
+    if(this.controller.signal.aborted)throw new TimingError('Video range unavailable','timeout',true);
+    if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||to<from||to-from+1>4*1024*1024||hops>5)throw new TimingError('Video range unavailable','range_refused',false);
+    const target=new URL(url);if(!this.allowed(target))throw new TimingError('Video host is not TorBox','not_torbox',false);
+    const addresses=await lookup(target.hostname,{all:true});
+    if(!addresses.length||addresses.some(a=>!isPublicAddress(a.address)))throw new TimingError('Unsafe video address','unsafe_address',false);
+    const address=pickAddress(addresses);
+    this.requests++;
+    return new Promise<RangeResult>((resolve,reject)=>{
+      const req=(target.protocol==='https:'?httpsRequest:httpRequest)(target,{
+        method:'GET',signal:this.controller.signal,headers:{Range:`bytes=${from}-${to}`,'User-Agent':'SubSyncer/1.5.5','Accept-Encoding':'identity'},
+        lookup:pinnedLookup(address),
+      },res=>{
+        const status=res.statusCode??500;
+        if(status===429)noteRateLimit(this.raw,url,target,String(res.headers['retry-after']??''));
+        if(status>=300&&status<400&&res.headers.location){res.destroy();this.readOnce(from,to,new URL(res.headers.location,target).href,hops+1).then(resolve,reject);return;}
+        // Refuse the response at its headers, before a server ignoring Range sends the video.
+        const range=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(res.headers['content-range']??''));
+        if(status!==206||!this.videoAllowed(target)||!range||Number(range[1])!==from||Number(range[2])>to||!Number.isSafeInteger(Number(range[3]))){res.destroy();reject(new TimingError(status===429?'Video host rate limited':'Video range refused',status===429?'rate_limited':status>=500?'http_error':'range_refused',status===429||status>=500,status,retryAfterMs(String(res.headers['retry-after']??'')),target.hostname));return;}
+        const expected=Number(range[2])-from+1, size=Number(range[3]);
+        if(expected<=0||size<=0||Number(range[2])>=size||this.used+expected>this.maxBytes){res.destroy();reject(new TimingError('Video read budget exceeded','read_budget',false));return;}
+        this.used+=expected;
+        let received=0;const chunks:Buffer[]=[];
+        res.on('data',(chunk:Buffer)=>{received+=chunk.length;if(received>expected){res.destroy(new TimingError('Oversized video range','range_refused',false));return;}chunks.push(chunk);});
+        res.on('error',error=>reject(error instanceof TimingError?error:new TimingError('Video range interrupted','range_interrupted',true)));
+        res.on('end',()=>received===expected?resolve({bytes:Buffer.concat(chunks),size,url:target.href}):reject(new TimingError('Incomplete video range','range_interrupted',true)));
+      });req.on('error',()=>reject(new TimingError('Video range unavailable',this.controller.signal.aborted?'timeout':'network_error',!this.controller.signal.aborted)));req.end();
+    });
+  }
+  get bytesRead():number{return this.used;}
+  get remainingBytes():number{return Math.max(0,this.maxBytes-this.used);}
+  get requestCount():number{return this.requests;}
+  get supportsMultipart():boolean|undefined{return this.multipart;}
+}
+const MASK=(1n<<64n)-1n;
+export function videoHash(size:number,head:Buffer,tail:Buffer):string {
+  let sum=BigInt(size);for(const chunk of [head,tail])for(let i=0;i+8<=chunk.length;i+=8)sum=(sum+chunk.readBigUInt64LE(i))&MASK;
+  return (sum&MASK).toString(16).padStart(16,'0');
+}

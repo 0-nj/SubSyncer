@@ -1,0 +1,247 @@
+import {PrivateRecords} from '../private-records.js';
+import {join} from 'node:path';
+import {formatArabic} from '../shift/arabic.js';
+import {normalizeSubtitle} from '../shift/formats.js';
+import { randomBytes } from 'node:crypto';
+import { WorkLimiter } from '../work-limit.js';
+import { AIArtifactCache, type AICacheOptions } from './cache.js';
+import { AI_PROMPT_VERSION, AIOmissionError, AITimeoutError, AITruncatedError, estimateOutputTokens, translateBatch, validateAIConfig, type AIProviderOptions } from './provider.js';
+import { publicRejection } from './public-filter.js';
+import { parseAISubtitles, renderAISrt, sha256, timingHash, type AICue } from './subtitles.js';
+import type { AIArtifact, AIConfig, AILatestPage, AILatestQuery, AIMetadata, AITranslateRequest } from './types.js';
+import { balanceLines, persianLetters } from './arabic-qa.js';
+import { learnNames, nameWords, namesIn, showOf, ShowNames } from './names.js';
+import { oracleHints } from './oracle.js';
+import { termHint, termPacksFor, termsFor, termsInCues, type Term } from './terms/genre-terms.js';
+
+/** What a job adds to each batch's prompt besides the title and cast: film terms, name spellings, oracle hints. */
+type JobContext = { title?: string; characters?: string; terms?: Term[]; names?: Record<string, string>; hints?: Map<number, string> };
+/** AI Arabic lines: Persian letters fixed and long lines split in two (arabic-qa.ts); other languages unchanged. */
+const finishLine = (config: AIConfig, text: string) => /^ar(?:-|$)/i.test(config.targetLanguage) && text ? balanceLines(persianLetters(text)) : text;
+export type { AIArtifact, AIConfig, AITranslateRequest, AILatestPage, AILatestQuery, AIMetadata, AIProvider } from './types.js';
+
+export interface AIServiceOptions extends AICacheOptions, AIProviderOptions {}
+function metadata(raw: AIMetadata | undefined, apiKeys: string[]): AIMetadata {
+  const result: AIMetadata = {};
+  for (const name of ['title', 'mediaId', 'release', 'source'] as const) {
+    const value = raw?.[name];
+    if (typeof value === 'string' && !apiKeys.some(key => value.includes(key)) && !/[\u0000-\u001f]/.test(value) && !/https?:\/\//i.test(value)) result[name] = value.slice(0, 300);
+  }
+  if (raw?.mediaType === 'movie' || raw?.mediaType === 'series') result.mediaType = raw.mediaType;
+  for (const name of ['season', 'episode'] as const) if (Number.isInteger(raw?.[name]) && raw![name]! >= 0 && raw![name]! <= 100000) result[name] = raw![name];
+  if (typeof raw?.removeCredits === 'boolean') result.removeCredits = raw.removeCredits;
+  return result;
+}
+/** Cache identity. Do not reorder: existing artifact keys depend on this exact JSON shape. */
+export function artifactKey(input: { subtitle: string; scopeHash: string; config: AIConfig; metadata: AIMetadata }): string {
+  const { config } = input;
+  return sha256(JSON.stringify({ content: sha256(input.subtitle), scopeHash: input.scopeHash, provider: config.provider, model: config.model, sourceLanguage: config.sourceLanguage, targetLanguage: config.targetLanguage, prompt: AI_PROMPT_VERSION, temperature: 0.1, format: 'srt', metadata: input.metadata, arabic: config.arabic, ...(config.dialect ? { dialect: config.dialect } : {}) }));
+}
+export const PUBLIC_SCOPE = 'public-ai-v1';
+/** Public artifacts one installation may publish for a single movie or episode. */
+export const PUBLIC_ARTIFACTS_PER_OWNER_MEDIA = 2;
+/** Dialogue characters per job; well above a long film, far below abuse. */
+export const MAX_JOB_INPUT_BYTES = 600_000;
+export const TRANSLATION_BATCH_CUES = 175;
+/** Estimated output tokens per request: half the provider ceiling, leaving room for JSON and drift. */
+export const TRANSLATION_BATCH_OUTPUT_TOKENS = 8000;
+export function batches(cues: AICue[]): AICue[][] {
+  const result: AICue[][] = [];
+  let batch: AICue[] = [], tokens = 0;
+  for (const cue of cues) {
+    const cost = estimateOutputTokens([cue]);
+    if (batch.length && (batch.length >= TRANSLATION_BATCH_CUES || tokens + cost > TRANSLATION_BATCH_OUTPUT_TOKENS)) { result.push(batch); batch = []; tokens = 0; }
+    batch.push(cue); tokens += cost;
+  }
+  if (batch.length) result.push(batch);
+  return result;
+}
+
+type Checkpoint={completed:Record<string,string[]>;chargedScopes?:string[];providersUsed?:Array<{provider:'gemini'|'openrouter';model:string}>};
+export class AITranslationService {
+  private checkpoints:PrivateRecords<Checkpoint>;
+  private readonly cache: AIArtifactCache;
+  private readonly jobs = new WorkLimiter(2, 24);
+  private readonly providerWork = new WorkLimiter(3, 8);
+  private readonly inFlight = new Map<string, Promise<AIArtifact>>();
+  /** Opening batches translated (or being translated) while their source was still being read, keyed by exact batch content
+   *  and bound to the install (scope), the credential that paid for it and the prompt's context title: only the same
+   *  install's own job with the same key and context may take it. */
+  private readonly previews = new Map<string, { text: Promise<string[]>; expires: number }>();
+  private previewKey(batch: AICue[], config: AIConfig, context: { scope: string; title?: string; characters?: string }): string { return sha256(JSON.stringify([sha256(context.scope), sha256(JSON.stringify([config.apiKey, config.apiKeys ?? []])), context.title ?? '', context.characters ?? '', config.provider, config.model, config.targetLanguage, config.sourceLanguage ?? '', config.dialect ?? '', batch.map(cue => [cue.id, cue.start, cue.end, cue.text])])); }
+  /** A matching preview, waiting for it if it is still running, so the batch is never requested twice. */
+  private async takePreview(batch: AICue[], config: AIConfig, context: { scope: string; title?: string; characters?: string }): Promise<string[] | undefined> {
+    const key = this.previewKey(batch, config, context), hit = this.previews.get(key);
+    this.previews.delete(key);
+    if (!hit || hit.expires <= Date.now()) return undefined;
+    const text = await hit.text.catch(() => undefined);
+    return text?.length === batch.length ? text : undefined;
+  }
+  /**
+   * Translate the first batch of a source whose remaining lines are still being read.
+   * Needs at least one line past that batch, so the full source splits the same way;
+   * translate() then reuses the result instead of asking the provider again.
+   */
+  async preview(subtitle: string, rawConfig: AIConfig, context: { scope: string; title?: string; characters?: string }, deadlineAt = Date.now() + 300000): Promise<string | undefined> {
+    const config = validateAIConfig(rawConfig), title = { title: context.title, characters: context.characters };
+    if (typeof context.scope !== 'string' || !context.scope || context.scope.length > 256) throw Error('AI cache scope is required');
+    const cues = parseAISubtitles(normalizeSubtitle(subtitle)), chunks = batches(cues);
+    if (chunks.length < 2) return undefined;
+    const first = chunks[0]!, now = Date.now();
+    for (const [key, value] of this.previews) if (value.expires <= now || this.previews.size > 200) this.previews.delete(key);
+    const pending = this.translateSplitting(first, cues, config, title, deadlineAt);
+    this.previews.set(this.previewKey(first, config, context), { text: pending, expires: now + 1800000 });
+    const text = await pending;
+    const output = first.map((cue, i) => ({ ...cue, text: finishLine(config, text[i]!) })).filter(cue => cue.text.trim());
+    return output.length ? formatArabic(renderAISrt(output), { ...config.arabic, genderMarks: true, punctuation: false, display: false }) : undefined;
+  }
+  private readonly names: ShowNames;
+  constructor(private readonly options: AIServiceOptions) { this.names = new ShowNames(options.cacheDir ? join(options.cacheDir, 'names') : undefined); this.cache = new AIArtifactCache(options);this.checkpoints=new PrivateRecords(options.cacheDir?join(options.cacheDir,'checkpoints'):undefined); }
+  /** Translate one batch; a truncated completion (or one that keeps timing out or dropping cues) is retried as two halves, never as the same request. */
+  /** `title`: the title and cast list the prompt carries as context. */
+  private async translateSplitting(batch: AICue[], cues: AICue[], config: AIConfig, title: JobContext, deadline: number, depth = 0, job: Pick<AIProviderOptions,'keyState'|'onModel'> = {}): Promise<string[]> {
+    const start = batch[0]!.id - 1, before = cues.slice(Math.max(0, start - 6), start), after = cues.slice(start + batch.length, start + batch.length + 6);
+    const found = termsInCues(title.terms ?? [], batch, [...before, ...after]), names = title.names ? namesIn(title.names, batch) : [];
+    const context = { title: title.title, characters: title.characters, before, after, ...(found.length ? { terms: found.map(f => termHint(f.term)) } : {}), ...(names.length ? { names } : {}) };
+    const sent = title.hints?.size ? batch.map(cue => title.hints!.has(cue.id) ? { ...cue, hint: title.hints!.get(cue.id)! } : cue) : batch;
+    // A batch that would not be split on an omission accepts a few unusable cues instead of failing the job.
+    const splits = (length: number) => length >= 8 && depth < 2;
+    try { return await this.providerWork.run(() => translateBatch(sent, config, { ...this.options, ...job, context, quality: { terms: found.map(f => f.term) }, deadlineAt: deadline, acceptOmissions: !splits(batch.length) }), { deadline }); }
+    catch (error) {
+      // A long batch whose answer keeps dropping, repeating or blanking cues is asked for again as two smaller halves.
+      const split = error instanceof AITruncatedError ? depth < 6 : (error instanceof AITimeoutError && depth < 2) || (error instanceof AIOmissionError && splits(batch.length));
+      if (!split || batch.length < 2) throw error;
+      const middle = Math.ceil(batch.length / 2);
+      const first = await this.translateSplitting(batch.slice(0, middle), cues, config, title, deadline, depth + 1, job);
+      return [...first, ...await this.translateSplitting(batch.slice(middle), cues, config, title, deadline, depth + 1, job)];
+    }
+  }
+  /** Publish an owner's private result without another AI call once it qualifies and passes the content filter. */
+  private async promote(own: AIArtifact, publicKey: string, publicScope: string, ownerHash: string): Promise<AIArtifact> {
+    const rejected = publicRejection(own.srt, parseAISubtitles(own.srt), own.targetLanguage);
+    if (rejected) return own;
+    const artifact: AIArtifact = { ...own, id: randomBytes(24).toString('base64url'), key: publicKey, public: true, scopeHash: publicScope, createdAt: (this.options.now ?? Date.now)(), cacheHit: false };
+    await this.cache.put(artifact, { ownerHash });
+    return artifact;
+  }
+  async translate(request: AITranslateRequest): Promise<AIArtifact> {
+    const deadline=Math.min(Date.now()+15*60000,Number.isFinite(request.deadlineAt)?request.deadlineAt!:Infinity);
+    const config = validateAIConfig(request.config);
+    if (typeof request.scope !== 'string' || !request.scope || request.scope.length > 256) throw Error('AI cache scope is required');
+    const cues = parseAISubtitles(normalizeSubtitle(request.subtitle));
+    if (cues.reduce((sum, cue) => sum + Buffer.byteLength(cue.text), 0) > MAX_JOB_INPUT_BYTES) throw Error('Subtitle has too much dialogue text for one translation job');
+    const credentials=config.apiKeys??[config.apiKey];
+    const meta = metadata(request.metadata, credentials);
+    const ownerHash = sha256(request.scope), privateScope = ownerHash, publicScope = sha256(PUBLIC_SCOPE);
+    // Film terms (by genre), name spellings from earlier episodes and oracle hints: Arabic only, each optional.
+    const arabicTarget = /^ar(?:-|$)/i.test(config.targetLanguage), show = showOf(meta.mediaId, meta.mediaType);
+    let hints: Map<number, string> | undefined;
+    if (arabicTarget && request.oracle?.subtitle) try { hints = oracleHints(cues, parseAISubtitles(normalizeSubtitle(request.oracle.subtitle))); } catch { hints = undefined; }
+    if (request.oracle) console.log(JSON.stringify({ event: 'ai_oracle_hints', mediaId: meta.mediaId, language: request.oracle.language, cues: hints?.size ?? 0 }));
+    const jobContext: JobContext = { title: request.metadata?.title, characters: request.characters,
+      ...(arabicTarget ? { terms: termsFor(termPacksFor(request.titleFacts), request.titleFacts) } : {}),
+      ...(show ? { names: this.names.get(show, config.targetLanguage) } : {}), ...(hints?.size ? { hints } : {}) };
+    const privateKey = artifactKey({ subtitle: request.subtitle, scopeHash: privateScope, config, metadata: meta });
+    // A dialect translation is for the installs that chose that dialect: never published to the shared Arabic library.
+    const publicKey = request.sharePublic === true && !config.dialect ? artifactKey({ subtitle: request.subtitle, scopeHash: publicScope, config, metadata: meta }) : undefined;
+    // A shared result is reused by anyone; a private one (including a result the
+    // public filter kept private) only by its owner.
+    // A public file that reports from distinct installs hid is treated as absent: never handed out as a cache hit, and
+    // the job translates privately instead of re-publishing under the same key (an admin restore brings it back).
+    let hidden = false;
+    if (publicKey) { const hit = await this.cache.get(publicKey); if (hit && !(hidden = this.cache.reportStatus(hit.id).hidden)) return hit; }
+    const underCap = () => this.cache.publicOwnerCount(ownerHash, meta.mediaId ?? '') < PUBLIC_ARTIFACTS_PER_OWNER_MEDIA;
+    const publish = !!publicKey && !hidden && underCap();
+    const own = await this.cache.get(privateKey);
+    if (own) return publish ? this.promote(own, publicKey!, publicScope, ownerHash) : own;
+    const key = publish ? publicKey! : privateKey;
+    const flight = key + ':' + privateScope;
+    const pending = this.inFlight.get(flight);
+    if (pending) return pending;
+    // Only now, with no cached result to hand back, may the caller refuse to call the provider (a key held back as refused).
+    request.beforeProvider?.();
+    const job = this.jobs.run(() => this.cache.withGenerationLock(key, async (): Promise<AIArtifact> => {
+      // Batch indices are only reusable with the same partitioning policy.
+      const checkpointKey=sha256(JSON.stringify([key,'output-tokens-v2',TRANSLATION_BATCH_CUES,TRANSLATION_BATCH_OUTPUT_TOKENS]));
+      const checkpoint=this.checkpoints.get(checkpointKey)??{completed:{}};
+      // One charge per installation and job: resuming saved batches after a
+      // failure is free. Retries are bounded by the caller's backoff instead.
+      const scope=sha256(request.scope);checkpoint.chargedScopes??=[];
+      if(request.beforeGenerate&&!checkpoint.chargedScopes.includes(scope)){await request.beforeGenerate();checkpoint.chargedScopes.push(scope);this.checkpoints.put(checkpointKey,checkpoint);}
+      const chunks = batches(cues);
+      // Keys refused or out of daily quota stay known to every batch of this job; record the model each batch really used.
+      const keyState = { bad: new Set<string>(), daily: new Set<string>() };
+      let next = 0;
+      const translated = cues.map(cue => ({ ...cue }));
+      let failed = false;let completed=Object.keys(checkpoint.completed).length;
+      const done=new Set<number>();let shown=0;
+      const partial=()=>{let end=shown;while(done.has(end))end++;if(end===shown||end>=chunks.length)return;shown=end;
+        const output=chunks.slice(0,end).flat().map(cue=>translated[cue.id-1]!).filter(cue=>cue.text.trim());
+        if(output.length)request.onPartial?.(formatArabic(renderAISrt(output),{...config.arabic,genderMarks:true,punctuation:false,display:false}));};
+      request.onProgress?.({completed,total:chunks.length,provider:config.provider,model:config.model});
+      const worker = async (single=false) => {
+        while (!failed) {
+          if (Date.now() >= deadline) { failed = true; throw Error('AI translation exceeded fifteen-minute job limit; retry to resume saved progress'); }
+          const batchIndex=next++,batch = chunks[batchIndex];
+          if (!batch) return;
+          if(request.shouldCancel?.())throw Error('Translation cancelled');
+          try {
+            const saved=checkpoint.completed[String(batchIndex)];
+            const used=new Set<string>();
+            const text=saved??await this.takePreview(batch,config,{scope:request.scope,title:request.metadata?.title,characters:request.characters})??await this.translateSplitting(batch,cues,config,jobContext,deadline,0,{keyState,onModel:model=>used.add(model)});
+            if(!saved){checkpoint.providersUsed??=[];for(const model of used.size?[...used]:[config.model])if(!checkpoint.providersUsed.some(p=>p.provider===config.provider&&p.model===model))checkpoint.providersUsed.push({provider:config.provider,model});checkpoint.completed[String(batchIndex)]=text;this.checkpoints.put(checkpointKey,checkpoint);completed++;}
+            request.onProgress?.({completed,total:chunks.length,provider:config.provider,model:config.model});
+            for (let i = 0; i < batch.length; i++) translated[batch[i]!.id - 1]!.text = finishLine(config, text[i]!);done.add(batchIndex);partial();if(single)return;
+          } catch (error) { failed = true; throw error; }
+        }
+      };
+      await worker(true);
+      const results = await Promise.allSettled([worker(), worker()]);
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure?.status === 'rejected') throw failure.reason;
+      // Every input ID was validated, including explicit SDH omissions. Keep the
+      // original timestamps for retained dialogue.
+      const retained = translated.map((cue,index)=>cue.text.trim()?index:-1).filter(index=>index>=0);
+      const expected=retained.map(index=>cues[index]!);
+      const output=retained.map(index=>translated[index]!);
+      if(!output.length)throw Error('Source contains no spoken dialogue after SDH removal');
+      const srt = formatArabic(renderAISrt(output),{...config.arabic,genderMarks:true,punctuation:false,display:false});
+      const checked = parseAISubtitles(srt);
+      if (checked.length !== expected.length || timingHash(checked) !== timingHash(expected)) throw Error('Translated subtitle failed completeness validation');
+      // Name spellings this episode used, for the show's next episodes (first spelling wins).
+      if (show && request.characters) try { this.names.remember(show, config.targetLanguage, learnNames(nameWords(request.characters), expected, output.map(cue => cue.text))); } catch { /* best effort */ }
+      let isPublic = publish;
+      if (isPublic) {
+        const rejected = publicRejection(srt, expected, config.targetLanguage) ?? (underCap() ? undefined : 'owner_cap');
+        if (rejected) { isPublic = false; console.log(JSON.stringify({ event: 'ai_public_withheld', reason: rejected, mediaId: meta.mediaId })); }
+      }
+      const artifact: AIArtifact = { id: randomBytes(24).toString('base64url'), key: isPublic ? key : privateKey, srt, createdAt: (this.options.now ?? Date.now)(), provider: config.provider, model: config.model, sourceLanguage: config.sourceLanguage!, targetLanguage: config.targetLanguage, public: isPublic, metadata: meta, cueCount: expected.length, contentHash: sha256(srt), timingHash: timingHash(expected), scopeHash: isPublic ? publicScope : privateScope, cacheHit: false,providersUsed:checkpoint.providersUsed };
+      await this.cache.put(artifact, isPublic ? { ownerHash } : {});this.checkpoints.delete(checkpointKey);
+      return artifact;
+    },deadline),{deadline});
+    this.inFlight.set(flight, job);
+    try { return await job; } finally { if (this.inFlight.get(flight) === job) this.inFlight.delete(flight); }
+  }
+  deleteArtifact(id:string){return this.cache.deleteArtifact(id);}
+  /** The installation's own private results (uploads) for one movie or episode. */
+  ownForMedia(scope: string, mediaId: string, mediaType: 'movie' | 'series', language = 'ar'): Promise<AIArtifact[]> { return this.cache.ownForMedia(sha256(scope), mediaId, mediaType, language); }
+  /** Admin approval of a private result; the public content filter still applies. */
+  async publishArtifact(id: string): Promise<AIArtifact> {
+    const own = await this.cache.lookup(id);
+    if (!own) throw Error('Cached subtitle not found');
+    const rejected = publicRejection(own.srt, parseAISubtitles(own.srt), own.targetLanguage);
+    if (rejected) throw Error('Cached subtitle failed the public content check: ' + rejected);
+    const artifact = await this.cache.publish(id, sha256(PUBLIC_SCOPE));
+    if (!artifact) throw Error('Cached subtitle not found');
+    return artifact;
+  }
+  lookup(id: string): Promise<AIArtifact | null> { return this.cache.lookup(id); }
+  publicRevision(): number { return this.cache.publicRevision(); }
+  publicForMedia(mediaId: string, mediaType: 'movie' | 'series', language = 'ar'): Promise<AIArtifact[]> { return this.cache.publicForMedia(mediaId, mediaType, language); }
+  latest(query: AILatestQuery = {}): Promise<AILatestPage> { return this.cache.latest(query); }
+  groupedLatest(query:AILatestQuery={}) { return this.cache.groupedLatest(query); }
+  /** One report per installation; enough distinct reports hide a public file from shared listings. */
+  report(id: string, reporterScope: string) { return this.cache.report(id, sha256(reporterScope)); }
+  clearReports(id: string) { return this.cache.clearReports(id); }
+  reportStatus(id: string) { return this.cache.reportStatus(id); }
+}

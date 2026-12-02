@@ -1,0 +1,82 @@
+/** Public OpenRouter catalog; no API keys or completion requests are needed. */
+export interface OpenRouterModel { id: string; name: string; free: boolean; }
+export function parseOpenRouterModels(raw: unknown): OpenRouterModel[] {
+  const data = (raw as { data?: unknown })?.data;
+  if (!Array.isArray(data)) throw Error('Invalid model catalog');
+  const models = new Map<string, OpenRouterModel>();
+  for (const m of data) {
+    if (!m || typeof m.id !== 'string' || m.id.length > 160 || !/^[\w./:-]+$/.test(m.id) || typeof m.name !== 'string') continue;
+    if (!Array.isArray(m.architecture?.input_modalities) || !m.architecture.input_modalities.includes('text') || !Array.isArray(m.architecture?.output_modalities) || !m.architecture.output_modalities.includes('text')) continue;
+    // Translation requests require JSON mode for strict cue validation.
+    if (!Array.isArray(m.supported_parameters) || !m.supported_parameters.includes('response_format')) continue;
+    models.set(m.id, { id: m.id, name: m.name.slice(0, 200), free: m.pricing?.prompt === '0' && m.pricing?.completion === '0' && (!m.pricing?.request || m.pricing.request === '0') });
+  }
+  if (!models.size) throw Error('No compatible models available');
+  return [...models.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
+export function createOpenRouterCatalog(fetcher: typeof fetch = fetch, now = Date.now) {
+  let cached: { at: number; models: OpenRouterModel[] } | undefined;
+  let pending: Promise<OpenRouterModel[]> | undefined;
+  return async (): Promise<OpenRouterModel[]> => {
+    if (cached && now() - cached.at < 15 * 60 * 1000) return cached.models;
+    if (pending) return pending;
+    pending = (async () => {
+      const response = await fetcher('https://openrouter.ai/api/v1/models', { signal: AbortSignal.timeout(15000) });
+      if (!response.ok) throw Error('Model catalog unavailable');
+      const reader = response.body?.getReader();
+      if (!reader) throw Error('Empty model catalog');
+      const chunks: Uint8Array[] = []; let size = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read(); if (done) break;
+          size += value.byteLength; if (size > 8 * 1024 * 1024) throw Error('Model catalog too large');
+          chunks.push(value);
+        }
+      } finally { await reader.cancel().catch(() => {}); }
+      const models = parseOpenRouterModels(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      cached = { at: now(), models }; return models;
+    })();
+    try { return await pending; } finally { pending = undefined; }
+  };
+}
+
+/** `auto`: Gemini 3.8 Flash, then 3.5 Flash-Lite once 3.8 Flash's free daily quota is used up. */
+export const GEMINI_AUTO_CHAIN = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+export const geminiModelChain = (model: string): string[] => model === 'auto' ? GEMINI_AUTO_CHAIN : [model];
+/** Gemini models offered in setup, every mode (free tier, Google AI Studio limits 2026-10-21). */
+export const GEMINI_FREE_MODELS: OpenRouterModel[] = [
+  ['auto', 'Auto (recommended)'],
+  ['gemini-3.8-flash', 'Gemini 3.8 Flash'],
+  ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite'],
+].map(([id, name]) => ({ id: id!, name: name!, free: true }));
+/** No longer offered, but saved installs that use them keep working. */
+const GEMINI_LEGACY_MODELS = ['gemini-3.6-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+export const GEMINI_ALLOWED_MODELS = [...GEMINI_FREE_MODELS.map(m => m.id), ...GEMINI_LEGACY_MODELS];
+
+/** OpenRouter translation candidates, everyday to premium; checked against the live catalog before showing. */
+export const OPENROUTER_RECOMMENDED_IDS = [
+  'google/gemini-3.8-flash',
+  'google/gemini-3.5-flash-lite',
+  'openai/gpt-5.4-mini',
+  'anthropic/claude-haiku-5.5',
+  'deepseek/deepseek-v4.1-flash',
+  'qwen/qwen3.8-flash',
+  'anthropic/claude-sonnet-5.5',
+  'openai/gpt-5.6-sol',
+] as const;
+export function recommendedOpenRouterModels(models: OpenRouterModel[]): OpenRouterModel[] {
+  return OPENROUTER_RECOMMENDED_IDS.flatMap(id => { const model = models.find(model => model.id === id); return model ? [model] : []; });
+}
+
+export const isFreeGeminiModel = (id: string): boolean => GEMINI_ALLOWED_MODELS.includes(id.replace(/^models\//, ''));
+
+/** Bounded, ordered user-supplied keys; never sent in URLs or persisted in browser drafts. */
+export function geminiKeys(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 5) throw Error('Use at most 5 Gemini API keys');
+  const keys = value.map(key => {
+    if (typeof key !== 'string' || !key.trim() || key.length > 512 || /[\r\n\x00]/.test(key)) throw Error('Enter valid Gemini API keys');
+    return key.trim();
+  });
+  return [...new Set(keys)];
+}

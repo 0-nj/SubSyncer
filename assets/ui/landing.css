@@ -1,0 +1,275 @@
+/* SubSyncer landing 2.0 — "the sentence is the layout": a subtitle is a sentence that must land on its frame.
+ * Black and white; tokens come from mono.css. Five type steps: 13 · 17 · 22 · display-2 · display-1. */
+.landing{--gutter:clamp(16px,2.4vw,32px);--t-small:13px;--t-body:17px;--t-lead:22px;--t-d2:clamp(40px,5.2vw,84px);--t-d1:clamp(56px,8.2vw,140px);
+ margin:0;background:var(--paper);color:var(--ink);font-family:var(--font-body);font-size:var(--t-body);line-height:1.55;-webkit-font-smoothing:antialiased}
+.landing *,.landing *::before,.landing *::after{box-sizing:border-box}
+.landing a{color:inherit}
+.landing h1,.landing h2,.landing p,.landing ol{margin:0}
+.landing :is(h1,h2){font-family:var(--font-display);font-weight:700;letter-spacing:-.045em;line-height:.98}
+:root[lang=ar] .landing :is(h1,h2,.play-link h3){letter-spacing:0;line-height:1.25}
+.landing :focus-visible{outline:2px solid var(--ink);outline-offset:4px}
+.visually-hidden{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.landing .skip-link{position:fixed;inset-inline-start:16px;top:-80px;padding:12px 18px;border-radius:999px;background:var(--ink);color:var(--paper);z-index:200;text-decoration:none}
+.landing .skip-link:focus{top:12px}
+
+/* ---------- Header: logo left, three controls right ---------- */
+.landing-header{position:sticky;top:0;z-index:30;background:var(--paper);display:flex;align-items:center;justify-content:space-between;height:76px;padding-inline:var(--gutter);direction:ltr}
+.landing-brand{display:inline-flex;align-items:center;gap:10px;font-weight:700;font-size:20px;letter-spacing:-.03em;text-decoration:none;font-family:"Rethink Sans",system-ui,sans-serif}
+.landing-brand img{width:36px;height:36px}
+.js .landing-brand .brand-mark{opacity:0}
+.js .is-docked .landing-brand .brand-mark{opacity:1}
+/* While the copy flies, neither end shows; each appears the moment the copy lands on it. */
+.js .is-flying .landing-brand .brand-mark,.js .is-flying .hero-logo{opacity:0!important;transition:none!important}
+.logo-flyer{position:fixed;z-index:40;margin:0;object-fit:contain;transform-origin:center;pointer-events:none;will-change:transform}
+
+/* ---------- Hero: the sentence with the film in its word space ---------- */
+.hero{min-height:calc(100svh - 76px);display:grid;grid-template-rows:1fr auto;padding:0 var(--gutter) 32px}
+.sentence{align-self:center;display:flex;flex-wrap:wrap;align-items:baseline;justify-content:center;gap:0 .22em;font-size:var(--t-d1);text-align:center}
+.logo-slot{position:relative;display:inline-block;width:1em;height:.8em;vertical-align:baseline}
+.hero-logo{position:absolute;left:50%;bottom:-.255em;width:1em;height:1em;margin-left:-.5em;object-fit:contain;transform-origin:center;will-change:transform}
+.hero-foot{display:flex;align-items:end;justify-content:space-between;gap:24px}
+.hero-lede{max-width:34ch;font-size:var(--t-lead);line-height:1.4}
+.hero-jump{display:inline-flex;align-items:center;gap:10px;min-height:48px;padding:0 22px;border-radius:999px;background:var(--ink);color:var(--paper)!important;font-weight:600;text-decoration:none;white-space:nowrap;transition:transform 160ms var(--ease-out)}
+.hero-jump:active{transform:scale(.97)}
+.hero-jump svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform 200ms var(--ease-out)}
+@media (hover:hover) and (pointer:fine){.hero-jump:hover svg{transform:translateY(3px)}}
+
+/* ---------- Try the timing: a screen in a dark room ---------- */
+.timing{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);grid-template-rows:1fr auto;gap:16px clamp(32px,5vw,80px);align-items:center;min-height:calc(100svh - 76px);padding:16px var(--gutter) 20px}
+.timing-copy h2{font-size:var(--t-d2)}
+.timing-copy p{margin-top:28px;max-width:36ch;font-size:var(--t-lead);line-height:1.4}
+.theatre{display:grid;gap:14px;padding:clamp(16px,1.8vw,26px) clamp(18px,2.2vw,30px);border-radius:28px;background:#050505;color:#f5f5f2}
+:root[data-theme=light] .theatre{background:#0b0b0b}
+.stage3d{position:relative;height:clamp(150px,min(24vw,29svh),340px);perspective:1300px;perspective-origin:50% 30%}
+.screen{position:absolute;left:8%;right:8%;top:0;aspect-ratio:4/3;max-height:96%;margin-inline:auto;transform-style:preserve-3d;transform:rotateY(-16deg) rotateX(5deg);background:#000;border-radius:6px}
+.screen::after{content:"";position:absolute;inset:0;border-radius:6px;background:#1a1a1a;transform:translateZ(-16px)}
+.screen .scene-film{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:6px;transform:translateZ(1px)}
+.cue{position:absolute;left:50%;bottom:7%;width:max-content;max-width:88%;padding:.2em .6em;border-radius:.3em;background:rgba(0,0,0,.72);translate:-50% 0;transform:translateZ(24px);text-align:center;font:600 clamp(14px,1.7vw,22px)/1.3 "Rethink Sans","IBM Plex Sans Arabic",system-ui,sans-serif;color:#fff;opacity:0;transition:opacity 120ms linear}
+.cue.is-on{opacity:1}
+.cue[dir=rtl]{font-family:"IBM Plex Sans Arabic",system-ui,sans-serif}
+.console{display:grid;gap:16px}
+.console-top{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.console-title{font-weight:600}
+.demo-state{display:inline-flex;align-items:center;min-height:32px;padding:0 14px;border-radius:999px;background:#262626;color:#f5f5f2;font-size:var(--t-small);font-weight:600;font-variant-numeric:tabular-nums;transition:background-color 200ms ease,color 200ms ease}
+.demo-state.is-synced{background:#f5f5f2;color:#0b0b0b}
+.lanes{display:grid;gap:8px}
+.lane{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:center;gap:12px;font-size:var(--t-small);color:#f5f5f2}
+.lane-track{position:relative;height:26px;border-radius:6px;background:#1c1c1c;overflow:hidden;direction:ltr}
+.lane-shift{position:absolute;inset:0}
+.lane-track .block{position:absolute;top:4px;bottom:4px;border-radius:4px;background:#5b5b58}
+.lane-shift .block{background:#f5f5f2}
+.lane-track .mark{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#f5f5f2}
+.playhead{position:absolute;top:0;bottom:0;left:0;width:2px;background:#f5f5f2;opacity:.55;will-change:transform}
+.demo-label{display:flex;justify-content:space-between;font-size:var(--t-small);color:#f5f5f2}
+.demo-label output{color:#f5f5f2;font-variant-numeric:tabular-nums;font-weight:600}
+#timing-offset{width:100%;height:28px;accent-color:#f5f5f2;cursor:pointer}
+.demo-actions{display:flex;flex-wrap:wrap;gap:12px}
+.demo-actions button{min-height:48px;padding:0 22px;border:0;border-radius:999px;background:#262626;color:#f5f5f2;font:600 16px/1 inherit;font-family:inherit;cursor:pointer}
+.demo-actions button.solid{background:#f5f5f2;color:#0b0b0b}
+@media (hover:hover) and (pointer:fine){.demo-actions button:not(.solid):hover{background:#333}}
+
+/* ---------- Before you press play: three cards, each a live crop of the setup ---------- */
+.workflow{display:flex;flex-direction:column;justify-content:center;min-height:calc(100svh - 76px);padding:32px var(--gutter) 24px}
+.workflow-head h2{font-size:var(--t-d2)}
+.workflow-head p{max-width:44ch;margin-top:16px;font-size:var(--t-lead);line-height:1.4;color:var(--muted)}
+.landing .play-cards{list-style:none;padding:0;margin-top:clamp(28px,4svh,64px);display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.play-link{display:flex;flex-direction:column;height:100%;padding:12px 12px 24px;border-radius:28px;background:var(--panel);text-decoration:none;transition:background-color .2s ease,transform 160ms var(--ease-out)}
+.play-link:active{transform:scale(.99)}
+@media (hover:hover) and (pointer:fine){.play-link:hover{background:var(--hover)}}
+.play-ui{position:relative;height:clamp(180px,26svh,300px);margin-bottom:24px;border-radius:20px;background:var(--paper);overflow:hidden}
+.play-link h3{margin:0 20px;font-size:var(--t-lead);font-weight:700;letter-spacing:-.02em;line-height:1.25}
+.play-link p{margin:12px 20px 0;color:var(--muted);font-size:16px;line-height:1.6}
+
+/* Interface fragments: the product's own controls at true size, cropped by the card. */
+[data-ui]{font-family:"Rethink Sans","IBM Plex Sans Arabic",system-ui,sans-serif;color:var(--ink)}
+.play-ui svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+/* Card one: a key being typed, the four sources beneath. */
+.ui-key-box{position:absolute;top:56px;inset-inline:28px -40px;display:flex;align-items:center;gap:12px;height:120px;padding:0 22px;border-radius:24px;background:var(--elevated);font-size:22px;color:var(--muted)}
+.ui-key-source img{display:block;width:28px;height:28px;border-radius:7px}
+.ui-typing{white-space:nowrap;overflow:hidden}
+.ui-caret{flex:none;width:2px;height:28px;margin-inline-start:-8px;background:var(--ink);animation:caret 1.1s steps(1) infinite}
+@keyframes caret{50%{opacity:0}}
+.ui-chips{position:absolute;top:200px;inset-inline:28px -60px;display:flex;gap:8px}
+.ui-chips span{display:inline-flex;align-items:center;gap:8px;flex:none;height:40px;padding:0 14px 0 9px;border-radius:999px;background:var(--elevated);font-size:14px;font-weight:600;white-space:nowrap;transition:background-color .3s ease,color .3s ease}
+.ui-chips img{width:22px;height:22px;border-radius:6px}
+.ui-chips .is-on{background:var(--ink);color:var(--paper)}
+/* Card two: a result list with the top match selected. */
+.ui-window{position:absolute;top:40px;inset-inline:28px -24px;bottom:-24px;padding:12px;border-radius:18px;background:var(--elevated)}
+.ui-tabs{display:flex;gap:4px;margin-bottom:12px}
+.ui-tabs>span{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px;border-radius:999px;font-size:13px;font-weight:600;color:var(--muted)}
+.ui-tabs svg{width:18px;height:18px}
+.ui-tabs .is-on{background:var(--ink);color:var(--paper)}
+.ui-results{display:grid;gap:8px}
+.ui-result{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:12px 14px;border-radius:12px;background:var(--panel);font-size:15px}
+.ui-result b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ui-result small{display:block;margin-top:2px;color:var(--muted);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ui-result.is-faint{opacity:.45}
+.ui-score{font-weight:700;font-variant-numeric:tabular-nums}
+.ui-select{position:absolute;inset:-5px;border-radius:15px;border:2px dashed var(--ink);opacity:0;transform:scale(1.03);transition:opacity .3s ease,transform .3s var(--ease-out)}
+.ui-tag{position:absolute;top:-12px;inset-inline-end:48px;padding:2px 8px;border-radius:999px;background:var(--ink);color:var(--paper);font-size:12px;font-weight:700;opacity:0;transition:opacity .3s ease}
+.ui-cursor{position:absolute;inset-inline-end:30%;bottom:-26px;width:22px;height:22px;fill:var(--ink)!important;stroke:var(--paper)!important;stroke-width:1.4!important;transform:translate(40px,30px);transition:transform .7s var(--ease-in-out)}
+.play-ui.is-live .ui-select,.play-ui.is-live .ui-tag{opacity:1;transform:none}
+.play-ui.is-live .ui-cursor{transform:none}
+/* Card three: the AI settings menu, one row highlighted at a time. */
+.ui-menu{position:absolute;top:28px;inset-inline:28px -40px;bottom:-30px;display:grid;align-content:start;gap:4px;padding:14px;border-radius:18px;background:var(--elevated)}
+.ui-menu>span{display:flex;align-items:center;gap:14px;height:46px;padding:0 14px;border-radius:12px;font-size:17px;white-space:nowrap;transition:background-color .3s ease,color .3s ease}
+.ui-menu>span:nth-child(n+5){opacity:.5}
+.ui-menu svg{flex:none;width:22px;height:22px}
+.ui-menu>span.is-on{background:var(--ink);color:var(--paper);opacity:1}
+/* The crop fades into the card on its open edges, like the end of a screen. */
+.play-ui>[data-ui]{-webkit-mask-image:linear-gradient(to bottom,#000 70%,transparent);mask-image:linear-gradient(to bottom,#000 70%,transparent)}
+.play-ui>.ui-key-box,.play-ui>.ui-chips{-webkit-mask-image:linear-gradient(to right,#000 75%,transparent);mask-image:linear-gradient(to right,#000 75%,transparent)}
+:root[dir=rtl] .play-ui>.ui-key-box,:root[dir=rtl] .play-ui>.ui-chips{-webkit-mask-image:linear-gradient(to left,#000 75%,transparent);mask-image:linear-gradient(to left,#000 75%,transparent)}
+
+/* ---------- Your sources, together (kept) ---------- */
+.home-sources{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;gap:64px;min-height:calc(100svh - 76px - 112px);padding:48px var(--gutter) 24px}
+.home-sources h2{font-size:var(--t-d2);max-width:12ch}
+.source-story p{max-width:42ch;margin-top:28px;font-size:var(--t-lead);line-height:1.45}
+.poster-sphere{position:relative;isolation:isolate;width:100%;height:440px;cursor:grab;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.poster-sphere.is-dragging{cursor:grabbing}
+.poster-art{position:absolute;inset:0;pointer-events:none}
+.poster{position:absolute;left:calc(50% + var(--x));top:calc(50% + var(--y));width:60px;height:auto;aspect-ratio:2/3;object-fit:cover;border-radius:4px;transform:translate(-50%,-50%)}
+.poster[hidden]{display:none}
+.poster-sphere.is-ready .poster{left:50%;top:50%;will-change:transform}
+.sphere-icon{position:absolute;left:50%;top:50%;width:100px;height:100px;object-fit:contain;transform:translate(-50%,-50%);z-index:50}
+
+/* ---------- Chapter buttons and the closing row ---------- */
+html:has(body.landing){scroll-padding-top:0}
+.landing :is(.hero,.timing,.workflow,.home-sources){scroll-margin-top:76px}
+.next-link{display:inline-flex;align-items:center;gap:10px;min-height:48px;padding:0 22px;border-radius:999px;background:var(--ink);color:var(--paper)!important;font-weight:600;text-decoration:none;white-space:nowrap;transition:transform 160ms var(--ease-out)}
+.next-link:active{transform:scale(.97)}
+.next-link svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform 200ms var(--ease-out)}
+@media (hover:hover) and (pointer:fine){.next-link:hover svg{transform:translateY(3px)}}
+.section-next{justify-self:end;align-self:flex-end;margin-top:clamp(16px,2.5svh,32px)}
+.timing .section-next{grid-column:1/-1;margin-top:0}
+.film-credit{margin:-4px 0 0;color:#8a8a86;font-size:var(--t-small)}
+/* X | avatar and name on the left; Configure bottom-right like the section buttons. */
+.home-footer{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:112px;padding:0 var(--gutter) 24px;direction:ltr}
+.footer-me{display:flex;align-items:center;gap:14px}
+.footer-sep{width:1px;height:24px;background:var(--line)}
+.home-footer .footer-social{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:999px;color:var(--ink);transition:transform 160ms var(--ease-out),background-color .2s ease}
+.home-footer .footer-social:active{transform:scale(.94)}
+.home-footer .footer-credit{display:inline-flex;align-items:center;gap:10px;min-height:44px;color:var(--ink);font-weight:700;text-decoration:none}
+.home-footer .footer-credit img{width:32px;height:32px;border-radius:50%}
+@media (hover:hover) and (pointer:fine){.home-footer .footer-social:hover{background:var(--hover)}}
+.configure-button{display:inline-flex;align-items:center;gap:10px;min-height:48px;padding:0 22px;border-radius:999px;background:var(--ink);color:var(--paper)!important;font-size:16px;font-weight:600;text-decoration:none;white-space:nowrap;transition:transform 160ms var(--ease-out)}
+.configure-button:active{transform:scale(.97)}
+.configure-button svg{width:18px;height:18px;fill:currentColor;transition:transform 400ms var(--ease-out)}
+@media (hover:hover) and (pointer:fine){.configure-button:hover svg{transform:rotate(90deg)}}
+.ui-tabs img{width:18px;height:18px;border-radius:4px}
+.ui-tabs img[src*="torbox"]{width:26px;height:26px;margin:-4px -2px -4px -4px;scale:1.35}
+.dark-tile{background:#0b0b0b;padding:2px}
+
+/* ---------- Section buttons: the text dissolves while the page glides, then sharpens in on arrival ---------- */
+.js :is(.sentence-words,.hero-lede,.hero-jump,.timing-copy,.theatre,.workflow-head,.play-cards,.source-story,.poster-sphere,.section-next){transition:opacity 650ms var(--ease-in-out),filter 650ms var(--ease-in-out),scale 650ms var(--ease-in-out),transform 160ms var(--ease-out)}
+.js :is(.is-leaving,.is-arriving) :is(.sentence-words,.hero-lede,.hero-jump,.timing-copy,.theatre,.workflow-head,.play-cards,.source-story,.poster-sphere,.section-next){opacity:0!important;filter:blur(14px);scale:.97}
+.js .is-arriving :is(.theatre,.play-cards,.poster-sphere){transition-delay:90ms}
+.js .is-arriving .section-next{transition-delay:180ms}
+@media (prefers-reduced-motion:reduce){.js :is(.is-leaving,.is-arriving) *{filter:none!important;scale:none!important}}
+
+/* ---------- Entrances: heading, then text, then picture; content stays visible without script ---------- */
+.js [data-reveal]>*{opacity:0;transform:translateY(24px);transition:opacity 700ms var(--ease-out),transform 700ms var(--ease-out)}
+.js [data-reveal]>*:nth-child(2){transition-delay:80ms}
+.js [data-reveal]>*:nth-child(3){transition-delay:160ms}
+.js [data-reveal].is-in>*{opacity:1;transform:none}
+.js .sentence-words{display:inline-block;opacity:0;transform:translateY(.18em);transition:opacity 800ms var(--ease-out),transform 800ms var(--ease-out)}
+.js .is-open .sentence-words{opacity:1;transform:none}
+.js .is-open .sentence-words:last-child{transition-delay:120ms}
+.js .hero-logo{opacity:0;transform:scale(.6) rotate(-30deg);transition:opacity 700ms var(--ease-out),transform 900ms var(--ease-out)}
+.js .is-open .hero-logo{opacity:1;transform:none;transition-delay:200ms}
+/* Docked: the logo flies to the header mark and hands over to it. */
+.js .is-docked .hero-logo{opacity:0;transition:none}
+
+/* ---------- Laptops and desktops: each section is exactly one screen. The 3D screen and the card
+   pictures take whatever height is left, so the section button is always in view, whatever the browser. ---------- */
+@media (min-width:981px) and (min-height:600px){
+ .timing{height:calc(100svh - 76px);min-height:0;grid-template-rows:minmax(0,1fr) auto}
+ .timing-copy{align-self:center}
+ .theatre{display:flex;flex-direction:column;height:100%;max-height:780px;min-height:0;align-self:center}
+ .stage3d{flex:1 1 auto;height:auto;min-height:120px;max-height:400px}
+ .console{flex:none}
+ .screen{left:50%;right:auto;width:auto;height:96%;max-height:none;max-width:84%;translate:-50% 0}
+ .workflow{height:calc(100svh - 76px);min-height:0}
+ /* The three cards share rows, so pictures and titles line up across them. */
+ .landing .play-cards{flex:1 1 auto;min-height:0;grid-template-rows:minmax(0,1fr) auto auto;row-gap:0}
+ .play-card{display:grid;grid-row:1/4;grid-template-rows:subgrid;min-height:0}
+ .play-link{display:grid;grid-row:1/4;grid-template-rows:subgrid;min-height:0;height:auto}
+ .play-ui{height:auto;min-height:100px;max-height:300px}
+ .section-next{flex:none}
+}
+
+/* ---------- Short screens: every chapter still fits, button included ---------- */
+@media (min-width:701px) and (max-height:820px){
+ .landing{--t-d2:clamp(36px,4.4vw,64px)}
+ .console{gap:10px}.demo-actions button{min-height:42px}
+ .play-ui{height:clamp(150px,24svh,240px);margin-bottom:16px}
+ .play-link{padding-bottom:18px}.play-link p{font-size:15px;line-height:1.5;margin-top:8px}
+ .workflow-head p{font-size:18px}
+ .film-credit{display:none}
+}
+
+/* ---------- Tablet and phone ---------- */
+@media (max-width:980px){
+ .workflow,.home-sources{padding-top:96px}
+ .timing{padding-bottom:48px}
+ .timing,.home-sources{grid-template-columns:minmax(0,1fr)}
+ .landing .play-cards{grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:700px){
+ .landing{--t-lead:19px}
+ .landing-header{height:64px}
+ .hero{min-height:calc(100svh - 64px);padding-bottom:24px}
+ .sentence{font-size:clamp(44px,13vw,84px);gap:0 .18em}
+ .timing{grid-template-rows:auto;min-height:0;padding-top:72px}
+ .workflow,.home-sources{min-height:0;padding-top:72px}
+ .home-footer{gap:12px}
+ .section-next{justify-self:center;align-self:center}
+ .footer-me{gap:10px}
+
+ .hero-foot{flex-direction:column;align-items:flex-start}
+ .hero-jump{align-self:center}
+ .play-ui{height:260px}
+ .theatre{border-radius:20px;padding:16px}
+ .stage3d{height:min(64vw,300px)}
+ .screen{left:4%;right:4%}
+ .demo-actions button{flex:1}
+ .home-sources{gap:16px}
+ .poster-sphere{height:340px}.poster{width:48px}.sphere-icon{width:80px;height:80px}
+}
+@media (prefers-reduced-motion:reduce){
+ .js [data-reveal]>*,.js .sentence-words{transform:none;transition:opacity 300ms ease}
+ .js .hero-logo,.js .is-docked .hero-logo{transition:opacity 300ms ease}.js .landing-brand .brand-mark{transition:opacity 300ms ease}
+ .screen{transition:none}
+ .ui-caret{animation:none}
+ .ui-cursor,.ui-select{transition:none}
+ .poster-sphere.is-ready .poster{will-change:auto}
+}
+.js .play-card:nth-child(2)>*{transition-delay:90ms}
+.js .play-card:nth-child(3)>*{transition-delay:180ms}
+
+/* ---------- Phones: each chapter is one screen too, so a chapter button lands on the whole of the next one.
+   The film and the card pictures take the height that is left; the three cards swipe sideways. ---------- */
+@media (max-width:700px) and (min-height:620px){
+ .timing,.workflow{height:calc(100svh - 64px);min-height:0}
+ .timing{display:flex;flex-direction:column;align-items:stretch;gap:14px;padding:12px var(--gutter) 14px}
+ .timing-copy{align-self:stretch}
+ .timing-copy p{margin-top:12px;font-size:16px;line-height:1.45}
+ .theatre{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:12px;padding:14px}
+ .stage3d{flex:1 1 auto;height:auto;min-height:110px;max-height:300px}
+ .screen{left:50%;right:auto;width:auto;height:96%;max-height:none;max-width:94%;translate:-50% 0}
+ .console{flex:none;gap:10px}
+ .lanes{gap:6px}
+ .demo-actions button{min-height:44px}
+ .film-credit{display:none}
+ .timing .section-next,.workflow .section-next{flex:none;align-self:center;justify-self:center;margin-top:0}
+
+ .workflow{justify-content:flex-start;gap:14px;padding:12px var(--gutter) 14px}
+ .workflow-head p{margin-top:10px;font-size:16px;line-height:1.45}
+ .landing .play-cards{display:flex;flex:1 1 auto;min-height:0;gap:12px;margin:0 calc(-1 * var(--gutter));padding:0 var(--gutter);overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x mandatory;scroll-padding-inline:var(--gutter);scrollbar-width:none}
+ .landing .play-cards::-webkit-scrollbar{display:none}
+ .play-card{flex:0 0 86%;display:flex;min-height:0;scroll-snap-align:start}
+ .play-link{flex:1;height:auto;min-height:0;padding:10px 10px 18px}
+ .play-ui{flex:1 1 auto;height:auto;min-height:120px;margin-bottom:14px}
+ .play-link h3{margin:0 12px}
+ .play-link p{margin:8px 12px 0;font-size:15px;line-height:1.5}
+}

@@ -1,0 +1,89 @@
+# SubSyncer
+
+A subtitle addon for Stremio, Nuvio and other apps that use Stremio addons. It searches many subtitle sources, ranks the results for the file you play and checks and repairs their timing. AI translation with your own key is optional. Setup and results are available in English and Arabic.
+
+## Features
+
+- Subtitles from Community Subtitles, Subtitle Cat and keyless OpenSubtitles, plus optional SubDL, SubSource, OpenSubtitles, Wyzie and other Stremio subtitle addons.
+- Ranking by release name, file hash and size, with timing checks against the video you play.
+- Offset and frame-rate repair, credit and ad removal, hearing-impaired cleanup, ASS to SRT conversion.
+- Video timing from TorBox, Premiumize, AIOStreams' built-in Usenet and, on a self-hosted server, Real-Debrid and AllDebrid through AIOStreams.
+- Gemini and OpenRouter translation with your own key; dual subtitles for language learning.
+- A private admin dashboard.
+
+## Run it with Docker
+
+You need Docker with the Compose plugin.
+
+```sh
+mkdir subsyncer && cd subsyncer
+curl -fsSLO https://raw.githubusercontent.com/0-nj/SubSyncer/main/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/0-nj/SubSyncer/main/.env.example -o .env
+# Edit .env: set PUBLIC_URL, ADMIN_USERNAME and ADMIN_PASSWORD at least.
+docker compose up -d
+```
+
+Open `PUBLIC_URL/configure`, enter your keys and press **Create install link**, then install it in Stremio or Nuvio.
+
+Stremio apps need HTTPS for any address other than `127.0.0.1`. Put a reverse proxy such as Caddy, Traefik or nginx in front, or use a tunnel, and set `PUBLIC_URL` to that HTTPS address.
+
+To update:
+
+```sh
+docker compose pull && docker compose up -d
+```
+
+Your settings and caches are kept in the `subsyncer-data` volume.
+
+The image is `ghcr.io/0-nj/subsyncer` for `linux/amd64` and `linux/arm64`. `latest` follows `main`; version tags such as `v1.2.3` also publish `1.2.3`, `1.2` and `1`. See [docs/docker-image.md](docs/docker-image.md).
+
+## Admin dashboard
+
+Open `PUBLIC_URL/admin/login`, or use the icon at the bottom of any page, and sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` from `.env`. The password needs 12 or more characters. The dashboard shows installations, jobs, caches and reports, and its **Settings** tab holds daily limits and the self-hosted switch.
+
+## Real-Debrid and AllDebrid (self-hosted only)
+
+Real-Debrid and AllDebrid allow an account to be used from one IP address at a time. To sync a subtitle to your exact video, SubSyncer has to open the file you play from the server. On a public server that would be a second IP address, so this is **off** by default.
+
+Turn it on only when SubSyncer runs on the same internet connection as the people who watch, for example a home server:
+
+1. In the dashboard, open **Settings**, tick **Self-hosted: read Real-Debrid and AllDebrid files through AIOStreams** and press **Save**. You can also set `SELF_HOST_DEBRID=true` in `.env`; the dashboard choice wins.
+2. In Setup, paste your AIOStreams manifest link under **Sync to your video**. AIOStreams must be reachable at a public `https://` address.
+
+When you play a file, SubSyncer asks your AIOStreams for the title's streams again. It picks the cached Real-Debrid or AllDebrid row with the same file name and size as the file you play and reads only small parts of it through AIOStreams' playback link: the start, the end and the subtitle track index. Uncached rows are never opened, and only one row is opened per file. If AIOStreams proxies its streams, the reads go through that proxy.
+
+Turning on **SubSyncer streams** in Setup is the most reliable way: SubSyncer then knows exactly which row you picked.
+
+## Build from source
+
+Node.js 22.13+ (24 recommended) and pnpm 10.32.1:
+
+```sh
+corepack enable
+pnpm install --frozen-lockfile
+cp .env.example .env
+pnpm dev
+```
+
+```sh
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+To build the image yourself, set `build: .` in `docker-compose.yml` instead of `image:` and run `docker compose up -d --build`.
+
+## More
+
+- [Every setting](docs/settings.md)
+- [Video timing](docs/video-timing.md)
+- [AI subtitles](docs/ai-subtitles.md)
+- [Admin dashboard](docs/admin-dashboard.md)
+
+## Security
+
+Install links contain your settings and keys. Keep them private. Keep `.env` and the data volume private as well: the volume holds the keys that encrypt saved settings.
+
+## License
+
+MIT. See [LICENSE](LICENSE) and the license files under `assets/providers`, `src/video-sync` and `src/ai/terms` for bundled third-party parts.

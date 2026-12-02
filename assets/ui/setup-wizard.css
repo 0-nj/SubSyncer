@@ -1,0 +1,304 @@
+/* Guided first setup. Only visible while body.wizard; the regular page shows a rerun link instead. */
+.wiz-only{display:none}
+.wiz-only-inline,.regular-only{display:none!important}
+.wiz-hide{display:none!important}
+body.wizard .wiz-only-inline,body.wiz-regular .regular-only{display:inline-flex!important}
+
+body.wizard .wiz-only{display:block}
+body.wizard .setup-mode,body.wizard .top-nav{display:none}
+body.wizard>header{display:flex;justify-content:space-between;align-items:center}
+body.wizard .layout{grid-template-columns:minmax(0,1fr)!important}
+body.wizard .wrap{max-width:880px}
+
+/* Progress: the five step names, finished ones clickable, and a meter under them. */
+.wiz-progress{margin:0 0 40px}
+.wiz-progress ol{display:flex;gap:4px;margin:0;padding:0;list-style:none;overflow-x:auto;scrollbar-width:none}
+.wiz-progress li{flex:1 0 auto}
+.wiz-progress button{width:100%;min-height:44px;padding:0 14px;border:0;border-radius:999px;background:transparent;color:var(--muted);font:600 14px/1 inherit;font-family:inherit;white-space:nowrap;cursor:pointer;transition:background-color .2s ease,color .2s ease,transform 160ms var(--ease-out)}
+.wiz-progress button:disabled{cursor:default;opacity:.55}
+.wiz-progress li.is-done button{color:var(--ink)}
+.wiz-progress button[aria-current=step]{background:var(--ink);color:var(--paper);opacity:1}
+@media (hover:hover) and (pointer:fine){.wiz-progress li.is-done button:hover{background:var(--hover)}}
+.wiz-meter{display:block;height:4px;margin-top:14px;border-radius:99px;background:var(--panel);overflow:hidden}
+.wiz-meter>span{display:block;height:100%;background:var(--ink);transform-origin:left;transform:scaleX(.2);transition:transform 400ms var(--ease-out)}
+:root[dir=rtl] .wiz-meter>span{transform-origin:right}
+
+/* Mode: two large choices. */
+.wiz-mode h2{margin:0 0 8px;font-size:clamp(28px,4vw,44px);letter-spacing:-.03em;line-height:1.1}
+.wiz-mode-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:16px;margin-top:28px}
+.wiz-choice{display:grid;gap:10px;align-content:start;min-height:180px;padding:28px;border:0;border-radius:24px;background:var(--panel);color:var(--ink);text-align:start;white-space:normal;font-family:inherit;cursor:pointer;transition:background-color .2s ease,color .2s ease,transform 160ms var(--ease-out)}
+.wiz-choice:active{transform:scale(.98)}
+.wiz-choice-title{font-size:28px;font-weight:700;letter-spacing:-.03em}
+.wiz-choice-text{font-size:16px;line-height:1.5;color:var(--muted)}
+.wiz-choice[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+.wiz-choice[aria-pressed=true] .wiz-choice-text{color:inherit;opacity:1}
+@media (hover:hover) and (pointer:fine){.wiz-choice:not([aria-pressed=true]):hover{background:var(--hover)}}
+
+/* Back · skip · Continue, held at the bottom of the screen. */
+/* Fixed to the bottom of the screen as two floating buttons; no band over the content. */
+.wiz-nav{position:fixed;z-index:20;left:50%;bottom:0;width:min(832px,calc(100% - 32px));transform:translateX(-50%);padding:0 0 calc(16px + env(safe-area-inset-bottom));pointer-events:none}
+.wiz-nav>*{pointer-events:auto}
+body.wizard main{padding-bottom:120px}
+.wiz-nav #wiz-back{background:var(--panel);border-color:transparent}
+.wiz-locked:not(:empty){padding:8px 14px;border-radius:999px;background:var(--paper)}
+.wiz-nav .primary,.wiz-nav .secondary{box-shadow:0 8px 24px rgba(0,0,0,.35)}
+body.wizard .wiz-nav{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:16px}
+.wiz-nav .secondary,.wiz-nav .primary{width:auto;min-width:140px;min-height:52px;margin:0;padding:0 28px;font-size:16px}
+.wiz-nav #wiz-back.is-away{visibility:hidden}
+.wiz-locked{justify-self:center;margin:0;color:#e5484d;font-size:14px;text-align:center}
+#wiz-next.is-locked,#wiz-next:disabled{opacity:1;background:var(--panel);border-color:var(--panel);color:var(--muted)}
+body.wizard [data-wiz] :is(h2,h3):focus{outline:none}
+
+@media (max-width:640px){
+ .wiz-mode-choices{grid-template-columns:1fr}
+ .wiz-choice{min-height:0;padding:22px}
+ .wiz-progress li{flex:0 0 auto}
+ body.wizard .wiz-nav{grid-template-columns:1fr 1fr;gap:10px}
+ .wiz-locked{grid-column:1/-1;grid-row:2}
+ .wiz-nav .secondary,.wiz-nav .primary{min-width:0;width:100%}
+}
+@media (prefers-reduced-motion:reduce){.wiz-meter>span{transition:none}}
+/* The install step names itself, like every other step. */
+body.wizard #install-panel .card-top{display:flex;align-items:center;gap:12px;margin-bottom:16px}
+body.wizard #install-panel .card-top h3{margin:0;font-size:clamp(22px,3vw,28px);letter-spacing:-.02em;line-height:1.2}
+body.wizard #install-panel .card-top img{width:36px;height:36px}
+
+/* ---------- Heading row: title with its one link beside it ---------- */
+.setup-title{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px}
+.setup-title h1{margin:0}
+.arrow-link{align-items:center;gap:8px;min-height:40px;padding:0 16px;border-radius:999px;background:var(--panel);color:var(--ink)!important;font-size:15px;font-weight:600;text-decoration:none!important;transition:background-color .2s ease,transform 160ms var(--ease-out)}
+.arrow-link svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform 200ms var(--ease-out)}
+.arrow-link:active{transform:scale(.97)}
+:root[dir=rtl] .arrow-link svg{transform:scaleX(-1)}
+@media (hover:hover) and (pointer:fine){.arrow-link:hover{background:var(--hover)}.arrow-link:hover svg{transform:translateX(3px)}:root[dir=rtl] .arrow-link:hover svg{transform:scaleX(-1) translateX(3px)}}
+
+/* ---------- Required and optional ---------- */
+.required-legend .req{content:" *";color:#e5484d;font-weight:700}
+label.optional::after,.card[data-source=subdl] h3::after,.card[data-source=subsource] h3::after,.card[data-source=opensubtitles] h3::after,.card[data-source=wyzie] h3::after,.required-legend .opt{content:" *";color:#30a46c;font-weight:700}
+.required-legend{display:flex;align-items:center;gap:4px 6px;margin:-12px 0 20px;color:var(--muted);font-size:14px}
+.required-legend .opt{margin-inline-start:14px}
+
+/* ---------- Checks on the Test button ---------- */
+.check-line{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-height:22px;margin:8px 0 0;font-size:14px;font-weight:600;color:var(--muted)}
+.check-line[hidden]{display:none}
+.check-line .check-test{min-height:32px;padding:4px 14px;font-size:13px}
+.check-line[data-state=valid]{color:#30a46c}
+.check-line[data-state=invalid],.check-line[data-state=empty]{color:#e5484d}
+:root[data-theme=light] .check-line[data-state=valid]{color:#18794e}
+:root[data-theme=light] .check-line[data-state=invalid],:root[data-theme=light] .check-line[data-state=empty]{color:#cd2b31}
+:is(input,textarea)[data-check]{transition:border-color .2s ease,box-shadow .2s ease}
+:is(input,textarea)[data-check=valid]{border-color:#30a46c!important;box-shadow:0 0 0 1px #30a46c}
+:is(input,textarea)[data-check=invalid]{border-color:#e5484d!important;box-shadow:0 0 0 1px #e5484d}
+.card[data-validation=valid]{box-shadow:inset 0 0 0 1.5px #30a46c}
+.card[data-validation=invalid]{box-shadow:inset 0 0 0 1.5px #e5484d}
+@media (prefers-reduced-motion:reduce){:is(input,textarea)[data-check]{transition:none}}
+
+/* ---------- Labels in full ink, descriptions grey ---------- */
+body:not(.landing) .field,body:not(.landing) label.field,body:not(.landing) legend.field{color:var(--ink)!important;font-weight:600}
+body:not(.landing) .hint,body:not(.landing) .section-note{color:var(--muted)!important}
+
+/* ---------- Timing connections carry their own logos ---------- */
+.field-head{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.field-head .field{margin:0}
+.field-logo{width:28px;height:28px;border-radius:7px;object-fit:contain;flex:none}
+.field-logo.dark-tile{background:#0b0b0b;padding:3px}
+
+/* ---------- Install: one tile per app ---------- */
+.app-tiles{display:grid!important;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}
+.app-tile{display:flex!important;align-items:center;gap:14px;min-height:80px;margin:0!important;padding:14px 18px;border-radius:18px;background:var(--panel);color:var(--ink)!important;text-decoration:none!important;transition:background-color .2s ease,transform 160ms var(--ease-out)}
+.app-tile:active{transform:scale(.98)}
+@media (hover:hover) and (pointer:fine){.app-tile:hover{background:var(--hover)}}
+.app-tile img{width:48px!important;height:48px!important;border-radius:12px;flex:none}
+.app-tile b{display:block;font-size:18px;line-height:1.2}
+.app-tile small{display:block;color:var(--muted);font-size:14px}
+@media (max-width:480px){.app-tiles{grid-template-columns:1fr}}
+
+/* ---------- Simple / Advanced: the black pill travels between the two ---------- */
+.setup-mode{position:relative;grid-template-columns:1fr 1fr;isolation:isolate}
+body:not(.wizard) .setup-mode{display:grid}
+.setup-mode::before{content:"";position:absolute;z-index:-1;top:4px;bottom:4px;inset-inline-start:4px;width:calc(50% - 4px);border-radius:999px;background:var(--ink);transition:transform 560ms var(--ease-in-out)}
+.setup-mode:has(#mode-advanced[aria-pressed=true])::before{transform:translateX(100%)}
+:root[dir=rtl] .setup-mode:has(#mode-advanced[aria-pressed=true])::before{transform:translateX(-100%)}
+.setup-mode button,.setup-mode button[aria-pressed=true]{background:transparent!important;transition:color 300ms ease 120ms}
+.setup-mode button[aria-pressed=true]{color:var(--paper)!important}
+@media (prefers-reduced-motion:reduce){.setup-mode::before{transition:none}}
+body.wizard #install-panel{border-top:0!important;padding-top:0}
+.app-tile>span{flex:1;text-align:start}
+/* "Show streams through SubSyncer" sits on the streaming add-on title; its explanation only in the guide. */
+.field-head{flex-wrap:nowrap;min-height:48px}
+.stream-switch{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:16px;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:var(--panel);cursor:pointer}
+.stream-switch>span{flex:1;min-width:0}
+.stream-switch strong{display:block;font-size:15px;font-weight:600}
+.stream-switch small{display:block;margin-top:4px;font-size:13px;line-height:1.6}
+#config .stream-switch input[type=checkbox]{position:relative;display:block;width:44px;height:26px;border:0;border-radius:999px;background:var(--line);transition:background .2s ease}
+#config .stream-switch input[type=checkbox]::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border:0;border-radius:50%;background:var(--paper);opacity:1;transform:none;transition:transform .2s cubic-bezier(.2,.8,.2,1)}
+#config .stream-switch input[type=checkbox]:checked{background:var(--ink)}
+#config .stream-switch input[type=checkbox]:checked::after{transform:translateX(18px)}
+:root[dir=rtl] #config .stream-switch input[type=checkbox]::after{left:auto;right:3px}
+:root[dir=rtl] #config .stream-switch input[type=checkbox]:checked::after{transform:translateX(-18px)}
+@media (prefers-reduced-motion:reduce){#config .stream-switch input[type=checkbox],#config .stream-switch input[type=checkbox]::after{transition:none}}
+.referral-box{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:16px;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.referral-text{flex:1;min-width:0}
+.referral-label{display:block;font-size:15px;font-weight:600}
+.referral-box code{display:block;margin-top:6px;font-family:var(--font-mono,ui-monospace,monospace);font-size:13px;overflow-wrap:anywhere;user-select:all}
+.referral-box small{display:block;margin-top:4px;font-size:13px;line-height:1.6}
+.referral-copy{flex:none;gap:8px}
+.referral-stack{display:grid;grid-template-rows:1fr 1fr;gap:12px;margin-top:16px}
+.referral-stack>.referral-box{margin-top:0}
+.referral-subscribe{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:8px 18px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--ink);font-size:14px;font-weight:600;text-decoration:none}
+.referral-subscribe:hover{border-color:var(--ink);background:var(--hover)}
+.referral-subscribe:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.stream-note{margin:8px 0 0;font-size:14px;line-height:1.6}
+.baby-guide .guide-link{font-weight:700;text-decoration:underline;text-underline-offset:4px}
+.field-logo{width:36px;height:36px;border-radius:9px}
+.field-logo[src*="torbox"]{width:44px;height:44px;scale:1.45;margin-inline:2px 6px}
+input.masked-key{-webkit-text-security:disc}
+
+/* ---------- Fields: a soft fill, no border at rest or on hover; focus and checks draw the outline ---------- */
+#config :is(input:not([type=checkbox]):not([type=radio]),select,textarea){background:var(--hover);border:1.5px solid transparent;box-shadow:none;transition:border-color .2s ease}
+#config :is(input:not([type=checkbox]):not([type=radio]),select,textarea):hover{border-color:transparent;background:var(--hover)}
+#config :is(input:not([type=checkbox]):not([type=radio]),select,textarea):focus{border-color:var(--ink);box-shadow:none}
+#config :is(input,textarea)[data-check=valid]{border-color:#30a46c!important;box-shadow:none}
+#config :is(input,textarea)[data-check=invalid]{border-color:#e5484d!important;box-shadow:none}
+#config .select-trigger{background:var(--hover);border-color:transparent}
+#torbox-key,#stream-addons{height:96px;min-height:96px;box-sizing:border-box}
+#stream-addons{resize:none}
+
+/* ---------- Compact: no descriptions in the boxes, tighter cards and fields ---------- */
+#config .sources>.card>.hint,[data-wiz=sync] .settings-grid .hint{display:none}
+body:not(.landing) #config .sources{gap:14px}
+body:not(.landing) #config .sources>.card{padding:18px 20px}
+#config .card-top{margin-bottom:8px}
+#config .card .field{margin:8px 0 6px}
+#config :is(input:not([type=checkbox]):not([type=radio]),select){min-height:44px;padding-block:9px}
+#torbox-key,#stream-addons{height:52px!important;min-height:52px!important}
+#stream-addons{padding-top:14px;white-space:pre;overflow-x:auto}
+#config .check-line{min-height:0;margin-top:6px}
+#config .check-line[hidden]{display:none}
+#config .getkey{display:inline-block;margin-top:8px}
+body:not(.landing) #config .section{margin-bottom:40px}
+
+/* ---------- Back and Continue: pinned to the bottom-right, on the page's own right edge ---------- */
+body.wizard .wiz-nav{display:flex!important;align-items:center;justify-content:flex-end;gap:10px;left:auto;right:var(--nav-right,24px);transform:none;width:auto;padding:0 0 calc(20px + env(safe-area-inset-bottom))}
+body.wizard .wiz-nav .wiz-locked{order:-1;margin-inline-end:6px}
+body.wizard .wiz-nav .wiz-locked:empty{display:none}
+
+/* ---------- Step tabs: the white pill slides to the current step ---------- */
+.wiz-progress ol{position:relative;isolation:isolate}
+.wiz-pill{position:absolute;z-index:-1;top:0;left:0;height:44px;border-radius:999px;background:var(--ink);transition:transform 560ms var(--ease-in-out),width 560ms var(--ease-in-out);pointer-events:none}
+.wiz-progress button[aria-current=step]{background:transparent!important;color:var(--paper);transition:color 300ms ease 160ms}
+@media (prefers-reduced-motion:reduce){.wiz-pill{transition:none}}
+@media (max-width:640px){
+ body.wizard .wiz-nav{left:16px;right:16px;display:grid!important;grid-template-columns:1fr 1fr}
+ body.wizard .wiz-nav .wiz-locked{grid-column:1/-1;order:0}
+}
+
+/* In the guide the footer row sits level with the pinned buttons: X | avatar left, Back and Continue right. */
+body.wizard .foot{border-top:0!important;padding-bottom:24px!important;padding-top:24px!important}
+
+/* ---------- Back and Continue: in the footer row with X and the avatar, scrolling with the page ---------- */
+/* z-index:auto: as a flex item the pinned bar's z-index:20 would still apply and cover the AI model list. */
+body.wizard .foot .wiz-nav{position:static;z-index:auto;left:auto;right:auto;transform:none;width:auto;margin-left:auto;padding:0;display:flex!important;align-items:center;gap:10px}
+:root[dir=rtl] body.wizard .foot .wiz-nav{direction:rtl}
+body.wizard main{padding-bottom:0}
+body.wizard .foot .wiz-nav .primary,body.wizard .foot .wiz-nav .secondary{box-shadow:none}
+@media (max-width:640px){
+ body.wizard .foot{flex-wrap:wrap;gap:16px}
+ body.wizard .foot .wiz-nav{display:grid!important;grid-template-columns:1fr 1fr;width:100%;order:-1;margin:0}
+ /* X | avatar under Back/Continue, the divider exactly under the gap between the two buttons. */
+ body.wizard .foot .footer-me{display:grid;grid-template-columns:1fr auto 1fr;width:100%}
+ body.wizard .foot .footer-social{justify-self:end}
+ body.wizard .foot .footer-credit{justify-self:start}
+}
+
+/* ---------- Checkboxes: plain black and white, nothing changes on hover ---------- */
+#config input[type=checkbox]{appearance:none;-webkit-appearance:none;display:inline-grid;place-content:center;width:20px;height:20px;margin:0;border:1.5px solid var(--ink);border-radius:5px;background:transparent;cursor:pointer;outline:none;box-shadow:none;flex:none}
+#config input[type=checkbox]::after{content:"";width:10px;height:6px;border:solid var(--paper);border-width:0 0 2px 2px;transform:translateY(-1px) rotate(-45deg);opacity:0}
+#config input[type=checkbox]:checked{background:var(--ink)}
+#config input[type=checkbox]:checked::after{opacity:1}
+#config input[type=checkbox]:hover{border-color:var(--ink);box-shadow:none;outline:none}
+#config input[type=checkbox]:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+#config input[type=checkbox]:disabled{opacity:.5;cursor:not-allowed}
+
+/* Phones, first step only: there is no Back yet, so Continue stands alone in the middle. */
+@media (max-width:640px){
+ body.wizard .foot .wiz-nav:has(#wiz-back.is-away){grid-template-columns:minmax(0,1fr)}
+ body.wizard .foot .wiz-nav:has(#wiz-back.is-away) #wiz-back{display:none}
+ body.wizard .foot .wiz-nav:has(#wiz-back.is-away) #wiz-next{justify-self:center;width:min(100%,280px)}
+}
+
+/* «من الصفر»: picture steps under each source, only while that mode is on in the guide. */
+.baby-guide{display:none}
+body.wizard.wiz-baby .baby-guide{display:grid;gap:18px;margin-top:16px;padding:18px;border-radius:16px;background:var(--panel)}
+.baby-guide h4{margin:0;font-size:17px;font-weight:700;color:var(--ink)}
+.baby-guide ol{display:grid;gap:22px;margin:0;padding:0;list-style:none;counter-reset:baby}
+.baby-guide li{display:grid;gap:10px;counter-increment:baby}
+.baby-guide p{margin:0;font-size:16px;line-height:1.6;color:var(--ink)}
+.baby-guide p::before{content:counter(baby);display:inline-grid;place-items:center;width:26px;height:26px;margin-inline-end:10px;border-radius:50%;background:var(--ink);color:var(--paper);font-size:14px;font-weight:700;vertical-align:1px}
+.baby-guide a.shot{display:block;border-radius:12px;overflow:hidden;border:1px solid var(--line);background:var(--paper)}
+.baby-guide img{display:block;width:100%;height:auto}
+.baby-guide ol.choices p::before{content:none}
+body.wizard.wiz-baby .baby-intro{display:block}
+.baby-intro{display:none;margin:0 0 20px;font-size:17px;line-height:1.6;color:var(--ink)}
+
+/* ---------- Sync: TorBox and addon columns share rows, so their guides and bottom boxes line up ---------- */
+@media (min-width:581px){
+ [data-wiz=sync] .settings-grid{grid-template-rows:repeat(7,auto);row-gap:0}
+ [data-wiz=sync] .settings-grid>div{display:grid;grid-row:span 7;grid-template-rows:subgrid;align-content:start}
+ [data-wiz=sync] .settings-grid>div>.field-head{grid-row:1}
+ [data-wiz=sync] .settings-grid>div>:is(input,textarea,.secret-field){grid-row:2}
+ [data-wiz=sync] .settings-grid>div>.check-line{grid-row:3}
+ [data-wiz=sync] .settings-grid>div>.stream-note{grid-row:4}
+ [data-wiz=sync] .settings-grid>div>.getkey{grid-row:5;justify-self:start;align-self:start}
+ [data-wiz=sync] .settings-grid>div>.baby-guide{grid-row:6}
+ /* The TorBox referral box and the SubSyncer stream box share the last row: same top, same height. */
+ [data-wiz=sync] .settings-grid>div>:is(.referral-stack,.stream-switch,.stream-box){grid-row:7;align-self:stretch;margin-top:12px}
+ [data-wiz=sync] .settings-grid>div>.hint{display:none}
+}
+
+/* ---------- AI: one provider card (logo, key link, Gemini | OpenRouter switch), then the on/off switch ---------- */
+.ai-pick{display:flex;align-items:center;gap:16px;padding:16px 18px;border:1px solid var(--line);border-radius:16px;background:var(--panel)}
+.ai-pick-logo{flex:none;display:grid;width:40px;height:40px}
+.ai-pick-logo img{grid-area:1/1;display:block;width:40px;height:40px;object-fit:contain;transition:opacity .2s ease,transform .3s var(--ease-out)}
+.ai-pick-text{flex:1;min-width:0;display:grid;gap:2px}
+.ai-pick-text b{font-size:16px;font-weight:600}
+#config .ai-pick .getkey{margin:0;font-size:14px;justify-self:start}
+#config .ai-pick[data-provider=gemini] .only-openrouter,#config .ai-pick[data-provider=openrouter] .only-gemini{display:none}
+#config .ai-pick[data-provider=gemini] img.only-openrouter,#config .ai-pick[data-provider=openrouter] img.only-gemini{display:block;opacity:0;transform:scale(.7)}
+.mini-seg{flex:none;display:inline-flex;gap:2px;padding:3px;border-radius:999px;background:var(--paper);border:1px solid var(--line)}
+#config .mini-seg button{min-height:36px;min-width:0;width:auto;margin:0;padding:0 14px;border:0;border-radius:999px;background:transparent;color:var(--muted);font-size:14px;font-weight:600;cursor:pointer;transition:background-color .2s ease,color .2s ease,scale 160ms var(--ease-out)}
+#config .mini-seg button[aria-checked=true]{background:var(--ink);color:var(--paper)}
+@media (hover:hover) and (pointer:fine){#config .mini-seg button[aria-checked=false]:hover{color:var(--ink)}}
+.ai-box .stream-switch.ai-enable{margin:16px 0 0;padding:14px 16px;border:1px solid var(--line)}
+.ai-box .ai-settings:not([hidden]){margin-top:20px}
+@media (max-width:580px){.ai-pick{flex-wrap:wrap}.ai-pick .mini-seg{width:100%}#config .ai-pick .mini-seg button{flex:1}}
+/* AI picture steps: only the picked provider's (Gemini or OpenRouter) */
+.ai-box:has(.ai-pick[data-provider=gemini]) .baby-guide li.only-openrouter,.ai-box:has(.ai-pick[data-provider=openrouter]) .baby-guide li.only-gemini{display:none}
+/* One compact box: SubSyncer streams + (Advanced) own sorting / own formatter. Customize: numbers + provider AI. */
+.stream-box{margin-top:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);overflow:hidden}
+.stream-box .stream-switch{margin:0;padding:9px 12px;border:0;border-radius:0;background:none;gap:12px}
+.stream-box .stream-switch strong{font-size:14px}
+.stream-box .stream-switch small{margin-top:2px;font-size:12px;line-height:1.45}
+.stream-box .stream-own .stream-switch{border-top:1px solid var(--line)}
+#config .stream-box .stream-switch input[type=checkbox]{width:38px;height:22px;flex:0 0 38px}
+#config .stream-box .stream-switch input[type=checkbox]::after{width:16px;height:16px}
+#config .stream-box .stream-switch input[type=checkbox]:checked::after{transform:translateX(16px)}
+.stream-own[hidden]{display:none}
+.subtitle-options{margin-top:18px;padding-top:16px;border-top:1px solid var(--soft-line,var(--line))}
+.subtitle-options fieldset{border:0;margin:0 0 4px;padding:0;min-width:0}
+.digits-choice .result-options{max-width:320px}
+
+/* ---------- Video source: TorBox or Premiumize (only the picked one shows; both keys are kept) ---------- */
+#config .video-source[data-provider=torbox] :is(.only-premiumize,.secret-field:has(#premiumize-key),#premiumize-key,[data-check-for=premiumize],.getkey.only-premiumize+.baby-guide),
+#config .video-source[data-provider=premiumize] :is(.only-torbox,.secret-field:has(#torbox-key),#torbox-key,[data-check-for=torbox],.getkey.only-torbox+.baby-guide){display:none}
+.video-pick{flex-wrap:wrap}
+.video-pick .mini-seg{margin-inline-start:auto}
+.pm-warning{display:block;margin-top:8px;padding:10px 12px;border:1px solid var(--error);border-radius:8px;color:var(--ink);font-weight:600;line-height:1.6}
+
+/* ---------- Language-specific sources: a line under the four main ones, then their cards ---------- */
+#config .sources>.sources-divider{grid-column:1/-1;margin:18px 0 2px;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:14px;font-weight:600}
+#config .source-icon.lang-flag-icon{display:grid;place-items:center;font-size:24px;line-height:1}
+#config .source-icon img.tiny-logo{image-rendering:pixelated;padding:4px}
+#config .card-top h3 .card-flags{font-weight:400;white-space:nowrap}
+#config .card-top h3 .free-pill{display:inline-block;margin-inline-start:8px;padding:2px 10px;border-radius:999px;font-size:13px;font-weight:700;line-height:1.6;vertical-align:middle;color:var(--success);background:color-mix(in srgb,var(--success) 16%,transparent);border:1px solid color-mix(in srgb,var(--success) 40%,transparent)}
+#config .card-top h3 .free-pill.paid-pill{color:var(--error);background:color-mix(in srgb,var(--error) 16%,transparent);border-color:color-mix(in srgb,var(--error) 40%,transparent)}

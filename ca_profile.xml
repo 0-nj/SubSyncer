@@ -1,0 +1,9 @@
+<CommunityApplications>
+  <Profile>
+    SubSyncer is a Stremio subtitle addon for Arabic subtitles. It gathers results from several providers, ranks them against the release you are actually playing, checks and repairs their timing against the video, and can translate with AI.
+
+    It keeps saved setups, caches and keys under /app/data: map that folder to appdata and back it up. Support is via GitHub issues.
+  </Profile>
+  <Icon>https://raw.githubusercontent.com/0-nj/SubSyncer/main/assets/branding/subsyncer-icon.png</Icon>
+  <WebPage>https://github.com/0-nj/SubSyncer</WebPage>
+</CommunityApplications>
