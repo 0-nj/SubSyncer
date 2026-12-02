@@ -296,7 +296,8 @@ describe('P2P rows: file name and size kept for the subtitle request',()=>{
  const make=()=>{const fetcher=vi.fn<typeof fetch>(async()=>Response.json({streams:torrents}));return new StreamBridge({fetch:fetcher});};
  it('size → file name, file name → size, nothing for a guess',async()=>{
   const bridge=make();const data=await streams(bridge);
-  expect(data.streams).toHaveLength(3);expect(data.streams[0]).toMatchObject({infoHash:'a'.repeat(40)});
+  // Row order follows the ranking rules, which load from the network when it is there (CI): check presence, not order.
+  expect(data.streams).toHaveLength(3);expect(data.streams.map((s:any)=>s.infoHash)).toContain('a'.repeat(40));
   expect(bridge.torrentDetails(owner,'series','tt123:1:1',{videoSize:9_000_000_000,videoHash:'1234567890abcdef'})).toEqual({filename:'Show.S01E01.2160p.WEB.mkv'});
   expect(bridge.torrentDetails(owner,'series','tt123:1:1',{filename:'Show.S01E01.1080p.WEB.mkv'})).toEqual({videoSize:2_000_000_000});
   expect(bridge.torrentDetails(owner,'series','tt123:1:1',{filename:'Show.S01E01.720p.HDTV.mkv'})).toBeNull();
