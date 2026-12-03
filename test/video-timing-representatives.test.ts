@@ -115,3 +115,12 @@ it('corrects a 24 vs 23.976 fps WEB subtitle against a dense BluRay SDH referenc
  let at=31;const unrelated=Array.from({length:400},(_,i)=>at+=1.9+((i*104729)%67)/30);
  expect(withinOneSecond(unrelated,reference.timeline)).toBe(false);
 });
+it('nudges a subtitle under a second late when one clear correction measurably tightens it, even if line groups differ',()=>{
+ // Gremlins, 2026-12-03: 0.92 s late, 86% vs 46%, groups inconsistent; it used to be called in sync and left late.
+ const sub=base.filter((_,i)=>i%7!==3).map((t,i)=>t+.9+(i%11===0?2.4:0)),cues=sub.map(t=>({start:t,end:t+3.9}));
+ const v=withVideoTiming({ok:true,status:200},sub,cues,ranked(labelled(0,'en'),[]),{language:'ar',originalLanguage:'en'});
+ expect(v.shiftVerified).toBe(true);expect(timingReady(v,true)).toBe(true);expect(v.offset).toBeCloseTo(-.9,1);
+ // An unrelated subtitle still gets no correction.
+ let at=27;const unrelated=Array.from({length:300},(_,i)=>at+=2.1+((i*7907)%71)/8);
+ expect(withVideoTiming({ok:true,status:200},unrelated,unrelated.map(t=>({start:t,end:t+1.6})),ranked(labelled(0,'en'),[]),{language:'ar'}).shiftVerified).not.toBe(true);
+});

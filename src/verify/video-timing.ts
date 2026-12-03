@@ -101,7 +101,7 @@ export function withVideoTiming(verification:Verification,timeline:number[],cues
  // Cache complete evidence; candidate-local details stay out, and any changed interval invalidates the key.
  const dir=timingCacheDir();
  const cache=measurements??=new TimingCache<TimingMetrics>(dir?join(dir,'verified-alignments'):undefined,validMetrics,SUBTITLE_RESULT_CACHE_POLICY);
- const key=timingKey(['embedded-timing-v8-nested-drift-dense',timeline,cues??null,tracks.map(t=>[t.timeline,t.cues??null,t.language??null,t.sdh??false]),reference.fps??null,options.language?canonicalLanguage(options.language):null,options.originalLanguage?canonicalLanguage(options.originalLanguage):null,(verification.backwardCues??0)>0]);
+ const key=timingKey(['embedded-timing-v9-nudge',timeline,cues??null,tracks.map(t=>[t.timeline,t.cues??null,t.language??null,t.sdh??false]),reference.fps??null,options.language?canonicalLanguage(options.language):null,options.originalLanguage?canonicalLanguage(options.originalLanguage):null,(verification.backwardCues??0)>0]);
  const saved=cache.get(key);
  if(saved)return {...verification,...saved,timingAnchored:true,timingSource:'embedded'};
  const remember=(result:Verification):Verification=>{
@@ -139,7 +139,11 @@ export function withVideoTiming(verification:Verification,timeline:number[],cues
   }
   if(v.differentCut===true)return v;
   const improves=Number.isFinite(v.offset)&&Number.isFinite(v.rate)&&correctionImproves(timeline,top[0]!.track.timeline,v.offset!,v.rate!);
-  return {...v,withinSecond:true,...(improves?{shiftImproves:true}:{})};
+  // Under a second late or early, with one clear winner and a measured gain: the nudge is applied even when line groups
+  // disagree (that veto guards whole-video moves between two cuts; this one moves no line by more than a second).
+  const nudge=improves&&v.differentCut===false&&(v.agreement??0)>=.7&&(v.agreement??0)-(v.runnerUp??0)>=.2&&Math.abs(v.offset!)<=1&&Math.abs(v.rate!-1)<=.001&&
+   top.every(r=>withinOneSecond(timeline.map(t=>t*v.rate!+v.offset!),r.track.timeline));
+  return {...v,withinSecond:true,...(improves?{shiftImproves:true}:{}),...(nudge?{shiftVerified:true}:{})};
  };
  const rank=(a:Verification,b:Verification)=>Number(b.groupConsistent===true)-Number(a.groupConsistent===true)||(b.agreement??0)-(a.agreement??0)||(b.groupCoverage??0)-(a.groupCoverage??0);
  const accepted=eligible.filter(r=>timingReady(r.verification,true)).sort((a,b)=>a.trust-b.trust||rank(a.verification,b.verification));
