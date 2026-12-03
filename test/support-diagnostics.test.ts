@@ -42,3 +42,19 @@ it('every code is found by itself for 24 hours, with settings (no keys), sources
  const again=store.record(owner,{event:'playback',timingStatus:'ready'})!.supportCode;expect(store.lookup(again)).toBeDefined();
  store.forget(owner);expect(store.lookup(again)).toBeUndefined();
 });
+
+it('lists one install\'s codes of the last 24 hours, newest first, and fills the install of rows saved before the column', async () => {
+ const {mkdtempSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');const {DatabaseSync}=await import('node:sqlite');
+ const {adminUserId}=await import('../src/admin-id.js');
+ const dir=mkdtempSync(join(tmpdir(),'support-list-')),owner='f'.repeat(32),other='g'.repeat(32);
+ // Old layout (no install column) with one row in it.
+ const first=new SupportDiagnostics(dir);const old=first.record(owner,{event:'playback',timingStatus:'ready'})!.supportCode;
+ const db=new DatabaseSync(join(dir,'codes','codes.sqlite'));db.exec('DROP INDEX codes_install');db.exec('ALTER TABLE codes DROP COLUMN install');db.close();
+ const store=new SupportDiagnostics(dir);
+ const a=store.record(owner,{event:'selection',timingStatus:'corrected'})!.supportCode;store.record(other,{event:'playback',timingStatus:'ready'});
+ const list=store.listInstall(adminUserId(owner));
+ expect(new Set(list.map(r=>r.supportCode))).toEqual(new Set([a,old]));
+ expect(list.every(r=>r.install===adminUserId(owner))).toBe(true);
+ expect(store.listInstall('not-an-id')).toEqual([]);
+ expect(store.listInstall(adminUserId(owner),Date.now()+25*3600000)).toEqual([]);
+});

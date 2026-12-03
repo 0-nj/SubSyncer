@@ -15,7 +15,7 @@ import {adminStateDir,runtimeSettings,saveRuntimeSettings,SELF_HOST_SERVICES} fr
 import {adminPage} from './admin-page.js';
 import type {SubtitleRequests} from './subtitle-requests.js';
 
-interface AdminDependencies {support?:{lookup(code:string):unknown};websiteSyncs?:()=>Array<{id:string;value:any}>;removeWebsiteSync?:(id:string)=>boolean;invalidateSyncBody?:(body:string)=>void;invalidateSync?:(key:string)=>void;users?:UserConfigStore;ai:AISubtitleHTTP;syncLibrary?:SharedSyncLibrary;requests?:SubtitleRequests;telemetry:AdminTelemetry;auth?:AdminAuth}
+interface AdminDependencies {support?:{lookup(code:string):unknown;listInstall(install:string):Array<Record<string,any>>};websiteSyncs?:()=>Array<{id:string;value:any}>;removeWebsiteSync?:(id:string)=>boolean;invalidateSyncBody?:(body:string)=>void;invalidateSync?:(key:string)=>void;users?:UserConfigStore;ai:AISubtitleHTTP;syncLibrary?:SharedSyncLibrary;requests?:SubtitleRequests;telemetry:AdminTelemetry;auth?:AdminAuth}
 export class AdminHTTP {
  private auth:AdminAuth;
  constructor(private base:Config,private deps:AdminDependencies){this.auth=deps.auth??new AdminAuth(base.publicUrl.startsWith('https:'));}
@@ -77,6 +77,12 @@ export class AdminHTTP {
    if(path==='/admin/api/session'&&req.method==='GET'){this.send(res,200,{username:this.auth.username(),csrf:session.csrf});return true;}
    if(path==='/admin/api/snapshot'&&req.method==='GET'){this.send(res,200,await this.snapshot());return true;}
    // Support code lookup (kept 24 hours): report, settings at that moment (no keys), per-source results and logged problems.
+   // One install's codes of the last 24 hours, for users who send no code or the wrong one.
+   if(path==='/admin/api/support'&&req.method==='GET'&&url.searchParams.has('install')){const install=(url.searchParams.get('install')??'').trim().toLowerCase();
+    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(install)){this.send(res,400,{err:'Invalid install id'});return true;}
+    const codes=(this.deps.support?.listInstall(install)??[]).map(r=>({supportCode:r.supportCode,at:r.at,event:r.event,mediaId:r.mediaId,client:r.client,timingStatus:r.timingStatus,returned:r.returned,failureReason:r.failureReason,
+     failedSources:(r.sources??[]).filter((s:any)=>s.status==='error').map((s:any)=>s.name),failedChecks:(r.checks??[]).length,problems:(r.trail??[]).length,error:r.selection?.error}));
+    this.send(res,200,{install,codes});return true;}
    if(path==='/admin/api/support'&&req.method==='GET'){const code=(url.searchParams.get('code')??'').trim().toUpperCase();
     if(!/^SS-[0-9A-F]{16}$/.test(code)){this.send(res,400,{err:'Invalid support code. It looks like SS- and 16 letters or digits.'});return true;}
     const found=this.deps.support?.lookup(code);this.send(res,found?200:404,found?{report:found}:{err:'Support code not found. Codes are kept for 24 hours.'});return true;}

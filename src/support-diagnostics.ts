@@ -47,6 +47,12 @@ export class SupportDiagnostics {
   // Every code, looked up by the code alone, for 24 hours (encrypted rows; the code itself is stored hashed).
   if(dir)try{const root=join(dir,'codes');this.cipher=new PrivateCipher(privateKey(root));this.db=storageIndex(root,'codes');
    this.db.exec('CREATE TABLE IF NOT EXISTS codes (code TEXT PRIMARY KEY, owner TEXT NOT NULL, at INTEGER NOT NULL, body BLOB NOT NULL); CREATE INDEX IF NOT EXISTS codes_at ON codes(at); CREATE INDEX IF NOT EXISTS codes_owner ON codes(owner)');
+   // Admin install id beside each code, so one install's codes can be listed (rows from before this column are filled from their body).
+   const columns=(this.db.prepare('PRAGMA table_info(codes)').all() as Array<{name:string}>).map(c=>c.name);
+   if(!columns.includes('install')){this.db.exec('ALTER TABLE codes ADD COLUMN install TEXT');
+    const update=this.db.prepare('UPDATE codes SET install = ? WHERE code = ?');
+    for(const row of this.db.prepare('SELECT code, body FROM codes').all() as Array<{code:string;body:Uint8Array}>){const v=this.cipher.open<{install?:string}>(row.body);if(v?.install)update.run(v.install,row.code);}}
+   this.db.exec('CREATE INDEX IF NOT EXISTS codes_install ON codes(install, at)');
    setInterval(()=>this.prune(),10*60000).unref();this.prune();
   }catch{console.warn(JSON.stringify({event:'support_codes_storage_unavailable'}));this.db=undefined;}
   this.version=(JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')) as {version:string}).version;
@@ -64,6 +70,12 @@ export class SupportDiagnostics {
   const row=this.db.prepare('SELECT at, body FROM codes WHERE code = ?').get(key) as {at:number;body:Uint8Array}|undefined;
   return row&&row.at>=now-SUPPORT_CODE_TTL_MS?this.cipher!.open<SupportReport&SupportDetails>(row.body):undefined;
  }
+ /** Admin: every code of one install from the last 24 hours, newest first (full records; the page shows a summary). */
+ listInstall(install:string,now=Date.now(),limit=500):Array<SupportReport&SupportDetails>{
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(install))return [];
+  if(!this.db)return [...this.memory.values()].filter(m=>m.value.install===install&&m.at>=now-SUPPORT_CODE_TTL_MS).sort((a,b)=>b.at-a.at).slice(0,limit).map(m=>m.value);
+  return (this.db.prepare('SELECT body FROM codes WHERE install = ? AND at >= ? ORDER BY at DESC LIMIT ?').all(install,now-SUPPORT_CODE_TTL_MS,limit) as Array<{body:Uint8Array}>).flatMap(r=>{const v=this.cipher!.open<SupportReport&SupportDetails>(r.body);return v?[v]:[];});
+ }
  record(owner:string,input:DiagnosticInput,userAgent='',details?:Omit<SupportDetails,'install'>):SupportReport|undefined {
   if(!validOwner(owner))return;
   const match=/\b(Stremio|Nuvio)[/ ]([0-9]+(?:\.[0-9]+){0,3})\b/i.exec(userAgent);
@@ -80,7 +92,7 @@ export class SupportDiagnostics {
   const recent=this.list(owner),since=Date.now()-SUPPORT_CODE_TTL_MS;
   this.records.put(ownerKey(owner),[report,...recent].filter((r,i)=>i<10||Date.parse(r.at)>=since).slice(0,200));
   const full={...report,...details,install:adminUserId(owner)},at=Date.parse(report.at),key=this.codeKey(report.supportCode);
-  if(this.db)try{this.db.prepare('INSERT OR REPLACE INTO codes (code, owner, at, body) VALUES (?, ?, ?, ?)').run(key,ownerKey(owner),at,this.cipher!.seal(full));}catch{console.warn(JSON.stringify({event:'support_code_write_failed'}));}
+  if(this.db)try{this.db.prepare('INSERT OR REPLACE INTO codes (code, owner, at, body, install) VALUES (?, ?, ?, ?, ?)').run(key,ownerKey(owner),at,this.cipher!.seal(full),full.install);}catch{console.warn(JSON.stringify({event:'support_code_write_failed'}));}
   else{this.memory.set(key,{at,owner:ownerKey(owner),value:full});while(this.memory.size>5000)this.memory.delete(this.memory.keys().next().value!);}
   return report;
  }
