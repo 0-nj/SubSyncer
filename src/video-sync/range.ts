@@ -27,6 +27,11 @@ export function isTorBoxVideo(url: URL): boolean {
 export function isAioUsenetStream(url:URL):boolean{
   return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&/^\/api\/v1\/usenet\/stream\/[A-Za-z0-9._~%-]{8,}(?:\/[^/]{1,300})?$/.test(url.pathname);
 }
+/** AIOStreams' proxy (`/api/v1/proxy/<token>[/<file>]`): AIOStreams resolves the debrid or Usenet link and downloads the
+ *  file itself, so the service sees AIOStreams' address only, for the player and for this read alike. */
+export function isAioProxyStream(url:URL):boolean{
+  return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&/^\/api\/v1\/proxy\/[A-Za-z0-9._~%-]{8,}(?:\/[^/]{1,300})?$/.test(url.pathname);
+}
 export interface RangeResult { bytes:Buffer; size:number; url:string }
 // Memory only: signed URLs are hashed as keys and never written to diagnostics.
 const sharedRanges=new Map<string,{value:RangeResult;expires:number}>();
@@ -90,8 +95,8 @@ export class VideoReader {
   /** Video bytes come from TorBox only (its known domains, or a CDN origin its API just returned); other hosts may only redirect there. */
   /** A link the provider's own API returned for the install's key (TorBox, Premiumize) is read as is, whatever its host. */
   private apiOrigin(url:URL):boolean {return url.protocol==='https:'&&!url.username&&!url.password&&this.torBoxOrigins.includes(url.origin)&&!isRefusedDebridVideo(url.href);}
-  /** The install's own AIOStreams (manifest checked in sources.ts), on its Usenet stream path only. */
-  private aioUsenet(url:URL):boolean {return this.usenetOrigins.includes(url.origin)&&isAioUsenetStream(url);}
+  /** The install's own AIOStreams (manifest checked in sources.ts), on its Usenet stream or proxy path only. */
+  private aioUsenet(url:URL):boolean {return this.usenetOrigins.includes(url.origin)&&(isAioUsenetStream(url)||isAioProxyStream(url));}
   /** Self-hosted only (debridOrigins set): wherever the install's AIOStreams playback link leads (any debrid or Usenet
    *  service's download host, or AIOStreams' own proxy), over https. The link itself was checked to be on that AIOStreams
    *  (sources.ts), and every hop is still DNS-checked to a public address. */

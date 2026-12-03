@@ -3,7 +3,7 @@ import type { Config } from '../config.js';
 import type { RequestExtras } from '../types.js';
 import { publicFetch } from '../public-fetch.js';
 import { isFetchableUrl } from '../net.js';
-import {isAioUsenetStream,isPublicVideoUrl,isTorBoxVideo} from './range.js';
+import {isAioProxyStream,isAioUsenetStream,isPublicVideoUrl,isTorBoxVideo} from './range.js';
 import {selfHostDebrid,selfHostServiceAllowed} from '../runtime-settings.js';
 import {TimingError,timingFailure,retryAfterMs,refusalDetail,errorDetail,type TimingDiagnostic,type TimingFailure} from './diagnostics.js';
 export interface VideoFile {url:string;name:string;size:number;hash?:string;source:'torbox'|'premiumize'|'stream-addon'|'aiostreams-usenet'|'aiostreams-debrid';
@@ -220,6 +220,10 @@ export function aioUsenetLink(url:string,origin:string):boolean{
   let u:URL;try{u=new URL(url);}catch{return false;}
   return u.origin===origin&&!u.username&&!u.password&&(isAioUsenetStream(u)||/^\/api\/v1\/debrid\/playback\/[^?#]{8,2000}$/.test(u.pathname)&&!u.search);
 }
+/** A link to the install's own AIOStreams proxy: AIOStreams fetches the file, so the service sees one address only. */
+export function aioProxyLink(url:string,origin:string):boolean{
+  try{const u=new URL(url);return u.origin===origin&&isAioProxyStream(u);}catch{return false;}
+}
 /** A stream picked from the SubSyncer list on the install's own AIOStreams. The player has already opened this exact link,
  *  so reading it starts nothing new; AIOStreams' answers change between queries (other NZBs, new links), so the link is
  *  not looked up again. Bytes are read only where it leads to AIOStreams' Usenet stream (or TorBox), see range.ts. */
@@ -312,11 +316,15 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
         }
         if(!library)usenet.push(file);else inLibrary.push(file);continue;
       }
-      // Self-hosted only: a cached row of any debrid or Usenet service for exactly the file the app named (name and size).
-      // Its playback link on the install's AIOStreams resolves the file from this server, which shares the viewer's IP address.
-      if(debridOn&&isAioSelfHostRow(stream)&&selfHostServiceAllowed(stream.streamData.service.id)){
+      // A cached row of any debrid or Usenet service for exactly the file the app named (name and size), opened when:
+      // - its link is the install's own AIOStreams proxy (any server): AIOStreams downloads the file for the player and
+      //   for this read alike, so the service sees AIOStreams' address only. Services read with the install's own key
+      //   (TorBox, Premiumize) keep their own path.
+      // - self-hosted: its playback link resolves the file from this server, which shares the viewer's IP address.
+      const proxied=aio&&typeof stream?.url==='string'&&aioProxyLink(stream.url,origin)&&!(stream.streamData?.service?.id==='torbox'&&config.torboxApiKey)&&!(stream.streamData?.service?.id==='premiumize'&&config.premiumizeApiKey);
+      if((debridOn||proxied)&&isAioSelfHostRow(stream)&&selfHostServiceAllowed(stream.streamData.service.id)){
         debridRows++;
-        if(typeof stream.url!=='string'||!aioUsenetLink(stream.url,origin)){unsupportedRejected++;continue;}
+        if(typeof stream.url!=='string'||!(proxied||aioUsenetLink(stream.url,origin))){unsupportedRejected++;continue;}
         const h=stream.behaviorHints??{},nzb=stream.streamData?.type==='usenet';
         const file:VideoFile={url:stream.url,name:String(h.filename||stream.streamData?.filename||streamFilename(stream)),size:Number(h.videoSize)||aioFileSize(stream)||0,source:'aiostreams-debrid',...(nzb?{nzb:true}:{})};
         if(!(Number.isSafeInteger(file.size)&&file.size>0&&usable(file,hint))){invalidRejected++;continue;}

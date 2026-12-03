@@ -196,7 +196,7 @@ export class VideoTimingService {
     return [];
   }
   private reader(file:VideoFile,origins:string[],id:string,stage:()=>TimingStage,deadline=Infinity,maxBytes=32*1024*1024,maxTimeoutMs=45000):VideoReader{
-    return this.options.reader?.(file.url,origins)??new VideoReader(file.url,origins,maxBytes,Math.max(1,Math.min(maxTimeoutMs,deadline-Date.now())),file.source==='torbox'||file.source==='premiumize'?[new URL(file.url).origin]:[],event=>this.report({...event,stage:stage(),mediaId:id,source:file.source}),file.source==='aiostreams-usenet'?[new URL(file.url).origin]:[],
+    return this.options.reader?.(file.url,origins)??new VideoReader(file.url,origins,maxBytes,Math.max(1,Math.min(maxTimeoutMs,deadline-Date.now())),file.source==='torbox'||file.source==='premiumize'?[new URL(file.url).origin]:[],event=>this.report({...event,stage:stage(),mediaId:id,source:file.source}),file.source==='aiostreams-usenet'||file.source==='aiostreams-debrid'?[new URL(file.url).origin]:[],
       // Self-hosted servers only: an AIOStreams playback link may lead on to any debrid or Usenet service (or AIOStreams' proxy).
       (file.source==='aiostreams-debrid'||file.source==='aiostreams-usenet')&&selfHostDebrid()?origins:undefined);
   }

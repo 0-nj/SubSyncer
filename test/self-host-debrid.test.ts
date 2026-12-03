@@ -67,6 +67,33 @@ it('opens one matching cached debrid row when self-hosted',async()=>{
  expect(await findVideoFiles(config,hint,'movie','tt6',{...opts,fetch:addon([{...row(8),url:'https://elsewhere.example/api/v1/debrid/playback/a/b/c/d.mkv'}])})).toEqual([]);
 });
 
+const proxy=(n:number)=>`https://aio.example/api/v1/proxy/e.tok${n}abcdefgh/Film.mkv`;
+it('opens a row on the install\'s AIOStreams proxy on any server (the service sees one IP address)',async()=>{
+ await wait();
+ const p=(n:number,service='realdebrid')=>({...row(n,service),url:proxy(n)});
+ expect(await findVideoFiles(config,hint,'movie','tp1',{...opts,fetch:addon([row(1),p(2),p(3,'alldebrid')])}))
+  .toEqual([expect.objectContaining({url:proxy(2),source:'aiostreams-debrid',size})]);
+ // Another AIOStreams' proxy, a query string, or an uncached row: never.
+ expect(await findVideoFiles(config,hint,'movie','tp2',{...opts,fetch:addon([{...p(4),url:'https://other.example/api/v1/proxy/e.tok4abcdefgh/Film.mkv'},{...p(5),url:proxy(5)+'?x=1'},{...p(6),streamData:{type:'debrid',service:{id:'realdebrid',cached:false}}}])})).toEqual([]);
+ // TorBox with the install's own key keeps its account path; without a key its proxy row is read.
+ expect(await findVideoFiles({...config,torboxApiKey:'k'},hint,'movie','tp3',{...opts,fetch:addon([p(7,'torbox')])}).catch(()=>[])).not.toEqual([expect.objectContaining({url:proxy(7)})]);
+ expect(await findVideoFiles(config,hint,'movie','tp4',{...opts,fetch:addon([p(8,'torbox')])})).toEqual([expect.objectContaining({url:proxy(8)})]);
+ // The Self-host tab's service ticks still apply.
+ saveRuntimeSettings({selfHostOff:['realdebrid']});
+ expect(await findVideoFiles(config,hint,'movie','tp5',{...opts,fetch:addon([p(9)])})).toEqual([]);
+});
+
+it('reads the install\'s AIOStreams proxy path only, without the self-host switch',()=>{
+ const allowed=(reader:VideoReader,url:string)=>(reader as unknown as {allowed(u:URL):boolean}).allowed(new URL(url));
+ const pub=new VideoReader(proxy(1),['https://aio.example'],1024,1000,[],undefined,['https://aio.example'],undefined);
+ try{
+  expect(allowed(pub,proxy(1))).toBe(true);
+  // A redirect off the proxy (to the debrid host itself) would add this server's address: refused.
+  expect(allowed(pub,'https://abc.download.real-debrid.com/d/X/film.mkv')).toBe(false);
+  expect(allowed(pub,'https://other.example/api/v1/proxy/e.tok1abcdefgh/Film.mkv')).toBe(false);
+ }finally{pub.close();}
+});
+
 it('follows a self-hosted playback link to any https host, and nowhere without the switch',()=>{
  const allowed=(reader:VideoReader,url:string)=>(reader as unknown as {allowed(u:URL):boolean}).allowed(new URL(url));
  const self=new VideoReader(link(1),['https://aio.example'],1024,1000,[],undefined,[],['https://aio.example']);
@@ -82,7 +109,8 @@ it('follows a self-hosted playback link to any https host, and nowhere without t
 });
 
 it('tells self-hosted users that debrid and Usenet services work',()=>{
- expect(faqPage(false)).toContain('SubSyncer does not connect to them');
+ expect(faqPage(false)).toContain('SubSyncer never opens their files from its own server');
+ expect(faqPage(false)).toContain('through your AIOStreams when its proxy is on');
  expect(faqPage(true)).toContain('It is self-hosted, so it reads their files');
 });
 
