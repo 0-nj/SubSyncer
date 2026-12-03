@@ -66,7 +66,7 @@ export class TimingDiagnostics {
   if((event.code==='unexpected'||event.code==='http_error'||event.code==='connection_rejected')&&typeof event.detail==='string'&&event.detail)safe.detail=errorDetail(event.detail);
   if(event.mediaId&&/^(?:tt\d+(?::\d+:\d+)?|kitsu:\d+(?::\d+)?)$/.test(event.mediaId))safe.mediaId=event.mediaId;
   if(event.operation&&/^(?:list_(?:torrents|usenet|webdl)|download_link|account_lookup|streams|guess)$/.test(event.operation))safe.operation=event.operation;
-  for(const k of ['attempt','elapsedMs','bytes','cues','status','retryAfterMs','received','candidates','identityRejected','unsupportedRejected','invalidRejected','usenetAmbiguous','bySize'] as const){const n=event[k];if(typeof n==='number'&&Number.isFinite(n)&&n>=0)safe[k]=Math.min(86400000,Math.round(n));}
+  for(const k of ['attempt','elapsedMs','bytes','cues','status','retryAfterMs','received','candidates','identityRejected','unsupportedRejected','invalidRejected','usenetAmbiguous','bySize','tried','heard','voices'] as const){const n=event[k];if(typeof n==='number'&&Number.isFinite(n)&&n>=0)safe[k]=Math.min(k==='bytes'?1e13:86400000,Math.round(n));}
   console.log(JSON.stringify(safe));
   try{const rows=this.records.get(journalId)??[];this.records.put(journalId,[{...safe,at:new Date().toISOString()},...rows].slice(0,200));}catch{/* Logging must not interrupt playback. */}
  }

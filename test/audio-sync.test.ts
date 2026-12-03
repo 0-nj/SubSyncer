@@ -123,6 +123,10 @@ describe.skipIf(!hasFfmpeg)('audio windows',()=>{
   expect(speech.windows[0]![0]).toBeCloseTo(first+.3,2);expect(speech.windows[0]![1]).toBeCloseTo(first+30,0);
   expect(speech.onsets[0]).toBeCloseTo(first+5,2);expect(speech.onsets[1]).toBeCloseTo(first+20,2);
   expect(read).toBeGreaterThan(0);
+  // A tight budget (a high-bitrate file): 15-second windows instead of none.
+  const tight=Math.ceil(size/300*6*15.5*1.3);
+  const short=(await sampleSpeech(reader,'https://x.example/v',size,Infinity,{budgetBytes:tight}))!;
+  expect(short).not.toBeNull();expect(short.windows[0]![1]-short.windows[0]![0]).toBeCloseTo(15-.3,0);
   // Over budget: reported and skipped before any window is read.
   let estimate=0;
   expect(await sampleSpeech(reader,'https://x.example/v',size,Infinity,{budgetBytes:1000,onBudget:b=>{estimate=b;}})).toBeNull();

@@ -9,6 +9,8 @@ import {detectSpeech,pcmFromS16,SPEECH_RATE} from './speech.js';
 export const AUDIO_WINDOW_SECONDS=30;
 /** First pass, then, when it heard too few voices (music, fights, silence), windows in between. */
 export const AUDIO_FIRST_POINTS=[.1,.26,.42,.58,.74,.9],AUDIO_MORE_POINTS=[.18,.34,.5,.66,.82];
+/** A big file whose 30-second windows do not fit the byte budget gets shorter windows, but none shorter than this. */
+export const AUDIO_MIN_WINDOW_SECONDS=10;
 /** Fewer voice starts than this after the first pass: the second pass is read. */
 const ENOUGH_ONSETS=40;
 /** Voice starts within this long of a window's start may have begun before it, so they are not counted. */
@@ -26,8 +28,14 @@ export interface AudioOptions {
  /** Called once with windows started, windows heard and voices found. */onWindows?:(tried:number,heard:number,voices:number)=>void;
 }
 /** Bytes `windows` audio windows need at this file's average bitrate (audio is interleaved with the video). */
-export function estimateAudioBytes(size:number,durationSeconds:number,windows:number):number{
- return Math.ceil(size/durationSeconds*windows*AUDIO_WINDOW_SECONDS*1.3);
+export function estimateAudioBytes(size:number,durationSeconds:number,windows:number,seconds=AUDIO_WINDOW_SECONDS):number{
+ return Math.ceil(size/durationSeconds*windows*seconds*1.3);
+}
+/** The longest window (at most 30 s) that lets `windows` windows fit `budget` bytes; 0 when even the shortest does not. */
+export function windowSecondsFor(size:number,durationSeconds:number,windows:number,budget:number|undefined):number{
+ if(budget===undefined)return AUDIO_WINDOW_SECONDS;
+ const seconds=Math.min(AUDIO_WINDOW_SECONDS,Math.floor(budget/(size/durationSeconds*windows*1.3)));
+ return seconds>=AUDIO_MIN_WINDOW_SECONDS?seconds:0;
 }
 const FORMATS='matroska,webm,mov,mp4';
 
@@ -66,25 +74,26 @@ export async function sampleSpeech(reader:Pick<VideoReader,'read'|'remainingByte
   // The track the player starts with is the one the viewer hears.
   const stream=streams.find((s:any)=>s?.disposition?.default===1)??streams[0];
   if(!Number.isSafeInteger(stream?.index))return null;
-  const firstBytes=estimateAudioBytes(size,duration,AUDIO_FIRST_POINTS.length);
-  if(options.budgetBytes!==undefined&&firstBytes>options.budgetBytes){options.onBudget?.(firstBytes,duration);return null;}
+  // A high-bitrate file (a remux): shorter windows rather than none.
+  const firstSeconds=windowSecondsFor(size,duration,AUDIO_FIRST_POINTS.length,options.budgetBytes);
+  if(!firstSeconds){options.onBudget?.(estimateAudioBytes(size,duration,AUDIO_FIRST_POINTS.length,AUDIO_MIN_WINDOW_SECONDS),duration);return null;}
   const windows:Array<[number,number]>=[],onsets:number[]=[];let tried=0;
-  const listen=async(points:number[])=>{
+  const listen=async(points:number[],seconds:number)=>{
    for(const point of points){
     if(Date.now()>=deadline||options.signal?.aborted)return;
     tried++;
-    const start=Math.max(0,Math.min(duration-AUDIO_WINDOW_SECONDS,duration*point-AUDIO_WINDOW_SECONDS/2));
-    const pcm=await run(process.env.FFMPEG_PATH||'ffmpeg',['-nostdin','-ss',start.toFixed(3),'-i',url,'-map','0:'+stream.index,'-t',String(AUDIO_WINDOW_SECONDS),'-vn','-sn','-dn','-ac','1','-ar',String(SPEECH_RATE),'-f','s16le','pipe:1'],
-     AUDIO_WINDOW_SECONDS*SPEECH_RATE*2+65536,60000);
-    const heard=pcm.length/2/SPEECH_RATE;if(heard<5)continue;
+    const start=Math.max(0,Math.min(duration-seconds,duration*point-seconds/2));
+    const pcm=await run(process.env.FFMPEG_PATH||'ffmpeg',['-nostdin','-ss',start.toFixed(3),'-i',url,'-map','0:'+stream.index,'-t',String(seconds),'-vn','-sn','-dn','-ac','1','-ar',String(SPEECH_RATE),'-f','s16le','pipe:1'],
+     seconds*SPEECH_RATE*2+65536,60000);
+    const heard=pcm.length/2/SPEECH_RATE;if(heard<Math.min(5,seconds/2))continue;
     const segments=await detectSpeech(pcmFromS16(pcm),options.signal);
     windows.push([start+WINDOW_LEAD_IN,start+heard]);
     for(const s of segments)if(s.start>=WINDOW_LEAD_IN)onsets.push(Math.round((start+s.start)*1000)/1000);
    }
   };
-  await listen(AUDIO_FIRST_POINTS);
-  const more=estimateAudioBytes(size,duration,AUDIO_MORE_POINTS.length);
-  if(onsets.length<ENOUGH_ONSETS&&(reader.remainingBytes===undefined||reader.remainingBytes>=more))await listen(AUDIO_MORE_POINTS);
+  await listen(AUDIO_FIRST_POINTS,firstSeconds);
+  const moreSeconds=windowSecondsFor(size,duration,AUDIO_MORE_POINTS.length,reader.remainingBytes);
+  if(onsets.length<ENOUGH_ONSETS&&moreSeconds)await listen(AUDIO_MORE_POINTS,moreSeconds);
   windows.sort((a,b)=>a[0]-b[0]);onsets.sort((a,b)=>a-b);
   options.onWindows?.(tried,windows.length,onsets.length);
   return windows.length>=3&&onsets.length>=12?{windows,onsets,duration,tried,heardWindows:windows.length}:null;
