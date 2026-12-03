@@ -288,11 +288,18 @@ body.wizard.wiz-baby .baby-intro{display:block}
 .subtitle-options fieldset{border:0;margin:0 0 4px;padding:0;min-width:0}
 .digits-choice .result-options{max-width:320px}
 
-/* ---------- Video source: TorBox or Premiumize (only the picked one shows; both keys are kept) ---------- */
-#config .video-source[data-provider=torbox] :is(.only-premiumize,.secret-field:has(#premiumize-key),#premiumize-key,[data-check-for=premiumize],.getkey.only-premiumize+.baby-guide),
-#config .video-source[data-provider=premiumize] :is(.only-torbox,.secret-field:has(#torbox-key),#torbox-key,[data-check-for=torbox],.getkey.only-torbox+.baby-guide){display:none}
+/* ---------- Video source: TorBox, Premiumize, AllDebrid or Real-Debrid (only the picked one shows; both keys are kept).
+   AllDebrid and Real-Debrid have no key: they are read through the AIOStreams proxy. ---------- */
+#config .video-source:not([data-provider=torbox]) :is(.only-torbox,.secret-field:has(#torbox-key),#torbox-key,[data-check-for=torbox],.getkey.only-torbox+.baby-guide),
+#config .video-source:not([data-provider=premiumize]) :is(.only-premiumize,.secret-field:has(#premiumize-key),#premiumize-key,[data-check-for=premiumize],.getkey.only-premiumize+.baby-guide),
+#config .video-source:not([data-provider=alldebrid]) .only-alldebrid,
+#config .video-source:not([data-provider=realdebrid]) .only-realdebrid,
+#config .video-source:is([data-provider=torbox],[data-provider=premiumize]) .only-proxy{display:none}
 .video-pick{flex-wrap:wrap}
-.video-pick .mini-seg{margin-inline-start:auto}
+/* Two up, two down: TorBox · Premiumize, then AllDebrid · Real-Debrid. */
+.video-pick .mini-seg{margin-inline-start:auto;display:grid;grid-template-columns:1fr 1fr;border-radius:14px}
+#config .video-pick .mini-seg button{border-radius:11px}
+@media (max-width:580px){.video-pick .mini-seg{width:100%}}
 .pm-warning{display:block;margin-top:8px;padding:10px 12px;border:1px solid var(--error);border-radius:8px;color:var(--ink);font-weight:600;line-height:1.6}
 
 /* ---------- Language-specific sources: a line under the four main ones, then their cards ---------- */
