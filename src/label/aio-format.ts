@@ -14,7 +14,7 @@ export type FormatData = Record<string, FormatValue>;
 
 /** Variables a template may use (documented in setup). */
 export const SUBTITLE_VARIABLES = ['rank', 'total', 'language', 'languageCode', 'languageEmoji', 'title', 'filename', 'source', 'quality',
-  'resolution', 'sync', 'synced', 'percent', 'percentText', 'filenameMatch', 'ai', 'hearingImpaired', 'hashMatch'] as const;
+  'resolution', 'sync', 'synced', 'percent', 'percentText', 'filenameMatch', 'ai', 'hearingImpaired', 'hashMatch', 'audioSync'] as const;
 
 /** A template written in this syntax (anything else is the old {rank} / {language} format). */
 export function isAioTemplate(format: string): boolean {

@@ -6,6 +6,8 @@ import {join} from 'node:path';
 import {fitToSpeech,withSpeechTiming,type SpeechTimeline} from '../src/verify/speech-timing.js';
 import {withVideoTiming,lineRetimePlan} from '../src/verify/video-timing.js';
 import {timingReady} from '../src/label/timing.js';
+import {buildRowLabel,formatResultLabel} from '../src/label/label.js';
+import type {Candidate} from '../src/types.js';
 import {speechSegments,detectSpeech} from '../src/video-sync/speech.js';
 import {loadConfig} from '../src/config.js';
 import {VideoTimingService,type VideoTimingReference} from '../src/video-sync/service.js';
@@ -158,5 +160,23 @@ describe('audio sync in the timing service',()=>{
   expect(await s.reference(config(),hint,'series','tt1:1:2')).toBeNull();
   await new Promise(r=>setTimeout(r,50));
   expect(listen).not.toHaveBeenCalled();
+ });
+});
+
+describe('audio-synced results say so',()=>{
+ const video=episode(),speech=hear(video);
+ const row=(verification:Candidate['verification'],reasons:string[]=[]):Candidate=>({raw:{id:'x',lang:'en',url:'',fileName:'Show.S01E01.WEB.srt',title:'Show'},parsed:{sdh:false,dub:false,parser:'none',confidence:0},releaseText:'Show.S01E01.WEB',score:0,reasons,verification});
+ it('labels speech timing as synced by audio, in English and Arabic, and offers {subtitle.audioSync}',()=>{
+  seed=7;
+  const inPlace=row(withSpeechTiming({ok:true,status:200},video,speech));
+  expect(buildRowLabel(inPlace,0,1)).toContain('synced by audio');
+  expect(buildRowLabel(inPlace,0,1)).not.toContain('video timing reference');
+  expect(buildRowLabel(inPlace,0,1,'ar')).toContain('مزامنة بالصوت');
+  expect(formatResultLabel(inPlace,0,1,'en','{subtitle.audioSync::istrue["🎧"||"-"]}',false)).toBe('🎧');
+  const shifted=row(withSpeechTiming({ok:true,status:200},video.map(t=>t+5),speech),['timing corrected']);
+  expect(buildRowLabel(shifted,0,1)).toMatch(/sync fixed.*synced by audio/);
+  const embedded=row({ok:true,status:200,withinSecond:true,offset:0,rate:1,timingSource:'embedded',agreement:1,shiftVerified:true} as never);
+  expect(buildRowLabel(embedded,0,1)).not.toContain('synced by audio');
+  expect(formatResultLabel(embedded,0,1,'en','{subtitle.audioSync::istrue["🎧"||"-"]}',false)).toBe('-');
  });
 });

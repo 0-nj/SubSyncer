@@ -823,7 +823,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
     let config = restrictSources(userConfig ? {...testingConfig(userRoute?.[1]??'instance',applyUserConfig(base,userConfig)),...(userRoute?{installOwner:userRoute[1]!}:{})} : route.config ? applyUrlConfig(base, route.config) : base);
 
     if (route.rest === '/' || route.rest === '/configure' || route.rest === '/configure/') {
-      return send(res, 200, selfHostDebrid()?configureAssets(base).html.replace('id="self-host-debrid-note" data-i="selfHostDebridNote" hidden>','id="self-host-debrid-note" data-i="selfHostDebridNote">'):configureAssets(base).html, 'text/html');
+      return send(res, 200, configureAssets(base).html, 'text/html');
     }
 
     if (route.rest === '/manifest.json') {
