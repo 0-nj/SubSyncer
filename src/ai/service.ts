@@ -58,8 +58,17 @@ export function batches(cues: AICue[]): AICue[][] {
 }
 
 type Checkpoint={completed:Record<string,string[]>;chargedScopes?:string[];providersUsed?:Array<{provider:'gemini'|'openrouter';model:string}>};
+const DIALECT_TTL_MS=6*3600000,DIALECT_MAX=300;
 export class AITranslationService {
   private checkpoints:PrivateRecords<Checkpoint>;
+  /** Dialect jobs resume from memory only: nothing of a dialect translation is written to disk. */
+  private dialectCheckpoints=new PrivateRecords<Checkpoint>();
+  /** Dialect results (any Arabic but Fusha) are served, never saved: kept in memory for the install that asked, a few hours. */
+  private dialectResults=new Map<string,{artifact:AIArtifact;expires:number}>();
+  private dialectGet(match:(a:AIArtifact)=>boolean):AIArtifact|null{
+    const now=Date.now();for(const [id,row] of this.dialectResults){if(row.expires<=now){this.dialectResults.delete(id);continue;}if(match(row.artifact))return row.artifact;}return null;
+  }
+  private dialectPut(artifact:AIArtifact){this.dialectResults.set(artifact.id,{artifact,expires:Date.now()+DIALECT_TTL_MS});while(this.dialectResults.size>DIALECT_MAX)this.dialectResults.delete(this.dialectResults.keys().next().value!);}
   private readonly cache: AIArtifactCache;
   private readonly jobs = new WorkLimiter(2, 24);
   private readonly providerWork = new WorkLimiter(3, 8);
@@ -149,10 +158,11 @@ export class AITranslationService {
     // A public file that reports from distinct installs hid is treated as absent: never handed out as a cache hit, and
     // the job translates privately instead of re-publishing under the same key (an admin restore brings it back).
     let hidden = false;
+    if (config.dialect) { const kept = this.dialectGet(a => a.key === privateKey); if (kept) return kept; }
     if (publicKey) { const hit = await this.cache.get(publicKey); if (hit && !(hidden = this.cache.reportStatus(hit.id).hidden)) return hit; }
     const underCap = () => this.cache.publicOwnerCount(ownerHash, meta.mediaId ?? '') < PUBLIC_ARTIFACTS_PER_OWNER_MEDIA;
     const publish = !!publicKey && !hidden && underCap();
-    const own = await this.cache.get(privateKey);
+    const own = config.dialect ? null : await this.cache.get(privateKey);
     if (own) return publish ? this.promote(own, publicKey!, publicScope, ownerHash) : own;
     const key = publish ? publicKey! : privateKey;
     const flight = key + ':' + privateScope;
@@ -163,11 +173,12 @@ export class AITranslationService {
     const job = this.jobs.run(() => this.cache.withGenerationLock(key, async (): Promise<AIArtifact> => {
       // Batch indices are only reusable with the same partitioning policy.
       const checkpointKey=sha256(JSON.stringify([key,'output-tokens-v2',TRANSLATION_BATCH_CUES,TRANSLATION_BATCH_OUTPUT_TOKENS]));
-      const checkpoint=this.checkpoints.get(checkpointKey)??{completed:{}};
+      const checkpoints=config.dialect?this.dialectCheckpoints:this.checkpoints;
+      const checkpoint=checkpoints.get(checkpointKey)??{completed:{}};
       // One charge per installation and job: resuming saved batches after a
       // failure is free. Retries are bounded by the caller's backoff instead.
       const scope=sha256(request.scope);checkpoint.chargedScopes??=[];
-      if(request.beforeGenerate&&!checkpoint.chargedScopes.includes(scope)){await request.beforeGenerate();checkpoint.chargedScopes.push(scope);this.checkpoints.put(checkpointKey,checkpoint);}
+      if(request.beforeGenerate&&!checkpoint.chargedScopes.includes(scope)){await request.beforeGenerate();checkpoint.chargedScopes.push(scope);checkpoints.put(checkpointKey,checkpoint);}
       const chunks = batches(cues);
       // Keys refused or out of daily quota stay known to every batch of this job; record the model each batch really used.
       const keyState = { bad: new Set<string>(), daily: new Set<string>() };
@@ -189,7 +200,7 @@ export class AITranslationService {
             const saved=checkpoint.completed[String(batchIndex)];
             const used=new Set<string>();
             const text=saved??await this.takePreview(batch,config,{scope:request.scope,title:request.metadata?.title,characters:request.characters})??await this.translateSplitting(batch,cues,config,jobContext,deadline,0,{keyState,onModel:model=>used.add(model)});
-            if(!saved){checkpoint.providersUsed??=[];for(const model of used.size?[...used]:[config.model])if(!checkpoint.providersUsed.some(p=>p.provider===config.provider&&p.model===model))checkpoint.providersUsed.push({provider:config.provider,model});checkpoint.completed[String(batchIndex)]=text;this.checkpoints.put(checkpointKey,checkpoint);completed++;}
+            if(!saved){checkpoint.providersUsed??=[];for(const model of used.size?[...used]:[config.model])if(!checkpoint.providersUsed.some(p=>p.provider===config.provider&&p.model===model))checkpoint.providersUsed.push({provider:config.provider,model});checkpoint.completed[String(batchIndex)]=text;checkpoints.put(checkpointKey,checkpoint);completed++;}
             request.onProgress?.({completed,total:chunks.length,provider:config.provider,model:config.model});
             for (let i = 0; i < batch.length; i++) translated[batch[i]!.id - 1]!.text = finishLine(config, text[i]!);done.add(batchIndex);partial();if(single)return;
           } catch (error) { failed = true; throw error; }
@@ -209,14 +220,15 @@ export class AITranslationService {
       const checked = parseAISubtitles(srt);
       if (checked.length !== expected.length || timingHash(checked) !== timingHash(expected)) throw Error('Translated subtitle failed completeness validation');
       // Name spellings this episode used, for the show's next episodes (first spelling wins).
-      if (show && request.characters) try { this.names.remember(show, config.targetLanguage, learnNames(nameWords(request.characters), expected, output.map(cue => cue.text))); } catch { /* best effort */ }
+      if (show && request.characters && !config.dialect) try { this.names.remember(show, config.targetLanguage, learnNames(nameWords(request.characters), expected, output.map(cue => cue.text))); } catch { /* best effort */ }
       let isPublic = publish;
       if (isPublic) {
         const rejected = publicRejection(srt, expected, config.targetLanguage) ?? (underCap() ? undefined : 'owner_cap');
         if (rejected) { isPublic = false; console.log(JSON.stringify({ event: 'ai_public_withheld', reason: rejected, mediaId: meta.mediaId })); }
       }
       const artifact: AIArtifact = { id: randomBytes(24).toString('base64url'), key: isPublic ? key : privateKey, srt, createdAt: (this.options.now ?? Date.now)(), provider: config.provider, model: config.model, sourceLanguage: config.sourceLanguage!, targetLanguage: config.targetLanguage, public: isPublic, metadata: meta, cueCount: expected.length, contentHash: sha256(srt), timingHash: timingHash(expected), scopeHash: isPublic ? publicScope : privateScope, cacheHit: false,providersUsed:checkpoint.providersUsed };
-      await this.cache.put(artifact, isPublic ? { ownerHash } : {});this.checkpoints.delete(checkpointKey);
+      if (config.dialect) this.dialectPut(artifact); else await this.cache.put(artifact, isPublic ? { ownerHash } : {});
+      checkpoints.delete(checkpointKey);
       return artifact;
     },deadline),{deadline});
     this.inFlight.set(flight, job);
@@ -224,7 +236,10 @@ export class AITranslationService {
   }
   deleteArtifact(id:string){return this.cache.deleteArtifact(id);}
   /** The installation's own private results (uploads) for one movie or episode. */
-  ownForMedia(scope: string, mediaId: string, mediaType: 'movie' | 'series', language = 'ar'): Promise<AIArtifact[]> { return this.cache.ownForMedia(sha256(scope), mediaId, mediaType, language); }
+  async ownForMedia(scope: string, mediaId: string, mediaType: 'movie' | 'series', language = 'ar'): Promise<AIArtifact[]> {
+    const scopeHash = sha256(scope), dialect = this.dialectGet(a => a.scopeHash === scopeHash && a.metadata.mediaId === mediaId && a.metadata.mediaType === mediaType && a.targetLanguage === language);
+    return [...(dialect ? [dialect] : []), ...await this.cache.ownForMedia(scopeHash, mediaId, mediaType, language)].slice(0, 4);
+  }
   /** Admin approval of a private result; the public content filter still applies. */
   async publishArtifact(id: string): Promise<AIArtifact> {
     const own = await this.cache.lookup(id);
@@ -235,7 +250,7 @@ export class AITranslationService {
     if (!artifact) throw Error('Cached subtitle not found');
     return artifact;
   }
-  lookup(id: string): Promise<AIArtifact | null> { return this.cache.lookup(id); }
+  lookup(id: string): Promise<AIArtifact | null> { const kept = this.dialectGet(a => a.id === id); return kept ? Promise.resolve(kept) : this.cache.lookup(id); }
   publicRevision(): number { return this.cache.publicRevision(); }
   publicForMedia(mediaId: string, mediaType: 'movie' | 'series', language = 'ar'): Promise<AIArtifact[]> { return this.cache.publicForMedia(mediaId, mediaType, language); }
   latest(query: AILatestQuery = {}): Promise<AILatestPage> { return this.cache.latest(query); }

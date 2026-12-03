@@ -350,6 +350,27 @@ it('keeps an Arabic dialect translation private even when sharing is on, and Fus
  expect(fusha.cacheHit).toBe(false);expect(fusha.id).not.toBe(saudi.id);
 });
 
+it('serves a dialect translation from memory only: nothing saved, Fusha saved and shared',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'subsyncer-dialect-mem-'));dirs.push(dir);let now=1000,calls=0;
+ const make=()=>new AITranslationService({cacheDir:dir,now:()=>++now,fetch:async(_url,init)=>{calls++;return reply(init);}});
+ const service=make(),meta={mediaId:'tt901',mediaType:'movie' as const,title:'Dialect'};
+ const saudi=await service.translate({subtitle,config:{...config().ai!,dialect:'sa'},scope:'dialect-mem',sharePublic:true,metadata:meta});
+ // Served: the download link and the install's own list find it, and asking again does not translate again.
+ expect((await service.lookup(saudi.id))?.srt).toBe(saudi.srt);
+ expect((await service.ownForMedia('dialect-mem','tt901','movie')).map(a=>a.id)).toContain(saudi.id);
+ const before=calls;expect((await service.translate({subtitle,config:{...config().ai!,dialect:'sa'},scope:'dialect-mem',sharePublic:true,metadata:meta})).id).toBe(saudi.id);expect(calls).toBe(before);
+ // Other installs never see it.
+ expect(await service.ownForMedia('someone-else','tt901','movie')).toEqual([]);
+ // Not saved: a restarted server (same cache folder) no longer has it.
+ const restarted=make();
+ expect(await restarted.lookup(saudi.id)).toBeNull();
+ expect(await restarted.ownForMedia('dialect-mem','tt901','movie')).toEqual([]);
+ // Fusha is saved and shared as before.
+ const fusha=await restarted.translate({subtitle,config:config().ai!,scope:'dialect-mem',sharePublic:true,metadata:meta});
+ expect(fusha.public).toBe(true);
+ expect((await make().lookup(fusha.id))?.public).toBe(true);
+});
+
 it('returns the newest six distinct translated titles per section and still resolves title pages afterwards',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'subsyncer-latest-six-'));dirs.push(dir);let now=1000;
  const service=new AITranslationService({cacheDir:dir,now:()=>++now,fetch:async(_url,init)=>reply(init)});
