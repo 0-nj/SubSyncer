@@ -283,7 +283,9 @@ body.wizard.wiz-baby .baby-intro{display:block}
 #config .stream-box .stream-switch input[type=checkbox]{width:38px;height:22px;flex:0 0 38px}
 #config .stream-box .stream-switch input[type=checkbox]::after{width:16px;height:16px}
 #config .stream-box .stream-switch input[type=checkbox]:checked::after{transform:translateX(16px)}
-.stream-own[hidden],#config [data-advanced-only][hidden]{display:none}
+.stream-own[hidden],#config [data-advanced-only][hidden],#stream-wrapper-needs[hidden]{display:none}
+.stream-needs{display:block;margin-top:4px;color:var(--error);font-weight:600}
+#config .stream-switch input:disabled{opacity:.45;cursor:not-allowed}
 .subtitle-options{margin-top:18px;padding-top:16px;border-top:1px solid var(--soft-line,var(--line))}
 .subtitle-options fieldset{border:0;margin:0 0 4px;padding:0;min-width:0}
 .digits-choice .result-options{max-width:320px}
