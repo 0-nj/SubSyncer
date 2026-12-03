@@ -1,7 +1,7 @@
 import { canonicalLanguage } from './languages.js';
 import { anidbTarget } from './animetosho.js';
 import { fileEpisode, runningNumbers } from './anime-numbering.js';
-import type { PublicSubtitle } from './public-sources.js';
+import {sameVideoFile,type PublicSubtitle} from './public-sources.js';
 // TsukiHime (tsukihime.org): an open index of anime releases that keeps every subtitle track of every file, with each
 // track's language and title (Crunchyroll/Netflix multi-sub releases carry Arabic). No key. API learned from its
 // OpenAPI document; the flow follows BttrSubs' description (jager-gg/BttrSubs, docs/how-it-works.md), written anew here.
@@ -89,7 +89,7 @@ export async function tsukihimeSearch(fetcher:typeof fetch,type:string,imdb:stri
    const info=a?.info??{},language=canonicalLanguage(String(info.lang??''));
    if(a?.type!==1||!Number.isSafeInteger(a.id)||!TEXT.test(String(info.codec??''))||info.forced===1||!wanted.has(language)||PARTIAL.test(String(info.name??'')))continue;
    const key=a.id+':'+language;if(seen.has(key))continue;seen.add(key);
-   out.push({id:(tosho?'t':'')+a.id,language,release:name,url:tsukihimeTrackUrl(a.id,tosho)});
+   out.push({id:(tosho?'t':'')+a.id,language,release:name,url:tsukihimeTrackUrl(a.id,tosho),...(sameVideoFile(String(file.filename),file.size??file.filesize,hints)?{sameFile:true}:{})});
   }
  }
  return out;

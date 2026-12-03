@@ -17,7 +17,7 @@ import { decodeSubtitle } from './shift/encoding.js';
 import { extractSubtitle, isArchive, NoSubtitleInArchive, EpisodeNotInArchive, UnsupportedArchive, type ArchiveTarget } from './archive.js';
 import { absoluteEpisodeFor } from './meta/episode.js';
 import { beforeDeadline } from './search-readiness.js';
-import { communityBase, communitySearch } from './public-sources.js';
+import { communityBase, communitySearch, type PublicSubtitle } from './public-sources.js';
 import { providerSaysAi } from './provider-ai.js';
 import { validateSources, type SourceValidation } from './source-validation.js';
 import { SubtitleCatSource, SUBTITLECAT_HEADERS } from './subtitlecat.js';
@@ -78,6 +78,9 @@ export function searchProblem(name:string,error:unknown):string {
 }
 /** Rows a source marks as AI-made or machine translated (provider-ai.ts); left out when the install hides them. */
 const aiMarked=(row:RawSubtitle,ai:boolean):RawSubtitle=>{if(ai)row.providerAi=true;return row;};
+/** A track taken out of the played file itself counts as an exact (hash) match: the list and the English
+ *  timing reference anchor other subtitles on it. */
+const sameFileRow=(row:RawSubtitle,s:PublicSubtitle):RawSubtitle=>s.sameFile?{...row,moviehash:true}:row;
 /** The provider's own hearing-impaired (SDH) mark, for the "Filter hearing-impaired" option. */
 const hiMarked=(row:RawSubtitle,hi:boolean):RawSubtitle=>{if(hi)row.hearingImpaired=true;return row;};
 const withDownloads=(row:RawSubtitle,downloads:number):RawSubtitle=>{if(Number.isSafeInteger(downloads)&&downloads>0)row.downloads=downloads;return row;};
@@ -396,17 +399,17 @@ export class ProviderHub {
   }]);
   if(imdb) jobs.push(['AnimeTosho',async()=>{
    const list=await animetoshoSearch(this.fetchImpl,type,imdb,season,episode,asked,extras);
-   return list.map(s=>this.ticket(c,'animetosho',s.id,s.language,s.release,()=>this.animetoshoText(s.url,s.language),id));
+   return list.map(s=>sameFileRow(this.ticket(c,'animetosho',s.id,s.language,s.release,()=>this.animetoshoText(s.url,s.language),id),s));
   }]);
   // TsukiHime and aninzb: the subtitle tracks of anime releases (keyless, AniDB-mapped episodes only);
   // TheSubtitleDB: an open database by IMDb id for any film or episode.
   if(imdb) jobs.push(['TsukiHime',async()=>{
    const list=await tsukihimeSearch(this.fetchImpl,type,imdb,season,episode,asked,extras);
-   return list.map(s=>this.ticket(c,'tsukihime',s.id,s.language,s.release,()=>this.animetoshoText(s.url,s.language,TSUKIHIME_STORAGE),id));
+   return list.map(s=>sameFileRow(this.ticket(c,'tsukihime',s.id,s.language,s.release,()=>this.animetoshoText(s.url,s.language,TSUKIHIME_STORAGE),id),s));
   }]);
   if(imdb) jobs.push(['aninzb',async()=>{
    const list=await aninzbSearch(this.fetchImpl,type,imdb,season,episode,asked,extras);
-   return list.map(s=>this.ticket(c,'aninzb',s.id,s.language,s.release,async()=>{if(!s.url.startsWith(ANINZB_FILES))throw Error('Bad aninzb link');return convertSubtitle(await this.text(s.url,{'User-Agent':'SubSyncer'},{language:s.language})).content;},id));
+   return list.map(s=>sameFileRow(this.ticket(c,'aninzb',s.id,s.language,s.release,async()=>{if(!s.url.startsWith(ANINZB_FILES))throw Error('Bad aninzb link');return convertSubtitle(await this.text(s.url,{'User-Agent':'SubSyncer'},{language:s.language})).content;},id),s));
   }]);
   if(media) jobs.push(['TheSubtitleDB',async()=>{
    const anime=imdb?await anidbEpisode(this.fetchImpl,type,imdb,season,episode,extras).catch(()=>null):null;

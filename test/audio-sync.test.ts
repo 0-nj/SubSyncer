@@ -180,3 +180,17 @@ describe('audio-synced results say so',()=>{
   expect(formatResultLabel(embedded,0,1,'en','{subtitle.audioSync::istrue["🎧"||"-"]}',false)).toBe('-');
  });
 });
+
+describe('ASS header repair',()=>{
+ it('drops a banner above the script and puts back a missing [Script Info]',async()=>{
+  const {repairAssHeader}=await import('../src/shift/timestamps.js');
+  const {rewriteSubtitle}=await import('../src/shift/route.js');
+  const banner='▒▒▒▒ 【T】【H】【E】 ▒▒\n▒ https://subscene.com/u/1 ▒\nScriptType: v4.00+\nPlayResX: 1280\nPlayResY: 720\n\n[V4+ Styles]\nFormat: Name, Fontname\nStyle: Default,Arial\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hello';
+  const fixed=repairAssHeader(banner);
+  expect(fixed.startsWith('[Script Info]\nScriptType: v4.00+\nPlayResX: 1280')).toBe(true);
+  expect(fixed).not.toContain('subscene');
+  expect(rewriteSubtitle(banner,{url:'https://x.invalid/a.srt',offset:1,rate:1,flags:'0'})).toMatch(/^\[Script Info\]\nScriptType[\s\S]*Dialogue: 0,0:00:02\.00,0:00:03\.00/);
+  expect(repairAssHeader('junk\n[Script Info]\nTitle: x')).toBe('[Script Info]\nTitle: x');
+  const fine='﻿[Script Info]\nTitle: x';expect(repairAssHeader(fine)).toBe(fine);
+ });
+});

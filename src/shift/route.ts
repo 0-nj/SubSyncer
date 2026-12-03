@@ -15,7 +15,7 @@ import { decodeSubtitle } from './encoding.js';
 import { cleanupCues } from './cleanup.js';
 import { fixOverlaps } from './overlap.js';
 import {normalizeSubtitle} from './formats.js';
-import { isAssContent } from './timestamps.js';
+import { isAssContent, repairAssHeader } from './timestamps.js';
 
 export interface ShiftRequest extends Shift {
   url: string;
@@ -138,7 +138,7 @@ export function rewriteSubtitle(text:string,req:ShiftRequest,opts:{keepSpeakerLa
   // A styled (ASS/SSA) file stays styled unless the install converts it (`s`): only its timing is shifted (and Arabic
   // formatted); credit and SDH cleanup work on SRT, so they apply to converted files.
   const styled = isAssContent(text) && !flags.includes('s');
-  if (styled) return removeExpiredCues(applyShift(formatArabic(text.replace(/\r\n/g, '\n'),{punctuation:false,diacritics:flags.includes('d'),numerals:flags.includes('n'),latinDigits:flags.includes('l')}), { offset: req.offset, rate: req.rate }));
+  if (styled) return removeExpiredCues(applyShift(formatArabic(repairAssHeader(text.replace(/\r\n/g, '\n')),{punctuation:false,diacritics:flags.includes('d'),numerals:flags.includes('n'),latinDigits:flags.includes('l')}), { offset: req.offset, rate: req.rate }));
   let cleaned = stripAds(normalizeSubtitle(text),{removeCredits:!flags.includes('k')}).content;
   cleaned = cleanupCues(cleaned, {
     removeHearingImpaired: flags.includes('h'),

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { canonicalLanguage } from './languages.js';
 import { cinemetaMeta } from './cinemeta.js';
 import { episodeRange, fileEpisode, runningNumbers } from './anime-numbering.js';
-import type { PublicSubtitle } from './public-sources.js';
+import { sameVideoFile, type PublicSubtitle } from './public-sources.js';
 // AnimeTosho keeps the subtitle tracks of anime releases (Crunchyroll multi-sub ones carry Arabic). Ported from SubSense's
 // AnimeToshoProvider and animetoshoXyzApi (MIT, NepiRaw/Stremio-SubSense): IMDb → AniDB through Fribb's anime-lists
 // (assets/anime-imdb-anidb.json), the AniDB id's releases, then the attachments of the file holding the episode.
@@ -65,7 +65,7 @@ async function releasesFor(fetcher:typeof fetch,aid:number,name:string|undefined
 }
 /** Subtitle tracks of the file holding the episode, in the given languages; ASS from Crunchyroll mostly. A pack's
  *  tracks come from the file named for the episode. A long run is searched under every running number it can mean. */
-export async function animetoshoSearch(fetcher:typeof fetch,type:string,imdb:string,season:string|undefined,episode:string|undefined,languages:string[],hints:{filename?:string;animeEpisode?:number}={}):Promise<PublicSubtitle[]> {
+export async function animetoshoSearch(fetcher:typeof fetch,type:string,imdb:string,season:string|undefined,episode:string|undefined,languages:string[],hints:{filename?:string;animeEpisode?:number;videoSize?:number}={}):Promise<PublicSubtitle[]> {
  const s=season===undefined?undefined:Number(season),e=episode===undefined?undefined:Number(episode);
  const target=anidbTarget(type,imdb,s,e);
  if(!target)return [];
@@ -93,7 +93,7 @@ export async function animetoshoSearch(fetcher:typeof fetch,type:string,imdb:str
     if(a?.type!=='subtitle'||info.forced||!wanted.has(language)||typeof a.url!=='string'||!a.url.startsWith(ANIMETOSHO_STORAGE))continue;
     const releaseName=(release.pack?fileName.split('/').pop()!:release.title).slice(0,500);
     const key=language+':'+String(info.title??'')+':'+releaseName;if(seen.has(key))continue;seen.add(key);
-    out.push({id:String(a.id),language,release:releaseName,url:a.url});
+    out.push({id:String(a.id),language,release:releaseName,url:a.url,...(sameVideoFile(fileName,file?.size,hints)?{sameFile:true}:{})});
    }
   }
  }

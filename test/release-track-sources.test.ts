@@ -95,3 +95,27 @@ describe('TheSubtitleDB wrong-length rows',()=>{
   expect(rows).toEqual([2,3,4].map(id=>({id:String(id),language:'ar',release:'r'+(id-1),url:'https://api.thesubtitledb.org/get/'+id})));
  });
 });
+describe('tracks out of the played file',()=>{
+ it('knows the played file by name (punctuation aside) and size, or CRC when no size is given',async()=>{
+  const {sameVideoFile}=await import('../src/public-sources.js');
+  const name='[Moxie] One Piece - 892 (BD Remux 1080p AAC FLAC) [681E12E6].mkv';
+  expect(sameVideoFile(name,5_000_000,{filename:'_Moxie_One_Piece_-_892_BD_Remux_1080p_AAC_FLAC_681E12E6_.mkv',videoSize:5_000_000})).toBe(true);
+  expect(sameVideoFile(name,5_000_001,{filename:name,videoSize:5_000_000})).toBe(false);
+  expect(sameVideoFile(name,undefined,{filename:name})).toBe(true);
+  expect(sameVideoFile('[A] Frieren - 05.mkv',undefined,{filename:'[A] Frieren - 05.mkv'})).toBe(false);
+  expect(sameVideoFile(name,5_000_000,{filename:'[Other] One Piece - 892.mkv',videoSize:5_000_000})).toBe(false);
+  expect(sameVideoFile(name,5_000_000,{videoSize:5_000_000})).toBe(false);
+ });
+ it('marks TsukiHime tracks of the played file, and the provider row counts as an exact file match',async()=>{
+  const fetcher=(async(url:string|URL|Request)=>{const u=String(url);
+   if(u.endsWith('/animes/anidb/17617'))return json({id:19});
+   if(u.includes('/animes/19/episodes/6'))return json({results:[{id:7,name:'[B] Frieren S01E06 [ABCDEF12]',sublangs:['en'],animetosho:true}]});
+   if(u.endsWith('/torrents/7'))return json({animetosho:true,files:[{filename:'[B] Frieren S01E06 [ABCDEF12].mkv',size:900,attachments:[{id:11,type:1,info:{codec:'ASS',lang:'en',name:'English'}}]}]});
+   return new Response('',{status:404});}) as typeof fetch;
+  expect((await tsukihimeSearch(fetcher,'series','tt22248376','1','6',['en'],{filename:'[B] Frieren S01E06 [ABCDEF12].mkv',videoSize:900}))[0]?.sameFile).toBe(true);
+  expect((await tsukihimeSearch(fetcher,'series','tt22248376','1','6',['en'],{filename:'[B] Frieren S01E06 [ABCDEF12].mkv',videoSize:901}))[0]?.sameFile).toBeUndefined();
+  const {hasHashMatch}=await import('../src/score/score.js');
+  const row={id:'tsukihime:t11',url:'https://x.invalid/a.srt',lang:'en',origin:'first-party' as const,moviehash:true};
+  expect(hasHashMatch(row,{videoHash:'0123456789abcdef'})).toBe(true);
+ });
+});

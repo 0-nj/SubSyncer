@@ -57,6 +57,19 @@ export function formatAssClock(seconds:number):string{
 export function isAssContent(content:string):boolean{
  return /^﻿?[ \t]*\[(?:Script Info|Events)\][ \t]*\r?$/im.test(content)||(!content.includes('-->')&&/^[ \t]*Dialogue:/m.test(content));
 }
+/** Script Info keys (and `;` comments) that only belong under `[Script Info]`. */
+const SCRIPT_INFO_LINE=/^[ \t]*(?:;|(?:ScriptType|Title|Original Script|Original Translation|Original Editing|Original Timing|Synch Point|Script Updated By|Update Details|PlayResX|PlayResY|PlayDepth|WrapStyle|ScaledBorderAndShadow|Collisions|Timer|YCbCr Matrix|LayoutResX|LayoutResY|Kerning)[ \t]*:)/i;
+/** Lines before the first ASS section (banners, credits) are dropped, and a missing `[Script Info]` header is put back:
+ *  without it players ignore PlayResX/PlayResY and draw every font at the wrong size. */
+export function repairAssHeader(content:string):string{
+ const bom=content.startsWith('\uFEFF')?'\uFEFF':'',lines=content.slice(bom.length).split('\n');
+ const first=lines.findIndex(line=>/^[ \t]*\[[^\]]+\][ \t]*\r?$/.test(line)||SCRIPT_INFO_LINE.test(line));
+ if(first<0)return content;
+ const section=/^[ \t]*\[/.test(lines[first]!);
+ if(section&&first===0)return content;
+ const crlf=lines[first]!.endsWith('\r')?'\r':'';
+ return bom+(section?'':'[Script Info]'+crlf+'\n')+lines.slice(first).join('\n');
+}
 /** Start/end of an ASS `Dialogue:` record; the first field is Layer/Marked. */
 export function parseAssDialogue(line:string):{start:number;end:number}|undefined{
  if(line.length>MAX_TIMING_LINE*64||!/^[ \t]*Dialogue:/i.test(line))return;

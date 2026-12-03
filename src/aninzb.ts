@@ -1,6 +1,6 @@
 import { canonicalLanguage } from './languages.js';
 import { anidbEpisode } from './tsukihime.js';
-import type { PublicSubtitle } from './public-sources.js';
+import { sameVideoFile, type PublicSubtitle } from './public-sources.js';
 // aninzb (aninzb.moe): an open index of anime releases on usenet that extracts the subtitle tracks of the releases it
 // processes itself (newer releases only). No key; "no rate limits at the moment, but please be reasonable".
 // Looked up by AniDB id + episode only: its name search is loose (a "Frieren" search returns other shows).
@@ -25,7 +25,7 @@ const bare=(name:string)=>name.toLowerCase().replace(/\.(mkv|mp4|avi|m4v|webm)$/
 
 /** The release tracks aninzb holds for an anime episode: a language is taken from a release only when that release has
  *  exactly one track in it (with two there's no telling the full subtitles from the signs). */
-export async function aninzbSearch(fetcher:typeof fetch,type:string,imdb:string,season:string|undefined,episode:string|undefined,languages:string[],hints:{filename?:string;animeEpisode?:number}={}):Promise<PublicSubtitle[]> {
+export async function aninzbSearch(fetcher:typeof fetch,type:string,imdb:string,season:string|undefined,episode:string|undefined,languages:string[],hints:{filename?:string;animeEpisode?:number;videoSize?:number}={}):Promise<PublicSubtitle[]> {
  const place=await anidbEpisode(fetcher,type,imdb,season,episode,hints);if(!place)return [];
  const key=place.aid+':'+place.n;
  let hit=lists.get(key);
@@ -54,7 +54,7 @@ export async function aninzbSearch(fetcher:typeof fetch,type:string,imdb:string,
   for(const [language,urls] of byLanguage){
    if(urls.length!==1)continue;
    const url=urls[0]!,id=url.slice(ANINZB_FILES.length).replace(/[^\w.-]+/g,'_').slice(-120);
-   out.push({id,language,release:item.filename.replace(/\.(mkv|mp4|avi|m4v|webm)$/i,'').slice(0,500),url});
+   out.push({id,language,release:item.filename.replace(/\.(mkv|mp4|avi|m4v|webm)$/i,'').slice(0,500),url,...(sameVideoFile(item.filename,item.size,hints)?{sameFile:true}:{})});
   }
  }
  return out;
