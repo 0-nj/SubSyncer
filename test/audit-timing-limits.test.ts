@@ -15,14 +15,16 @@ describe('untrusted subtitle input stays linear', () => {
     expect(performance.now() - started).toBeLessThan(1000);
   });
 
-  it('inspects and repairs a 40,000-cue file with overlapping cues within a second each', () => {
+  // A quadratic pass over 40,000 overlapping cues takes tens of seconds; linear work takes about 0.3 s locally and
+  // 1.2-1.4 s on shared CI runners, so the limit is 3 s rather than 1 s.
+  it('inspects and repairs a 40,000-cue file with overlapping cues within three seconds each', () => {
     const body = overlapping(40_000);
     let started = performance.now();
     inspectContent(Buffer.from(body));
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(3000);
     started = performance.now();
     expect(fixOverlaps(body).merged).toBe(0); // above the cue cap: left as it is
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(3000);
     expect(fixOverlaps(overlapping(2_000)).merged).toBeGreaterThan(0);
   });
 
