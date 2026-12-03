@@ -14,7 +14,7 @@ import {TimingDiagnostics,timingFailure,retryTiming,type TimingFailure,type Timi
 import {beforeDeadline} from '../search-readiness.js';
 import {videoTimingDeadline} from '../playback-budget.js';
 import {guessTorBoxFile,type GuessOptions} from './guess.js';
-import {audioSync,audioMaxMb,audioDailyGb,selfHostDebrid} from '../runtime-settings.js';
+import {audioSync,audioMaxMb,audioDailyGb,selfHostDebrid,audioOnly} from '../runtime-settings.js';
 import {sampleSpeech,type SpeechReference} from './audio.js';
 /** `language` (normalized, e.g. en/ar) and `sdh` rank how far a track's timing is trusted; older cached references lack them. */
 export interface VideoTimingTrack {timeline:number[];cues?:CueInterval[];language?:string;sdh?:boolean}
@@ -227,10 +227,15 @@ export class VideoTimingService {
   private scope(config:Config){return createHash('sha256').update(JSON.stringify(['video-scope',config.torboxApiKey??null,...(config.premiumizeApiKey?[config.premiumizeApiKey]:[]),config.streamAddons??[],config.playbackVideo?.url?new URL(config.playbackVideo.url).origin:null])).digest('hex');}
   private scopedKey(config:Config,hint:RequestExtras){return timingKey(['scoped-video-v1-tracks',this.scope(config),hint.videoHash?.toLowerCase()]);}
   private stored(config:Config,hint:RequestExtras){
+    // Audio-only test: only this install's own audio timing counts; timings from subtitle tracks are passed over.
+    const audio=this.shared.get(this.audioKey(config,hint));
+    if(audioOnly())return audio?.method==='audio'?audio:undefined;
     const shared=this.shared.get(this.sharedKey(hint));
     if(shared&&!(hint.videoSize&&shared.videoSize&&!matchesVideoSize(shared.videoSize,hint.videoSize)))return shared;
-    return this.shared.get(this.scopedKey(config,hint));
+    return this.shared.get(this.scopedKey(config,hint))??audio;
   }
+  /** Audio timing has its own slot, so an audio-only test never replaces a timing read from the file's subtitle tracks. */
+  private audioKey(config:Config,hint:RequestExtras){return timingKey(['audio-timing-v1',this.scopedKey(config,hint)]);}
   private untrustedLeft(config:Config){const day=new Date().toISOString().slice(0,10),row=this.untrustedBytes.get(this.scope(config));return UNTRUSTED_DAILY_BYTES-(row?.day===day?row.bytes:0);}
   private chargeUntrusted(config:Config,bytes:number){
     const day=new Date().toISOString().slice(0,10),key=this.scope(config),row=this.untrustedBytes.get(key);
@@ -375,6 +380,8 @@ export class VideoTimingService {
         if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase()){
           failure={code:'hash_mismatch',retryable:false};this.report({event:'video_timing_failure',stage:'fingerprint',mediaId:id,source:file.source,...failure});continue;
         }
+        // Audio-only test: no subtitle track is read; the voices are heard instead.
+        if(audioOnly()){if(this.scheduleAudio(config,file,origins,hint,id)){failure={code:'audio_pending',retryable:true,retryAfterMs:AUDIO_SYNC.deadlineMs};}continue;}
         stage='index';
         const tracks=await (this.options.indexed??readIndexedSubtitles)(head.url,reader).catch(error=>{failure=timingFailure(error);this.report({event:'video_timing_failure',stage:'index',mediaId:id,source:file.source,...failure});return null;});
         const usable=(tracks??[]).filter(t=>!t.forced&&!/signs|songs|karaoke|forced/i.test(t.name||'')&&t.cues.length>=50);
@@ -475,7 +482,7 @@ export class VideoTimingService {
         const speech=await (this.options.speech??sampleSpeech)(reader,head.url,head.size,deadline,{budgetBytes:reader.remainingBytes,onBudget:bytes=>{estimate=bytes;},chunkBytes:AUDIO_SYNC.chunkBytes});
         if(estimate!==undefined)throw Object.assign(new Error('audio budget'),{code:'read_budget'});
         if(!speech)throw Object.assign(new Error('no speech'),{code:'no_usable_tracks'});
-        this.keep(config,hint,{timeline:speech.onsets,speech,source:'embedded',method:'audio',bytesRead:reader.bytesRead,trusted:false,fingerprint:videoFingerprint(head.size,head.bytes,tail.bytes),videoSize:head.size});
+        this.shared.set(this.audioKey(config,hint),{timeline:speech.onsets,speech,source:'embedded',method:'audio',bytesRead:reader.bytesRead,trusted:false,fingerprint:videoFingerprint(head.size,head.bytes,tail.bytes),videoSize:head.size});
         this.report({event:'video_timing_ready',stage:'audio',mediaId:id,source:file.source,cues:speech.onsets.length,bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true});
       }catch(error){
         this.audioFailures.set(key,Date.now()+AUDIO_SYNC.retryAfterMs);

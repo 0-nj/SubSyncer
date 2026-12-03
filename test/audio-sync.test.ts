@@ -12,7 +12,7 @@ import {speechSegments,detectSpeech} from '../src/video-sync/speech.js';
 import {loadConfig} from '../src/config.js';
 import {VideoTimingService,type VideoTimingReference} from '../src/video-sync/service.js';
 import {videoHash,type VideoReader} from '../src/video-sync/range.js';
-import {audioSync,saveRuntimeSettings} from '../src/runtime-settings.js';
+import {audioSync,audioOnly,saveRuntimeSettings} from '../src/runtime-settings.js';
 
 /** A 45-minute episode: 500 lines, voices heard where about 60% of them start (others merge or are drowned), plus noise. */
 let seed=7;const random=()=>(seed=(seed*16807)%2147483647)/2147483647;
@@ -192,5 +192,39 @@ describe('ASS header repair',()=>{
   expect(rewriteSubtitle(banner,{url:'https://x.invalid/a.srt',offset:1,rate:1,flags:'0'})).toMatch(/^\[Script Info\]\nScriptType[\s\S]*Dialogue: 0,0:00:02\.00,0:00:03\.00/);
   expect(repairAssHeader('junk\n[Script Info]\nTitle: x')).toBe('[Script Info]\nTitle: x');
   const fine='﻿[Script Info]\nTitle: x';expect(repairAssHeader(fine)).toBe(fine);
+ });
+});
+
+describe('audio-only test switch',()=>{
+ let state:string;
+ beforeEach(()=>{state=mkdtempSync(join(tmpdir(),'audio-only-'));process.env.ADMIN_STATE_DIR=state;delete process.env.AUDIO_SYNC;delete process.env.AUDIO_ONLY;});
+ afterEach(()=>{delete process.env.ADMIN_STATE_DIR;delete process.env.AUDIO_ONLY;rmSync(state,{recursive:true,force:true});});
+ const head=Buffer.alloc(65536,3),tail=Buffer.alloc(65536,4),size=3_000_000;
+ const hint={filename:'Film.2024.1080p.WEB.mkv',videoSize:size,videoHash:videoHash(size,head,tail)};
+ const config=()=>({...loadConfig({PUBLIC_MODE:'true',AUTO_SHIFT:'true'}),torboxApiKey:'audio-only-key'});
+ const track={language:'eng',name:'English',codec:'S_TEXT/UTF8',forced:false,durationsKnown:true,cues:Array.from({length:80},(_,i)=>({start:(10+i*20)*1000,end:(11+i*20)*1000}))};
+ const speech={windows:[[100,130],[400,430],[700,730]] as Array<[number,number]>,onsets:Array.from({length:30},(_,i)=>[100,400,700][i%3]!+1+Math.floor(i/3)*2.5).sort((a,b)=>a-b),duration:1700};
+ const make=(cacheDir:string,indexed:ReturnType<typeof vi.fn>,listen:ReturnType<typeof vi.fn>)=>new VideoTimingService({cacheDir,waitMs:2000,backgroundSampling:false,
+  findFiles:async()=>[{name:hint.filename,size,url:'https://cdn.torbox.app/only-video',source:'torbox'}],
+  reader:()=>({read:async(from:number)=>({bytes:from===0?head:tail,size,url:'https://cdn.torbox.app/only-video'}),close(){},bytesRead:131072}) as unknown as VideoReader,
+  indexed:indexed as never,sample:async()=>null,speech:listen as never});
+ it('turns audio sync on and is saved from the dashboard',async()=>{
+  expect(audioOnly()).toBe(false);expect(audioSync()).toBe(false);
+  saveRuntimeSettings({audioOnly:true});expect(audioOnly()).toBe(true);expect(audioSync()).toBe(true);
+  expect(()=>saveRuntimeSettings({audioOnly:'yes'})).toThrow(/audio only/);
+ });
+ it('skips the subtitle tracks, leaves a stored file timing alone and serves the voices; off again, the file timing returns',async()=>{
+  const cacheDir=join(state,'cache'),indexed=vi.fn(async()=>[track]),listen=vi.fn(async()=>speech);
+  // A normal read first: the file's own subtitle track is stored.
+  const first=make(cacheDir,indexed,listen);
+  expect(await first.reference(config(),hint,'movie','tt7')).toMatchObject({method:'mkv-index'});
+  saveRuntimeSettings({audioOnly:true});
+  const s=make(cacheDir,vi.fn(async()=>[track]),listen);
+  expect(s.peek(config(),hint,'movie','tt7')).toBeNull();
+  expect(await s.reference(config(),hint,'movie','tt7')).toBeNull();
+  await vi.waitFor(()=>expect(listen).toHaveBeenCalledTimes(1));
+  await vi.waitFor(async()=>expect(await s.reference(config(),hint,'movie','tt7')).toMatchObject({method:'audio'}));
+  saveRuntimeSettings({audioOnly:false});
+  expect(s.peek(config(),hint,'movie','tt7')).toMatchObject({method:'mkv-index'});
  });
 });

@@ -60,7 +60,7 @@ import { closeStorageIndexes } from './storage-index.js';
 import { loadConfig, type Config } from './config.js';
 import { applyUrlConfig, parseRoute } from './config-url.js';
 import { configureAssets } from './configure.js';
-import { selfHostDebrid } from './runtime-settings.js';
+import { selfHostDebrid, audioOnly } from './runtime-settings.js';
 import { ownerAvatarFile } from './site-shell.js';
 import { landingPage } from './landing.js';
 import { buildManifest } from './manifest.js';
@@ -1023,7 +1023,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           ]);
           const searchElapsedMs=Date.now()-started;
           const noSharedSync=()=>({subtitles:[],localSubtitles:new Map<string,string>()});
-          const sharedSync=arabicInstall&&sourceAllowed('shared')?await syncLibrary.candidates(playbackConfig,{id:directId,type:parsed.type},parsed.extras).catch(noSharedSync):noSharedSync();
+          const sharedSync=arabicInstall&&sourceAllowed('shared')&&!audioOnly()?await syncLibrary.candidates(playbackConfig,{id:directId,type:parsed.type},parsed.extras).catch(noSharedSync):noSharedSync();
           let subs = [...direct.subtitles,...(sourceAllowed('wyzie')?builtinWyzie.regular:[]), ...merged.subtitles,...shared.subtitles,...sharedSync.subtitles].filter(s=>!isRemovedSubtitleSource(s)&&!(playbackConfig.hideProviderAi&&merged.subtitles.includes(s)&&providerSaysAi(s)));
           const localSubtitles=new Map([...shared.localSubtitles,...sharedSync.localSubtitles]);
 
@@ -1179,11 +1179,13 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             return identity.refreshTimingReference?.();
           };
           let englishPreparation:Promise<Awaited<ReturnType<typeof externalTiming.prepare>>>;
-          try{englishPreparation=externalTiming.prepare(owner,playbackConfig,parsed.extras,parsed.type,directId,timingReference??undefined,
+          // Audio-only test: no English reference subtitle stands in for the video.
+          if(audioOnly())englishPreparation=Promise.resolve(null);
+          else try{englishPreparation=externalTiming.prepare(owner,playbackConfig,parsed.extras,parsed.type,directId,timingReference??undefined,
             ()=>englishCandidatesPromise??searchLanguage('en'),async(row,timeoutMs=3000)=>{
               return fetchAndInspect(row.url,{...DEFAULT_FETCH_OPTIONS,readLocal,timeoutMs,languageHint:'en'});
             });}catch{englishPreparation=Promise.resolve(null);}
-          const englishReference=externalTiming.peek(owner,parsed.extras,parsed.type,directId,timingReference??undefined)??
+          const englishReference=audioOnly()?null:externalTiming.peek(owner,parsed.extras,parsed.type,directId,timingReference??undefined)??
             await beforeDeadline(englishPreparation.catch(()=>null),Math.min(Date.now()+5000,primaryDeadline-5500),()=>null);
           if(englishReference)identity.externalTimingReference=englishReference;
 
@@ -1260,7 +1262,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
               let cachedShown=false;
               if(cachedAI){
                 const remembered=verifiedSubtitleTiming.get(cachedAI.body,parsed.extras,playbackConfig);
-                const latestEnglish=externalTiming.peek(owner,parsed.extras,parsed.type,directId,timingReference??undefined)??englishReference;
+                const latestEnglish=audioOnly()?null:externalTiming.peek(owner,parsed.extras,parsed.type,directId,timingReference??undefined)??englishReference;
                 const checked=await runPipeline([cachedAI.raw],parsed.extras,{...playbackConfig,playbackDeadlineAt:requestDeadline,resultRankStart:subtitles.length,resultRankTotal:subtitles.length+1},{...identity,
                   ...(latestEnglish?{externalTimingReference:latestEnglish}:{}),localSubtitles:new Map([[cachedAI.raw.url,cachedAI.body]]),
                   ...(remembered?{verifiedTimings:new Map([[cachedAI.raw.url,remembered]])}:{}),onPreparedSubtitle,

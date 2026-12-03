@@ -65,6 +65,7 @@ Every variable SubSyncer reads, with its default. Most are tuning knobs with sen
 | `SELF_HOST_DEBRID` | `false` | Self-hosted servers only: read any debrid or Usenet file listed by the install's AIOStreams. The admin dashboard's Settings switch overrides it. See the README. |
 | `AUDIO_SYNC` | `false` | Time subtitles by the voices in videos with no subtitle track. The admin dashboard's Settings switch overrides it. See the README. |
 | `AUDIO_SYNC_MAX_BYTES` / `AUDIO_SYNC_DAILY_BYTES` | 768 MiB / 20 GiB | Audio sync reads per video and per day. |
+| `AUDIO_ONLY` | `false` | Test switch: time every video by audio only (ignores subtitle tracks inside videos, timings read from them, English reference subtitles and shared corrections). Turns audio sync on. The admin **Self-host** tab overrides it. |
 | `VAD_MODEL_PATH` | `assets/vad/silero_vad.onnx` | The speech model audio sync uses. |
 | `VIDEO_UNTRUSTED_DAILY_BYTES` | 2 GiB | Daily bytes read from videos that aren't TorBox. |
 | `VIDEO_BACKGROUND_SAMPLING`, `VIDEO_BACKGROUND_SAMPLE_MAX_BYTES`, `VIDEO_BACKGROUND_SAMPLE_DAILY_BYTES` | on (`false` turns it off), 1 GiB, 20 GiB | Background sampling of TorBox videos for timing references. |
