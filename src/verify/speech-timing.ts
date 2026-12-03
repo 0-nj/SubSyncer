@@ -13,6 +13,8 @@ const LEAD=.2;
 /** A voice counts as met by a line starting within this many seconds of where it should. */
 const TOLERANCE=.3;
 const STEP=.05,NEAR=20,FAR=120,FAR_STEP=.1;
+/** A near fit this close to ±NEAR is checked against the wide scan. */
+const EDGE=.5;
 /** Frame-rate conversions a subtitle may have been made for (25 ↔ 23.976 ↔ 24). */
 const RATES=[1,25/23.976,23.976/25,24/23.976,23.976/24,25/24,24/25];
 /** A rate other than 1 must meet this much more of the voices. */
@@ -74,9 +76,13 @@ export function fitToSpeech(timeline:number[],speech:SpeechTimeline):SpeechFit|n
  // Another frame rate is taken only when it meets clearly more of the voices than none.
  const ranked=[...scans].sort((a,b)=>b.totals[best(b)]!-a.totals[best(a)]!);
  const top=ranked[0]!.rate!==1&&ranked[0]!.totals[best(ranked[0]!)]!/voices>=plainShare+RATE_MARGIN?ranked[0]!:plain;
- const near=judge(top,MIN_WINDOWS);if(near)return near;
+ const near=judge(top,MIN_WINDOWS);
+ if(near&&Math.abs(near.offset)<NEAR-EDGE)return near;
  // A release with a longer or shorter opening (a logo, a recap) moves every line further: one shift, stricter tests.
- const far=judge(scan(1,-FAR,FAR,FAR_STEP),FAR_WINDOWS);
+ const wide=scan(1,-FAR,FAR,FAR_STEP);
+ // A near fit at the edge of its range may be the flank of a peak beyond it: kept only when the wide scan peaks there too.
+ if(near){const check=near.rate===1?wide:scan(near.rate,-FAR,FAR,FAR_STEP);if(Math.abs(check.offsets[best(check)]!-near.offset)<=EDGE)return near;}
+ const far=judge(wide,FAR_WINDOWS);
  return far&&Math.abs(far.offset)>NEAR?far:null;
 }
 

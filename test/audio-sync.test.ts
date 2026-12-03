@@ -57,6 +57,15 @@ describe('timing by speech',()=>{
   const video=episode(),fit=fitToSpeech(video.map(t=>t-47.5),hear(video))!;
   expect(fit).not.toBeNull();expect(Math.abs(fit.offset-47.5)).toBeLessThan(.15);
  });
+ it('never reports the edge of the near range for a shift beyond it, and keeps one that really is there',()=>{
+  const video=episode(),three=hear(video,{points:[.2,.5,.8]});
+  // The Dreamers, 2026-12-03: the subtitle needed +20 s, heard in three windows; the wide scan peaks there too.
+  const at20=fitToSpeech(video.map(t=>t-20),three);
+  expect(at20).not.toBeNull();expect(Math.abs(at20!.offset-20)).toBeLessThan(.15);
+  // +26 s with three windows: beyond the near range, and too few windows for the far search: no fit, never "+20".
+  const beyond=fitToSpeech(video.map(t=>t-26),three);
+  expect(beyond===null||Math.abs(beyond.offset-26)<.15).toBe(true);
+ });
  it('refuses another episode\'s subtitle, too few voices, and too few windows',()=>{
   const video=episode();
   seed=99;const other=episode();
