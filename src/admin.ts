@@ -11,7 +11,7 @@ import {PrivateRecords} from './private-records.js';
 import {AdminAuth} from './admin-auth.js';
 import {AdminTelemetry} from './admin-telemetry.js';
 import {adminUserId} from './admin-id.js';
-import {adminStateDir,runtimeSettings,saveRuntimeSettings} from './runtime-settings.js';
+import {adminStateDir,runtimeSettings,saveRuntimeSettings,SELF_HOST_SERVICES} from './runtime-settings.js';
 import {adminPage} from './admin-page.js';
 import type {SubtitleRequests} from './subtitle-requests.js';
 
@@ -43,7 +43,7 @@ export class AdminHTTP {
   const identities=new Set((this.deps.syncLibrary?.all()??[]).map(f=>f.mediaId+':'+f.contentHash));
   for(const {id,value:j}of syncRows){if(j.status!=='completed'||!j.result?.body)continue;const identity=j.mediaId+':'+createHash('sha256').update(j.result.body).digest('hex');if(identities.has(identity))continue;identities.add(identity);shared.push({id,mediaId:j.mediaId,type:j.mediaType,release:'Website sync',agreement:0,createdAt:j.createdAt,bytes:Buffer.byteLength(j.result.body)});}
   const reports=feedback.map(({id,value:r})=>({id,userId:adminUserId(r.owner||''),subtitleId:r.subtitleId,title:artifacts.find(a=>a.id===r.subtitleId)?.title||r.subtitleId,kind:r.kind,message:this.redact(r.message,secrets),createdAt:r.createdAt,status:r.status||'open'})).sort((a,b)=>b.createdAt-a.createdAt);
-  return {version:JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version,settings,
+  return {version:JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version,settings,selfHostServices:SELF_HOST_SERVICES,
    summary:{registered:users.length,active24h:users.filter(u=>u.lastActiveAt>=Date.now()-86400000).length,aiSubtitles:artifacts.length,syncedSubtitles:shared.length,successfulSyncs:syncs.filter(s=>s.status==='completed').length,openReports:reports.filter(r=>r.status==='open').length,pendingUploads:artifacts.filter(a=>!a.public&&a.mediaId).length,runningJobs:jobs.filter(j=>j.status==='running'||j.status==='queued').length,cacheBytes:artifacts.reduce((n,a)=>n+a.bytes,0)+shared.reduce((n,a)=>n+a.bytes,0)},
    users,artifacts,shared,reports,requests:this.deps.requests?.adminList()??[],activity:[...jobs,...syncs].sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)),events};
  }

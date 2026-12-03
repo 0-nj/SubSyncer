@@ -14,8 +14,12 @@ export interface RuntimeSettings {
  selfHostDebrid:boolean;
  /** Time subtitles by the voices in videos with no subtitle track (see audioSync()). */
  audioSync:boolean;
+ /** Self-hosted services left out (AIOStreams service ids, or 'other' for any service not in SELF_HOST_SERVICES). */
+ selfHostOff:string[];
+ /** Audio sync reads per video (MB) and per day (GB). */
+ audioMaxMb:number;audioDailyGb:number;
 }
-const ranges={aiDailyLimit:[0,10000],syncDailyLimit:[0,10000],queueLimit:[1,200],searchTimeoutMs:[1000,30000],verifyTimeoutMs:[1000,30000]} as const;
+const ranges={audioMaxMb:[50,4096],audioDailyGb:[1,1000],aiDailyLimit:[0,10000],syncDailyLimit:[0,10000],queueLimit:[1,200],searchTimeoutMs:[1000,30000],verifyTimeoutMs:[1000,30000]} as const;
 let saved:{path:string;at:number;value:Partial<RuntimeSettings>}|undefined;
 export function runtimeOverrides():Partial<RuntimeSettings>{
  const dir=adminStateDir();if(!dir)return {};
@@ -40,7 +44,7 @@ export function dailyLimitDefault(name:keyof typeof DAILY_ENV):number{
 /** The one place daily allowances resolve: admin override, else environment default. 0 means unlimited. */
 export function effectiveDailyLimit(name:keyof typeof DAILY_ENV):number{return runtimeLimit(name,dailyLimitDefault(name));}
 export function runtimeSettings():RuntimeSettings{
- return {aiDailyLimit:effectiveDailyLimit('aiDailyLimit'),syncDailyLimit:effectiveDailyLimit('syncDailyLimit'),queueLimit:queueLimit(),searchTimeoutMs:runtimeLimit('searchTimeoutMs',20000),verifyTimeoutMs:runtimeLimit('verifyTimeoutMs',Number(process.env.VERIFY_TIMEOUT_MS)||2500),testingBypassEnabled:runtimeOverrides().testingBypassEnabled!==false,disabledUsers:runtimeOverrides().disabledUsers??[],selfHostDebrid:selfHostDebrid(),audioSync:audioSync()};
+ return {aiDailyLimit:effectiveDailyLimit('aiDailyLimit'),syncDailyLimit:effectiveDailyLimit('syncDailyLimit'),queueLimit:queueLimit(),searchTimeoutMs:runtimeLimit('searchTimeoutMs',20000),verifyTimeoutMs:runtimeLimit('verifyTimeoutMs',Number(process.env.VERIFY_TIMEOUT_MS)||2500),testingBypassEnabled:runtimeOverrides().testingBypassEnabled!==false,disabledUsers:runtimeOverrides().disabledUsers??[],selfHostDebrid:selfHostDebrid(),audioSync:audioSync(),selfHostOff:selfHostOff(),audioMaxMb:audioMaxMb(),audioDailyGb:audioDailyGb()};
 }
 /** Debrid services allow one IP address at a time. A server that shares its viewers' address (a home server) may read
  *  their files through AIOStreams; a public server must not. Off unless SELF_HOST_DEBRID=true or the admin turns it on. */
@@ -54,6 +58,28 @@ export function audioSync():boolean{
  const saved=runtimeOverrides().audioSync;
  return typeof saved==='boolean'?saved:process.env.AUDIO_SYNC?.trim().toLowerCase()==='true';
 }
+/** Services AIOStreams lists (its service ids), as the admin's Self-host tab offers them. */
+export const SELF_HOST_SERVICES:ReadonlyArray<{id:string;name:string;kind:'debrid'|'usenet'}>=[
+ {id:'realdebrid',name:'Real-Debrid',kind:'debrid'},{id:'alldebrid',name:'AllDebrid',kind:'debrid'},{id:'premiumize',name:'Premiumize',kind:'debrid'},
+ {id:'debridlink',name:'Debrid-Link',kind:'debrid'},{id:'torbox',name:'TorBox',kind:'debrid'},{id:'easydebrid',name:'EasyDebrid',kind:'debrid'},
+ {id:'debrider',name:'Debrider',kind:'debrid'},{id:'offcloud',name:'Offcloud',kind:'debrid'},{id:'putio',name:'put.io',kind:'debrid'},
+ {id:'pikpak',name:'PikPak',kind:'debrid'},{id:'seedr',name:'Seedr',kind:'debrid'},{id:'torrin',name:'Torrin',kind:'debrid'},{id:'qbittorrent',name:'qBittorrent',kind:'debrid'},
+ {id:'easynews',name:'Easynews',kind:'usenet'},{id:'nzbdav',name:'NzbDAV',kind:'usenet'},{id:'altmount',name:'AltMount',kind:'usenet'},
+ {id:'nntp',name:'NNTP',kind:'usenet'},{id:'stremthru_newz',name:'StremThru Newz',kind:'usenet'},
+];
+const knownServices=new Set(SELF_HOST_SERVICES.map(s=>s.id));
+/** Services the admin unticked in the Self-host tab; every service is on until then. */
+export function selfHostOff():string[]{
+ const saved=runtimeOverrides().selfHostOff;
+ return Array.isArray(saved)?saved.filter(id=>typeof id==='string'):[];
+}
+/** Whether a self-hosted server may open this AIOStreams service's rows (services not listed follow 'other'). */
+export function selfHostServiceAllowed(id:string):boolean{return !selfHostOff().includes(knownServices.has(id)?id:'other');}
+const envMb=(name:string,fallback:number)=>{const v=Number(process.env[name]);return Number.isFinite(v)&&v>0?Math.round(v/1024**2):fallback;};
+const envGb=(name:string,fallback:number)=>{const v=Number(process.env[name]);return Number.isFinite(v)&&v>0?Math.max(1,Math.round(v/1024**3)):fallback;};
+/** Audio sync limits: the admin's Self-host tab, else AUDIO_SYNC_MAX_BYTES / AUDIO_SYNC_DAILY_BYTES, else 768 MB and 20 GB. */
+export const audioMaxMb=()=>runtimeLimit('audioMaxMb',Math.min(4096,Math.max(50,envMb('AUDIO_SYNC_MAX_BYTES',768))));
+export const audioDailyGb=()=>runtimeLimit('audioDailyGb',Math.min(1000,envGb('AUDIO_SYNC_DAILY_BYTES',20)));
 /** Persist only the settings sent; unsent values keep following their environment defaults. */
 export function saveRuntimeSettings(input:unknown):RuntimeSettings{
  if(!input||typeof input!=='object'||Array.isArray(input))throw Error('Send valid settings');
@@ -62,6 +88,7 @@ export function saveRuntimeSettings(input:unknown):RuntimeSettings{
   if(name in ranges){const range=ranges[name as keyof typeof ranges];if(!Number.isInteger(value)||Number(value)<range[0]||Number(value)>range[1])throw Error(name+' must be between '+range[0]+' and '+range[1]);next[name]=value;}
   else if(name==='selfHostDebrid'){if(typeof value!=='boolean')throw Error('Choose whether debrid reads are enabled');next[name]=value;}
   else if(name==='audioSync'){if(typeof value!=='boolean')throw Error('Choose whether audio sync is enabled');next[name]=value;}
+  else if(name==='selfHostOff'){if(!Array.isArray(value)||value.some(id=>typeof id!=='string'||!(knownServices.has(id)||id==='other')))throw Error('Unknown self-hosted service');next[name]=[...new Set(value)];}
   else if(name==='testingBypassEnabled'){if(typeof value!=='boolean')throw Error('Choose whether testing exemptions are enabled');next[name]=value;}
   else if(name==='disabledUsers'){if(!Array.isArray(value)||value.length>10000||value.some(id=>typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id)))throw Error('Invalid installation IDs');next[name]=[...new Set(value)];}
   else throw Error('Unknown setting: '+name);

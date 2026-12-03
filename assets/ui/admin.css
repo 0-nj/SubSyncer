@@ -16,3 +16,10 @@
 .admin-login-main{min-height:calc(100svh - 280px)}
 
 @media(max-width:600px){.admin-back-row{width:calc(100% - 32px)}}
+
+.admin-settings>h3{grid-column:1/-1;margin:12px 0 0;font-size:17px}
+.admin-services{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px 24px;border:1px solid var(--line,rgba(127,127,127,.25));border-radius:12px;padding:14px 18px;margin:0}
+.admin-services legend{padding:0 6px;font-size:14px;color:var(--muted)}
+.admin-settings .admin-services .admin-checkbox{grid-column:auto;gap:8px}
+.admin-services input:disabled+span{opacity:.5}
+.admin-services-actions{grid-column:1/-1}

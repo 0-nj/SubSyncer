@@ -6,7 +6,7 @@
 
 <p align="center"><b>Subtitles that fit the video you play.</b></p>
 
-<p align="center"><b>English</b> · <a href="README.ar.md">العربية</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a></p>
 
 <p align="center">
   <img src="docs/images/setup.jpg" alt="Setup page: connect your subtitle sources" width="49%">
@@ -61,7 +61,7 @@ To switch, change the tag in `docker-compose.yml` (for example `ghcr.io/0-nj/sub
 
 ## Admin dashboard
 
-Open `PUBLIC_URL/admin/login`, or use the icon at the bottom of any page, and sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` from `.env`. The password needs 12 or more characters. The dashboard shows installations, jobs, caches and reports, and its **Settings** tab holds daily limits, the self-hosted switch and audio sync.
+Open `PUBLIC_URL/admin/login`, or use the icon at the bottom of any page, and sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` from `.env`. The password needs 12 or more characters. The dashboard shows installations, jobs, caches and reports, its **Settings** tab holds daily limits, and its **Self-host** tab holds the debrid and Usenet switch (with a tick box for each service) and audio sync.
 
 ## Debrid and Usenet through AIOStreams (self-hosted only)
 
@@ -69,7 +69,7 @@ Debrid services such as Real-Debrid and AllDebrid allow an account to be used fr
 
 Turn it on only when SubSyncer runs on the same internet connection as the people who watch, for example a home server:
 
-1. In the dashboard, open **Settings**, tick **Self-hosted: read debrid and Usenet files through AIOStreams** and press **Save**. You can also set `SELF_HOST_DEBRID=true` in `.env`; the dashboard choice wins.
+1. In the dashboard, open **Self-host**, tick **Read debrid and Usenet files through AIOStreams**, untick any service you don't want read, and press **Save**. You can also set `SELF_HOST_DEBRID=true` in `.env`; the dashboard choice wins.
 2. In Setup, paste your AIOStreams manifest link under **Sync to your video**. AIOStreams must be reachable at a public `https://` address. Your own AIOStreams or a public one both work.
 
 When you play a file, SubSyncer asks your AIOStreams for the title's streams again. It picks the cached row with the same file name and size as the file you play, from any debrid or Usenet service AIOStreams lists, and reads only small parts of it through AIOStreams' playback link: the start, the end and the subtitle track index. Uncached rows are never opened, and only one row is opened per file. If AIOStreams proxies its streams, the reads go through that proxy.
@@ -80,7 +80,7 @@ Turning on **SubSyncer streams** in Setup is the most reliable way: SubSyncer th
 
 Some videos have no subtitle track to time by (many web releases and MP4 files). With audio sync on, SubSyncer times subtitles by where the voices start instead:
 
-1. In the dashboard, open **Settings**, tick **Audio sync** and press **Save**, or set `AUDIO_SYNC=true` in `.env`.
+1. In the dashboard, open **Self-host**, tick **Time subtitles by the voices in videos with no subtitle track** and press **Save**, or set `AUDIO_SYNC=true` in `.env`. The same tab sets how much audio may be read per video and per day.
 2. It works with every video source above: TorBox, Premiumize, AIOStreams' Usenet and, when self-hosted, any debrid or Usenet service.
 
 It reads six 30-second audio windows spread over the video (five more when those hold too few voices: music, fights, silence), finds where speech starts with a small speech-detection model and matches subtitle line starts to them. A shift is applied only when it is clear: at least three windows agree, at least 35% of the voices meet a line, and it fits clearly better than any shift a second away. Subtitles made for 25 or 24 fps are tried at those rates too, and an opening up to two minutes longer or shorter is found with stricter tests. A subtitle that fits nowhere is listed as it came.

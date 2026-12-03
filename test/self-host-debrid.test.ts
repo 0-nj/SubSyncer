@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {findVideoFiles,isAioSelfHostRow} from '../src/video-sync/sources.js';
 import {VideoReader} from '../src/video-sync/range.js';
-import {runtimeSettings,saveRuntimeSettings,selfHostDebrid} from '../src/runtime-settings.js';
+import {runtimeSettings,saveRuntimeSettings,selfHostDebrid,selfHostServiceAllowed,audioMaxMb,audioDailyGb} from '../src/runtime-settings.js';
 import {faqPage} from '../src/faq.js';
 import {loadConfig} from '../src/config.js';
 
@@ -95,4 +95,23 @@ it('signs in self-hosters from ADMIN_USERNAME and ADMIN_PASSWORD',async()=>{
  // Same password, same session key: sign-ins survive a restart.
  expect(a.sessionSecret).toBe(b.sessionSecret);
  expect(a.passwordHash).not.toContain('long enough password');
+});
+
+it('reads only the services the admin left ticked in the Self-host tab',async()=>{
+ expect(runtimeSettings().selfHostOff).toEqual([]);
+ expect(selfHostServiceAllowed('realdebrid')).toBe(true);expect(selfHostServiceAllowed('brand-new-service')).toBe(true);
+ saveRuntimeSettings({selfHostDebrid:true,selfHostOff:['realdebrid','other']});
+ expect(selfHostServiceAllowed('realdebrid')).toBe(false);expect(selfHostServiceAllowed('alldebrid')).toBe(true);
+ expect(selfHostServiceAllowed('brand-new-service')).toBe(false);
+ expect(()=>saveRuntimeSettings({selfHostOff:['not-a-service']})).toThrow(/service/);
+ // An unticked Real-Debrid row is passed over; AllDebrid's row of the same file is read.
+ expect(await findVideoFiles(config,hint,'movie','tt8',{...opts,fetch:addon([row(10),row(11,'alldebrid')])})).toEqual([expect.objectContaining({url:link(11)})]);
+});
+
+it('takes audio sync limits from the Self-host tab, else the environment',()=>{
+ expect([audioMaxMb(),audioDailyGb()]).toEqual([768,20]);
+ process.env.AUDIO_SYNC_MAX_BYTES=String(300*1024**2);expect(audioMaxMb()).toBe(300);
+ saveRuntimeSettings({audioMaxMb:1024,audioDailyGb:50});expect([audioMaxMb(),audioDailyGb()]).toEqual([1024,50]);
+ expect(()=>saveRuntimeSettings({audioMaxMb:10})).toThrow(/audioMaxMb/);
+ delete process.env.AUDIO_SYNC_MAX_BYTES;
 });

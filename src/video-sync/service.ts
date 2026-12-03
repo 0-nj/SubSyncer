@@ -14,7 +14,7 @@ import {TimingDiagnostics,timingFailure,retryTiming,type TimingFailure,type Timi
 import {beforeDeadline} from '../search-readiness.js';
 import {videoTimingDeadline} from '../playback-budget.js';
 import {guessTorBoxFile,type GuessOptions} from './guess.js';
-import {audioSync,selfHostDebrid} from '../runtime-settings.js';
+import {audioSync,audioMaxMb,audioDailyGb,selfHostDebrid} from '../runtime-settings.js';
 import {sampleSpeech,type SpeechReference} from './audio.js';
 /** `language` (normalized, e.g. en/ar) and `sdh` rank how far a track's timing is trusted; older cached references lack them. */
 export interface VideoTimingTrack {timeline:number[];cues?:CueInterval[];language?:string;sdh?:boolean}
@@ -48,8 +48,9 @@ export const BACKGROUND_SAMPLING={
  *  playback response; the next list or the download uses the stored result. Audio is interleaved with the video, so a
  *  30-second window costs about 30 seconds of the file's bitrate. */
 export const AUDIO_SYNC={
-  maxBytes:envBytes('AUDIO_SYNC_MAX_BYTES',768*1024**2),
-  dailyBytes:envBytes('AUDIO_SYNC_DAILY_BYTES',20*1024**3),
+  /** Per video and per day: the admin's Self-host tab, else AUDIO_SYNC_MAX_BYTES / AUDIO_SYNC_DAILY_BYTES. */
+  maxBytes:()=>audioMaxMb()*1024**2,
+  dailyBytes:()=>audioDailyGb()*1024**3,
   deadlineMs:4*60000,chunkBytes:2*1024*1024,queue:8,retryAfterMs:6*3600000,
 };
 /** Daily video bytes read through one installation's own stream addons or links. */
@@ -460,12 +461,12 @@ export class VideoTimingService {
     if(this.audioKeys.has(key))return true;
     if(this.stored(config,hint)||(this.audioFailures.get(key)??0)>now)return false;
     const day=new Date().toISOString().slice(0,10);if(this.audioDay.day!==day)this.audioDay={day,bytes:0};
-    if(this.audioDay.bytes>=AUDIO_SYNC.dailyBytes){skip('read_budget');return false;}
+    if(this.audioDay.bytes>=AUDIO_SYNC.dailyBytes()){skip('read_budget');return false;}
     if(this.audio.length>=AUDIO_SYNC.queue){skip('queue_full');return false;}
     this.audioKeys.add(key);
     this.audio.push(async()=>{
       const started=Date.now(),deadline=started+AUDIO_SYNC.deadlineMs;
-      const left=Math.max(1,Math.min(AUDIO_SYNC.maxBytes,AUDIO_SYNC.dailyBytes-this.audioDay.bytes));
+      const left=Math.max(1,Math.min(AUDIO_SYNC.maxBytes(),AUDIO_SYNC.dailyBytes()-this.audioDay.bytes));
       const reader=this.reader(file,origins,id,()=>'audio',deadline,left,AUDIO_SYNC.deadlineMs);
       let estimate:number|undefined;
       try{

@@ -4,7 +4,7 @@ import type { RequestExtras } from '../types.js';
 import { publicFetch } from '../public-fetch.js';
 import { isFetchableUrl } from '../net.js';
 import {isAioUsenetStream,isPublicVideoUrl,isTorBoxVideo} from './range.js';
-import {selfHostDebrid} from '../runtime-settings.js';
+import {selfHostDebrid,selfHostServiceAllowed} from '../runtime-settings.js';
 import {TimingError,timingFailure,retryAfterMs,refusalDetail,errorDetail,type TimingDiagnostic,type TimingFailure} from './diagnostics.js';
 export interface VideoFile {url:string;name:string;size:number;hash?:string;source:'torbox'|'premiumize'|'stream-addon'|'aiostreams-usenet'|'aiostreams-debrid';
  /** A self-hosted Usenet row: its size is the NZB's, the served file is a little smaller. */nzb?:boolean;
@@ -314,7 +314,7 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
       }
       // Self-hosted only: a cached row of any debrid or Usenet service for exactly the file the app named (name and size).
       // Its playback link on the install's AIOStreams resolves the file from this server, which shares the viewer's IP address.
-      if(debridOn&&isAioSelfHostRow(stream)){
+      if(debridOn&&isAioSelfHostRow(stream)&&selfHostServiceAllowed(stream.streamData.service.id)){
         debridRows++;
         if(typeof stream.url!=='string'||!aioUsenetLink(stream.url,origin)){unsupportedRejected++;continue;}
         const h=stream.behaviorHints??{},nzb=stream.streamData?.type==='usenet';
