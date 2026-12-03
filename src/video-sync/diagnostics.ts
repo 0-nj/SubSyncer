@@ -14,6 +14,7 @@ export interface TimingDiagnostic extends Partial<TimingFailure> {
  attempt?:number;elapsedMs?:number;bytes?:number;cues?:number;received?:number;candidates?:number;
  /** Cache-filling read that runs after the playback response. */
  background?:boolean;
+ /** Audio sync: windows started, windows that gave audio, voices found. */tried?:number;heard?:number;voices?:number;
  identityRejected?:number;unsupportedRejected?:number;invalidRejected?:number;usenetAmbiguous?:number;bySize?:number;
  /** How a file the app did not name was picked from TorBox (guess.ts). */
  guess?:'size'|'recent'|'only';

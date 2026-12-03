@@ -17,11 +17,13 @@ export interface SpeechReference {
  /** Audio actually heard, as [start, end] in seconds of the video. */windows:Array<[number,number]>;
  /** Seconds of the video where a voice starts after a pause, sorted. */onsets:number[];
  duration:number;
+ /** Windows started and windows that gave audio, for the log (a failed read is skipped silently). */tried?:number;heardWindows?:number;
 }
 export interface AudioOptions {
  /** Skip (and report) instead of starting windows that cannot fit this many bytes. */
  budgetBytes?:number;onBudget?:(estimatedBytes:number,durationSeconds:number)=>void;
  chunkBytes?:number;signal?:AbortSignal;
+ /** Called once with windows started, windows heard and voices found. */onWindows?:(tried:number,heard:number,voices:number)=>void;
 }
 /** Bytes `windows` audio windows need at this file's average bitrate (audio is interleaved with the video). */
 export function estimateAudioBytes(size:number,durationSeconds:number,windows:number):number{
@@ -66,10 +68,11 @@ export async function sampleSpeech(reader:Pick<VideoReader,'read'|'remainingByte
   if(!Number.isSafeInteger(stream?.index))return null;
   const firstBytes=estimateAudioBytes(size,duration,AUDIO_FIRST_POINTS.length);
   if(options.budgetBytes!==undefined&&firstBytes>options.budgetBytes){options.onBudget?.(firstBytes,duration);return null;}
-  const windows:Array<[number,number]>=[],onsets:number[]=[];
+  const windows:Array<[number,number]>=[],onsets:number[]=[];let tried=0;
   const listen=async(points:number[])=>{
    for(const point of points){
     if(Date.now()>=deadline||options.signal?.aborted)return;
+    tried++;
     const start=Math.max(0,Math.min(duration-AUDIO_WINDOW_SECONDS,duration*point-AUDIO_WINDOW_SECONDS/2));
     const pcm=await run(process.env.FFMPEG_PATH||'ffmpeg',['-nostdin','-ss',start.toFixed(3),'-i',url,'-map','0:'+stream.index,'-t',String(AUDIO_WINDOW_SECONDS),'-vn','-sn','-dn','-ac','1','-ar',String(SPEECH_RATE),'-f','s16le','pipe:1'],
      AUDIO_WINDOW_SECONDS*SPEECH_RATE*2+65536,60000);
@@ -83,6 +86,7 @@ export async function sampleSpeech(reader:Pick<VideoReader,'read'|'remainingByte
   const more=estimateAudioBytes(size,duration,AUDIO_MORE_POINTS.length);
   if(onsets.length<ENOUGH_ONSETS&&(reader.remainingBytes===undefined||reader.remainingBytes>=more))await listen(AUDIO_MORE_POINTS);
   windows.sort((a,b)=>a[0]-b[0]);onsets.sort((a,b)=>a-b);
-  return windows.length>=3&&onsets.length>=12?{windows,onsets,duration}:null;
+  options.onWindows?.(tried,windows.length,onsets.length);
+  return windows.length>=3&&onsets.length>=12?{windows,onsets,duration,tried,heardWindows:windows.length}:null;
  }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
 }

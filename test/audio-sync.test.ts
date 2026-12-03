@@ -113,7 +113,9 @@ describe.skipIf(!hasFfmpeg)('audio windows',()=>{
   const {sampleSpeech,AUDIO_FIRST_POINTS,AUDIO_MORE_POINTS}=await import('../src/video-sync/audio.js');
   let read=0;
   const reader={read:async(from:number,to:number)=>{read+=to-from+1;return {bytes:bytes.subarray(from,to+1),size,url:'https://x.example/v'};},remainingBytes:undefined} as unknown as VideoReader;
-  const speech=(await sampleSpeech(reader,'https://x.example/v',size))!;
+  let counts:number[]=[];
+  const speech=(await sampleSpeech(reader,'https://x.example/v',size,Infinity,{onWindows:(...n)=>{counts=n;}}))!;
+  expect(counts).toEqual([11,11,22]);
   expect(speech).not.toBeNull();
   // Few voices after the first pass: the second pass is read too.
   expect(speech.windows).toHaveLength(AUDIO_FIRST_POINTS.length+AUDIO_MORE_POINTS.length);

@@ -475,20 +475,20 @@ export class VideoTimingService {
       const started=Date.now(),deadline=started+AUDIO_SYNC.deadlineMs;
       const left=Math.max(1,Math.min(AUDIO_SYNC.maxBytes(),AUDIO_SYNC.dailyBytes()-this.audioDay.bytes));
       const reader=this.reader(file,origins,id,()=>'audio',deadline,left,AUDIO_SYNC.deadlineMs);
-      let estimate:number|undefined;
+      let estimate:number|undefined,windows:{tried:number;heard:number;voices:number}|undefined;
       try{
         const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
         if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase())throw Object.assign(new Error('hash mismatch'),{code:'hash_mismatch'});
-        const speech=await (this.options.speech??sampleSpeech)(reader,head.url,head.size,deadline,{budgetBytes:reader.remainingBytes,onBudget:bytes=>{estimate=bytes;},chunkBytes:AUDIO_SYNC.chunkBytes});
+        const speech=await (this.options.speech??sampleSpeech)(reader,head.url,head.size,deadline,{budgetBytes:reader.remainingBytes,onBudget:bytes=>{estimate=bytes;},chunkBytes:AUDIO_SYNC.chunkBytes,onWindows:(tried,heard,voices)=>{windows={tried,heard,voices};}});
         if(estimate!==undefined)throw Object.assign(new Error('audio budget'),{code:'read_budget'});
         if(!speech)throw Object.assign(new Error('no speech'),{code:'no_usable_tracks'});
         this.shared.set(this.audioKey(config,hint),{timeline:speech.onsets,speech,source:'embedded',method:'audio',bytesRead:reader.bytesRead,trusted:false,fingerprint:videoFingerprint(head.size,head.bytes,tail.bytes),videoSize:head.size});
-        this.report({event:'video_timing_ready',stage:'audio',mediaId:id,source:file.source,cues:speech.onsets.length,bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true});
+        this.report({event:'video_timing_ready',stage:'audio',mediaId:id,source:file.source,cues:speech.onsets.length,bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true,...windows});
       }catch(error){
         this.audioFailures.set(key,Date.now()+AUDIO_SYNC.retryAfterMs);
         while(this.audioFailures.size>1000)this.audioFailures.delete(this.audioFailures.keys().next().value!);
         const code=(error as {code?:string}).code;
-        this.report({event:'video_timing_failure',stage:'audio',mediaId:id,source:file.source,...(code==='hash_mismatch'||code==='no_usable_tracks'||code==='read_budget'?{code,retryable:false}:timingFailure(error)),bytes:estimate??reader.bytesRead,elapsedMs:Date.now()-started,background:true});
+        this.report({event:'video_timing_failure',stage:'audio',mediaId:id,source:file.source,...(code==='hash_mismatch'||code==='no_usable_tracks'||code==='read_budget'?{code,retryable:false}:timingFailure(error)),bytes:estimate??reader.bytesRead,elapsedMs:Date.now()-started,background:true,...windows});
       }finally{reader.close();this.audioDay.bytes+=reader.bytesRead;this.audioKeys.delete(key);}
     });
     void this.drainAudio();
