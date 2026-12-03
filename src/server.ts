@@ -60,7 +60,7 @@ import { closeStorageIndexes } from './storage-index.js';
 import { loadConfig, type Config } from './config.js';
 import { applyUrlConfig, parseRoute } from './config-url.js';
 import { configureAssets } from './configure.js';
-import { audioOnly } from './runtime-settings.js';
+import { audioOnly, homeServer } from './runtime-settings.js';
 import { ownerAvatarFile } from './site-shell.js';
 import { landingPage } from './landing.js';
 import { buildManifest } from './manifest.js';
@@ -156,7 +156,7 @@ const SECURITY_HEADERS={
 
 /** Everything about a config that changes the response, so users never share a cache entry wrongly. */
 function cacheFingerprint(c: Config): string {
-  return createHash('sha256').update(JSON.stringify([c.langPref,c.resultLocale,c.subdlApiKey,c.subsourceApiKey,c.wyzieApiKey,c.opensubtitlesApiKey,c.opensubtitlesUsername,c.opensubtitlesPassword,c.communityToken,c.subtitlecat,c.ai,c.torboxApiKey,c.premiumizeApiKey,c.titloviUsername,c.titloviPassword,c.subsroApiKey,c.jimakuApiKey,c.altyazidbApiKey,c.streamAddons,c.streamWrapper,c.playbackVideo?.url])+[
+  return createHash('sha256').update(JSON.stringify([c.langPref,c.resultLocale,c.subdlApiKey,c.subsourceApiKey,c.wyzieApiKey,c.opensubtitlesApiKey,c.opensubtitlesUsername,c.opensubtitlesPassword,c.communityToken,c.subtitlecat,c.ai,c.torboxApiKey,c.premiumizeApiKey,c.realdebridApiKey,c.alldebridApiKey,c.titloviUsername,c.titloviPassword,c.subsroApiKey,c.jimakuApiKey,c.altyazidbApiKey,c.streamAddons,c.streamWrapper,c.playbackVideo?.url])+[
     c.upstreamBases.join(','),
     c.maxResults,c.preferSynced===true,
     c.verify ? 1 : 0,
@@ -238,7 +238,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
   const trimmed=(v:unknown)=>typeof v==='string'?v.trim():'';
   const connectionChecks=(c:Record<string,unknown>,ai?:{provider:string;apiKey:string;apiKeys?:string[];model:string;builtin?:boolean})=>{
     const rows:Array<[string,unknown]>=[];
-    for(const kind of ['subdl','subsource','wyzie','torbox','premiumize','subsro','jimaku','altyazidb'])if(trimmed(c[kind+'ApiKey']))rows.push([kind,trimmed(c[kind+'ApiKey'])]);
+    for(const kind of ['subdl','subsource','wyzie','torbox','premiumize','realdebrid','alldebrid','subsro','jimaku','altyazidb'])if(trimmed(c[kind+'ApiKey']))rows.push([kind,trimmed(c[kind+'ApiKey'])]);
     const titlovi=['titloviUsername','titloviPassword'].map(k=>trimmed(c[k]));if(titlovi.some(Boolean))rows.push(['titlovi',titlovi]);
     const os=['opensubtitlesApiKey','opensubtitlesUsername','opensubtitlesPassword'].map(k=>trimmed(c[k]));if(os.some(Boolean))rows.push(['opensubtitles',os]);
     for(const url of Array.isArray(c.streamAddons)?c.streamAddons:[])rows.push(['stream-addon',trimmed(url)]);
@@ -423,7 +423,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
         if(!submitted||typeof submitted!=='object'||Array.isArray(submitted))throw Error('Invalid request');
         const kind=String(submitted.kind??''),values=submitted.values&&typeof submitted.values==='object'&&!Array.isArray(submitted.values)?submitted.values as Record<string,unknown>:{};
         const stored=typeof submitted.installToken==='string'&&/^[A-Za-z0-9_-]{32}$/.test(submitted.installToken)?users.get(submitted.installToken):null;
-        const fields:Record<string,readonly string[]>={subdl:['subdlApiKey'],subsource:['subsourceApiKey'],wyzie:['wyzieApiKey'],opensubtitles:['opensubtitlesApiKey','opensubtitlesUsername','opensubtitlesPassword'],torbox:['torboxApiKey'],premiumize:['premiumizeApiKey'],titlovi:['titloviUsername','titloviPassword'],subsro:['subsroApiKey'],jimaku:['jimakuApiKey'],altyazidb:['altyazidbApiKey'],'stream-addon':['streamAddons'],ai:['aiProvider','aiApiKey','aiGeminiKeys','aiOpenRouterKey','aiModel','aiSourceLanguage']};
+        const fields:Record<string,readonly string[]>={subdl:['subdlApiKey'],subsource:['subsourceApiKey'],wyzie:['wyzieApiKey'],opensubtitles:['opensubtitlesApiKey','opensubtitlesUsername','opensubtitlesPassword'],torbox:['torboxApiKey'],premiumize:['premiumizeApiKey'],realdebrid:['realdebridApiKey'],alldebrid:['alldebridApiKey'],titlovi:['titloviUsername','titloviPassword'],subsro:['subsroApiKey'],jimaku:['jimakuApiKey'],altyazidb:['altyazidbApiKey'],'stream-addon':['streamAddons'],ai:['aiProvider','aiApiKey','aiGeminiKeys','aiOpenRouterKey','aiModel','aiSourceLanguage']};
         const allowed=fields[kind];if(!allowed)throw Error('Unknown connection');
         const picked=Object.fromEntries(Object.entries(values).filter(([key])=>allowed.includes(key)));
         for(const value of Object.values(picked))if(typeof value==='string'?value.length>2048:Array.isArray(value)?value.length>8||value.some(v=>typeof v!=='string'||v.length>2048):true)throw Error('Invalid value');
@@ -436,7 +436,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           result=ai?await validateAIProvider(ai):undefined;
         }else{
           const effective=applyUserConfig(base,partial);
-          const rows=kind==='torbox'||kind==='premiumize'||kind==='stream-addon'?await validateTimingConnections(effective):await providers.validate({...effective,upstreamBases:[]});
+          const rows=kind==='torbox'||kind==='premiumize'||kind==='realdebrid'||kind==='alldebrid'||kind==='stream-addon'?await validateTimingConnections(effective):await providers.validate({...effective,upstreamBases:[]});
           result=rows.find(row=>row.id===kind||row.id.startsWith(kind+'-'));
         }
         if(!result)throw Error('Nothing to check');
@@ -514,7 +514,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
       if(origin&&origin!==base.publicUrl&&origin!=='http://'+req.headers.host&&origin!=='https://'+req.headers.host)return send(res,403,JSON.stringify({err:'Invalid origin'}));
       const saved=users?.get(savedKeys[1]!);
       if(!saved)return send(res,404,JSON.stringify({err:'Configuration not found'}));
-      const keys=Object.fromEntries((['subdlApiKey','subsourceApiKey','wyzieApiKey','opensubtitlesApiKey','opensubtitlesUsername','opensubtitlesPassword','torboxApiKey','premiumizeApiKey','titloviUsername','titloviPassword','subsroApiKey','jimakuApiKey','altyazidbApiKey','aiApiKey','aiOpenRouterKey','aiGeminiKeys','streamAddons'] as const).filter(key=>saved[key]!==undefined).map(key=>[key,saved[key]]));
+      const keys=Object.fromEntries((['subdlApiKey','subsourceApiKey','wyzieApiKey','opensubtitlesApiKey','opensubtitlesUsername','opensubtitlesPassword','torboxApiKey','premiumizeApiKey','realdebridApiKey','alldebridApiKey','titloviUsername','titloviPassword','subsroApiKey','jimakuApiKey','altyazidbApiKey','aiApiKey','aiOpenRouterKey','aiGeminiKeys','streamAddons'] as const).filter(key=>saved[key]!==undefined).map(key=>[key,saved[key]]));
       return send(res,200,JSON.stringify({keys}),'application/json',base.publicUrl||'null');
     }
     const remove=/^\/api\/config\/([A-Za-z0-9_-]{32})$/.exec(pathname);
@@ -636,7 +636,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
     if (pathname === '/ui/configure-page.js') { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=3600' }); res.end(req.method === 'HEAD' ? undefined : configureAssets(base).js); return; }
     const uiAsset = /^\/ui\/(admin\.(?:css|js)|landing\.(?:css|js)|configure\.css|design-system\.css|mono\.css|warm\.css|kofi\.js|live-checks\.js|setup-wizard\.(?:css|js)|guide\/(?:opensubtitles-[12]|subdl|subsource|wyzie(?:-2)?|gemini|openrouter(?:-credits)?|altyazidb-[12]|jimaku|subsro)\.webp|footer\.css|faq\.(?:css|js)|fonts\.css|workspace\.css|browse\.css|tools\.css|tools\.js|ui\.js|secret-fields\.js|dropdowns\.js|library\.js|fonts\/wiki-font-\d+\.ttf)$/.exec(pathname);
     if (uiAsset) return sendAsset(req,res,'ui/'+uiAsset[1],'private, max-age=3600');
-    const icon=/^\/providers\/(subdl\.png|subsource\.png|wyzie\.png|torbox\.png|aiostreams\.png|opensubtitles\.svg|stremio\.png|nuvio\.png|gemini\.png|openrouter\.png|premiumize\.png|titlovi\.png|subsro\.png|jimaku\.png|altyazidb\.png)$/.exec(pathname);
+    const icon=/^\/providers\/(subdl\.png|subsource\.png|wyzie\.png|torbox\.png|aiostreams\.png|opensubtitles\.svg|stremio\.png|nuvio\.png|gemini\.png|openrouter\.png|premiumize\.png|realdebrid\.png|alldebrid\.png|titlovi\.png|subsro\.png|jimaku\.png|altyazidb\.png)$/.exec(pathname);
     if(icon) return sendAsset(req,res,'providers/'+icon[1],'public, max-age=86400');
     if (pathname === '/health') return send(res, 200, JSON.stringify({ok:true,version:diagnostics.version,buildRevision}));
 
@@ -823,7 +823,8 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
     let config = restrictSources(userConfig ? {...testingConfig(userRoute?.[1]??'instance',applyUserConfig(base,userConfig)),...(userRoute?{installOwner:userRoute[1]!}:{})} : route.config ? applyUrlConfig(base, route.config) : base);
 
     if (route.rest === '/' || route.rest === '/configure' || route.rest === '/configure/') {
-      return send(res, 200, configureAssets(base).html, 'text/html');
+      // The page is built once; whether this is a home server (admin can switch it) is marked per request.
+      return send(res, 200, configureAssets(base).html.replace('data-home-server="0"', homeServer() ? 'data-home-server="1"' : 'data-home-server="0"'), 'text/html');
     }
 
     if (route.rest === '/manifest.json') {
@@ -951,7 +952,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           // second request; already observed hints were consumed above with wait=0.
           const timingPreparationPromise=cachedTiming?Promise.resolve(cachedTiming):
             // TorBox: a play the app named nothing about is guessed from the account (video-sync/guess.ts).
-            parsed.extras.videoHash||parsed.extras.filename||playbackConfig.playbackVideo||playbackConfig.torboxApiKey||playbackConfig.premiumizeApiKey
+            parsed.extras.videoHash||parsed.extras.filename||playbackConfig.playbackVideo||playbackConfig.torboxApiKey||playbackConfig.premiumizeApiKey||playbackConfig.realdebridApiKey||playbackConfig.alldebridApiKey
               ?videoTiming.prepare({...playbackConfig,playbackDeadlineAt:undefined},parsed.extras,parsed.type,directId)
               :Promise.resolve({extras:parsed.extras,reference:null,status:'unavailable' as const});
           try{recent.record(owner,parsed.type,directId,parsed.extras);}catch{}

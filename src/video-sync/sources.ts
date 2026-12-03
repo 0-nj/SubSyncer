@@ -4,9 +4,9 @@ import type { RequestExtras } from '../types.js';
 import { publicFetch } from '../public-fetch.js';
 import { isFetchableUrl } from '../net.js';
 import {isAioProxyStream,isAioUsenetStream,isPublicVideoUrl,isTorBoxVideo} from './range.js';
-import {selfHostServiceAllowed} from '../runtime-settings.js';
+import {selfHostServiceAllowed,homeServer} from '../runtime-settings.js';
 import {TimingError,timingFailure,retryAfterMs,refusalDetail,errorDetail,type TimingDiagnostic,type TimingFailure} from './diagnostics.js';
-export interface VideoFile {url:string;name:string;size:number;hash?:string;source:'torbox'|'premiumize'|'stream-addon'|'aiostreams-usenet'|'aiostreams-debrid';
+export interface VideoFile {url:string;name:string;size:number;hash?:string;source:'torbox'|'premiumize'|'realdebrid'|'alldebrid'|'stream-addon'|'aiostreams-usenet'|'aiostreams-debrid';
  /** A self-hosted Usenet row: its size is the NZB's, the served file is a little smaller. */nzb?:boolean;
  /** AIOStreams Usenet: its streamData.size (the same NZB-listed size as videoSize, kept for the size log). */fileSize?:number;
  /** A same-name AIOStreams Usenet repost: use it only if its served file is a little under this size (the played row's NZB size,
@@ -189,6 +189,56 @@ export async function premiumizeTorrentFile(key:string,infoHash:string,hint:Requ
  }
  return null;
 }
+// ---------- Real-Debrid and AllDebrid (home servers only) ----------
+// Read only when the admin marked this server as a home server (homeServer()): it is on the viewer's own internet
+// connection, so the account is still seen from one IP address. The file is the one the viewer's debrid addon just
+// opened: Real-Debrid lists it under downloads, AllDebrid as a ready magnet. Nothing is added to either account.
+const RD_API='https://api.real-debrid.com/rest/1.0',AD_API='https://api.alldebrid.com',AD_AGENT='SubSyncer';
+const debridLists=new Map<string,{expires:number;files:Array<{name:string;size:number;ref:string}>}>();
+const remembered=(identity:string,files:Array<{name:string;size:number;ref:string}>)=>{debridLists.set(identity,{files,expires:Date.now()+(files.length?120000:15000)});while(debridLists.size>100)debridLists.delete(debridLists.keys().next().value!);return files;};
+/** Real-Debrid downloads (links its addons unrestricted for this account), newest first. */
+async function realDebridDownloads(key:string,fetcher:typeof fetch,fresh=false){
+ const identity=hash('rd:'+key),cached=debridLists.get(identity);if(!fresh&&cached&&cached.expires>Date.now())return cached.files;
+ const data=await sourceJson(RD_API+'/downloads?limit=100',{Authorization:'Bearer '+key},fetcher);
+ return remembered(identity,(Array.isArray(data)?data:[]).map((d:any)=>({name:fileName(String(d?.filename??'')),size:Number(d?.filesize),ref:String(d?.download??'')}))
+  .filter(f=>Number.isSafeInteger(f.size)&&usable(f)&&isFetchableUrl(f.ref)));
+}
+export async function realDebridFile(key:string,hint:RequestExtras,fetcher:typeof fetch=publicFetch as typeof fetch,fresh=false):Promise<VideoFile|null>{
+ const file=(await realDebridDownloads(key,fetcher,fresh)).find(f=>matchesFile(f,hint));
+ return file?{url:file.ref,name:file.name,size:file.size,source:'realdebrid'}:null;
+}
+const allDebrid=async(path:string,key:string,fetcher:typeof fetch,params:Record<string,string|string[]>={})=>{
+ const q=new URLSearchParams({agent:AD_AGENT});for(const [k,v]of Object.entries(params))for(const one of Array.isArray(v)?v:[v])q.append(k,one);
+ const data=await sourceJson(AD_API+path+'?'+q,{Authorization:'Bearer '+key},fetcher);
+ if(data?.status!=='success')throw new TimingError('Timing connection rejected','connection_rejected',false,200,undefined,undefined,errorDetail(String(data?.error?.code??data?.status??'status')));
+ return data.data??{};
+};
+/** Files of AllDebrid's file tree ({n,s,l,e}) or of an older flat list ({filename,size,link}). */
+function allDebridFiles(node:any,out:Array<{name:string;size:number;ref:string}>=[],depth=0):Array<{name:string;size:number;ref:string}>{
+ if(depth>8||out.length>2000)return out;
+ for(const f of Array.isArray(node)?node:[]){
+  if(Array.isArray(f?.e)){allDebridFiles(f.e,out,depth+1);continue;}
+  const file={name:fileName(String(f?.n??f?.filename??'')),size:Number(f?.s??f?.size),ref:String(f?.l??f?.link??'')};
+  if(Number.isSafeInteger(file.size)&&usable(file)&&/^https:\/\//.test(file.ref))out.push(file);
+ }
+ return out;
+}
+async function allDebridMagnetFiles(key:string,fetcher:typeof fetch,fresh=false){
+ const identity=hash('ad:'+key),cached=debridLists.get(identity);if(!fresh&&cached&&cached.expires>Date.now())return cached.files;
+ const status=await allDebrid('/v4.1/magnet/status',key,fetcher,{status:'ready'});
+ const magnets=(Array.isArray(status.magnets)?status.magnets:Object.values(status.magnets??{})).slice(0,30);
+ let files=magnets.flatMap((m:any)=>allDebridFiles(m?.files??m?.links));
+ if(!files.length&&magnets.length){
+  const ids=magnets.map((m:any)=>String(m?.id??'')).filter((id:string)=>/^\d{1,20}$/.test(id));
+  if(ids.length){const listed=await allDebrid('/v4/magnet/files',key,fetcher,{'id[]':ids});files=(Array.isArray(listed.magnets)?listed.magnets:[]).flatMap((m:any)=>allDebridFiles(m?.files));}
+ }
+ return remembered(identity,files);
+}
+export async function allDebridFile(key:string,hint:RequestExtras,fetcher:typeof fetch=publicFetch as typeof fetch,fresh=false):Promise<VideoFile|null>{
+ const file=(await allDebridMagnetFiles(key,fetcher,fresh)).find(f=>matchesFile(f,hint));if(!file)return null;
+ const unlocked=await allDebrid('/v4/link/unlock',key,fetcher,{link:file.ref});
+ return typeof unlocked.link==='string'&&isFetchableUrl(unlocked.link)&&!unlocked.delayed?{url:unlocked.link,name:file.name,size:file.size,source:'alldebrid'}:null;
+}
 /** Video links SubSyncer may follow: TorBox itself, or the stream addon's own address redirecting there. */
 function torBoxRoute(url:string,config:Config):boolean {
   try{const u=new URL(url);return isTorBoxVideo(u)||(config.streamAddons??[]).some(manifest=>new URL(manifest).origin===u.origin);}catch{return false;}
@@ -279,6 +329,14 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
    options.onDiagnostic?.({event:'video_timing_discovery',stage:'discovery',source:'premiumize',operation:'cloud_lookup',candidates:file?1:0});
    if(file)return [file];
   }catch(error){report({event:'video_timing_failure',stage:'discovery',source:'premiumize',operation:'cloud_lookup',...timingFailure(error)});}
+  // Home servers only: the viewer's own Real-Debrid / AllDebrid file, read from the viewer's own IP address.
+  if(homeServer()&&(hint.filename||hint.videoSize))for(const [source,key,lookup] of [['realdebrid',config.realdebridApiKey,realDebridFile],['alldebrid',config.alldebridApiKey,allDebridFile]] as const){
+   if(!key)continue;
+   try{const file=await lookup(key,hint,fetcher,options.freshAccount??false);
+    options.onDiagnostic?.({event:'video_timing_discovery',stage:'discovery',source,operation:'account_lookup',candidates:file?1:0});
+    if(file)return [file];
+   }catch(error){report({event:'video_timing_failure',stage:'discovery',source,operation:'account_lookup',...timingFailure(error)});}
+  }
   // The stream picked through SubSyncer is the fallback: an account match stays trusted and shareable.
   if(played)return [played];
   // Stream addons rediscover the file from its movie/episode identity. No torrent is added.
@@ -377,6 +435,8 @@ export async function validateTimingConnections(config:Config,fetcher:typeof fet
     try{await run();rows.push({id,name,valid:true,required:true,message:'Connected for video timing'});}catch{rows.push({id,name,valid:false,required:true,message:'Could not validate the timing connection. Check your key or manifest URL.'});}
   };
   if(config.premiumizeApiKey)await check('premiumize','Premiumize video timing',async()=>{const data=await premiumize('/account/info',config.premiumizeApiKey!,fetcher);if(!data.customer_id)throw Error();});
+  if(homeServer()&&config.realdebridApiKey)await check('realdebrid','Real-Debrid video timing',async()=>{const data=await sourceJson(RD_API+'/user',{Authorization:'Bearer '+config.realdebridApiKey},fetcher);if(!data?.username)throw Error();});
+  if(homeServer()&&config.alldebridApiKey)await check('alldebrid','AllDebrid video timing',async()=>{const data=await allDebrid('/v4/user',config.alldebridApiKey!,fetcher);if(!data?.user?.username)throw Error();});
   if(config.torboxApiKey)await check('torbox','TorBox video timing',async()=>{const data=await sourceJson('https://api.torbox.app/v1/api/user/me',{Authorization:'Bearer '+config.torboxApiKey},fetcher);if(data.success!==true||!data.data)throw Error();});
   for(const [i,url] of (config.streamAddons??[]).entries())await check('stream-addon-'+(i+1),'Streaming addon '+(i+1),async()=>{const data=await sourceJson(url,{},fetcher);if(!data.resources?.some((r:any)=>r==='stream'||r?.name==='stream'))throw Error();});
   return rows;

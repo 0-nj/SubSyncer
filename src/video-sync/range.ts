@@ -88,13 +88,14 @@ export class VideoReader {
   private chunks=new Map<string,RangeResult>();
   private chunkBytes=0;
   private pending=new Map<string,Promise<RangeResult>>();
-  constructor(private raw:string, private addonOrigins:string[]=[], private maxBytes=32*1024*1024, timeoutMs=45000,private torBoxOrigins:string[]=[],private onDiagnostic?:(event:TimingDiagnostic)=>void,private usenetOrigins:string[]=[]) {
+  constructor(private raw:string, private addonOrigins:string[]=[], private maxBytes=32*1024*1024, timeoutMs=45000,private torBoxOrigins:string[]=[],private onDiagnostic?:(event:TimingDiagnostic)=>void,private usenetOrigins:string[]=[],private homeDebrid=false) {
     this.timer=setTimeout(()=>this.controller.abort(),timeoutMs);this.timer.unref();
   }
   close():void {clearTimeout(this.timer);this.controller.abort();this.chunks.clear();this.chunkBytes=0;}
   /** Video bytes come from TorBox only (its known domains, or a CDN origin its API just returned); other hosts may only redirect there. */
   /** A link the provider's own API returned for the install's key (TorBox, Premiumize) is read as is, whatever its host. */
-  private apiOrigin(url:URL):boolean {return url.protocol==='https:'&&!url.username&&!url.password&&this.torBoxOrigins.includes(url.origin)&&!isRefusedDebridVideo(url.href);}
+  /** homeDebrid: a Real-Debrid / AllDebrid link its API returned for the viewer's own key on a home server (one IP address). */
+  private apiOrigin(url:URL):boolean {return url.protocol==='https:'&&!url.username&&!url.password&&this.torBoxOrigins.includes(url.origin)&&(this.homeDebrid||!isRefusedDebridVideo(url.href));}
   /** The install's own AIOStreams (manifest checked in sources.ts), on its Usenet stream or proxy path only. */
   private aioUsenet(url:URL):boolean {return this.usenetOrigins.includes(url.origin)&&(isAioUsenetStream(url)||isAioProxyStream(url));}
   private videoAllowed(url:URL):boolean {return this.apiOrigin(url)||this.aioUsenet(url)||!isRestrictedDebridVideo(url.href)&&isTorBoxVideo(url);}

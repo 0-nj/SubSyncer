@@ -14,7 +14,7 @@ import {TimingDiagnostics,timingFailure,retryTiming,type TimingFailure,type Timi
 import {beforeDeadline} from '../search-readiness.js';
 import {videoTimingDeadline} from '../playback-budget.js';
 import {guessTorBoxFile,type GuessOptions} from './guess.js';
-import {audioSync,audioMaxMb,audioDailyGb,audioOnly} from '../runtime-settings.js';
+import {audioSync,audioMaxMb,audioDailyGb,audioOnly,homeServer} from '../runtime-settings.js';
 import {sampleSpeech,type SpeechReference} from './audio.js';
 /** `language` (normalized, e.g. en/ar) and `sdh` rank how far a track's timing is trusted; older cached references lack them. */
 export interface VideoTimingTrack {timeline:number[];cues?:CueInterval[];language?:string;sdh?:boolean}
@@ -196,7 +196,8 @@ export class VideoTimingService {
     return [];
   }
   private reader(file:VideoFile,origins:string[],id:string,stage:()=>TimingStage,deadline=Infinity,maxBytes=32*1024*1024,maxTimeoutMs=45000):VideoReader{
-    return this.options.reader?.(file.url,origins)??new VideoReader(file.url,origins,maxBytes,Math.max(1,Math.min(maxTimeoutMs,deadline-Date.now())),file.source==='torbox'||file.source==='premiumize'?[new URL(file.url).origin]:[],event=>this.report({...event,stage:stage(),mediaId:id,source:file.source}),file.source==='aiostreams-usenet'||file.source==='aiostreams-debrid'?[new URL(file.url).origin]:[]);
+    return this.options.reader?.(file.url,origins)??new VideoReader(file.url,origins,maxBytes,Math.max(1,Math.min(maxTimeoutMs,deadline-Date.now())),file.source==='torbox'||file.source==='premiumize'||file.source==='realdebrid'||file.source==='alldebrid'?[new URL(file.url).origin]:[],event=>this.report({...event,stage:stage(),mediaId:id,source:file.source}),file.source==='aiostreams-usenet'||file.source==='aiostreams-debrid'?[new URL(file.url).origin]:[],
+      (file.source==='realdebrid'||file.source==='alldebrid')&&homeServer());
   }
   /** Shared across installations. The video hash can be forged, so one TorBox account's read never fills it alone:
    *  a reference is kept for its own connections first and shared once a second account's read of the same hash and
@@ -367,7 +368,7 @@ export class VideoTimingService {
     for(let phase=0;phase<2;phase++){
     for(const file of files){
       if(Date.now()>=deadline)return {reference:null,failure:{code:'timeout',retryable:true}};
-      const trusted=file.source==='torbox'||file.source==='premiumize';
+      const trusted=file.source==='torbox'||file.source==='premiumize'||file.source==='realdebrid'||file.source==='alldebrid';
       if(!trusted&&this.untrustedLeft(config)<=0){failure={code:'read_budget',retryable:false};this.report({event:'video_timing_failure',stage:'head',mediaId:id,source:file.source,...failure});continue;}
       let stage:TimingStage='head';
       const reader=this.reader(file,origins,id,()=>stage,deadline,trusted?undefined:Math.max(1,Math.min(32*1024*1024,this.untrustedLeft(config))));

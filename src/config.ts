@@ -26,6 +26,9 @@ export interface Config {
   titloviUsername?: string; titloviPassword?: string; subsroApiKey?: string; jimakuApiKey?: string; altyazidbApiKey?: string;
   /** Premiumize key for video timing (cloud files and cached torrents). */
   premiumizeApiKey?: string;
+  /** Home servers only: the viewer's own Real-Debrid / AllDebrid key. */
+  realdebridApiKey?: string;
+  alldebridApiKey?: string;
   streamAddons?: string[];
   streamWrapper?: boolean;
   /** SubSyncer streams: keep the streaming addon's own order (no ranking, no cap) / its own row text (plus the 🇸🇦 answer). */

@@ -10,7 +10,7 @@ export interface TimingFailure {code:TimingFailureCode;retryable:boolean;status?
 export type TimingStage='discovery'|'fingerprint'|'head'|'tail'|'index'|'sample'|'audio'|'probe';
 export interface TimingDiagnostic extends Partial<TimingFailure> {
  event:'video_timing_failure'|'video_timing_retry'|'video_timing_ready'|'video_timing_discovery'|'video_timing_guess';
- stage:TimingStage;source?:'torbox'|'premiumize'|'stream-addon'|'aiostreams-usenet'|'aiostreams-debrid';operation?:string;mediaId?:string;
+ stage:TimingStage;source?:'torbox'|'premiumize'|'realdebrid'|'alldebrid'|'stream-addon'|'aiostreams-usenet'|'aiostreams-debrid';operation?:string;mediaId?:string;
  attempt?:number;elapsedMs?:number;bytes?:number;cues?:number;received?:number;candidates?:number;
  /** Cache-filling read that runs after the playback response. */
  background?:boolean;

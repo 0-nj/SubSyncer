@@ -12,6 +12,8 @@ export interface RuntimeSettings {
  testingBypassEnabled:boolean;disabledUsers:string[];
  /** Time subtitles by the voices in videos with no subtitle track (see audioSync()). */
  audioSync:boolean;
+ /** This server shares its viewers' internet connection (a home server): Real-Debrid and AllDebrid keys may be read (see homeServer()). */
+ homeServer:boolean;
  /** Test: time only by audio; the video's own subtitle tracks and other timing references are ignored (see audioOnly()). */
  audioOnly:boolean;
  /** Self-hosted services left out (AIOStreams service ids, or 'other' for any service not in SELF_HOST_SERVICES). */
@@ -44,12 +46,19 @@ export function dailyLimitDefault(name:keyof typeof DAILY_ENV):number{
 /** The one place daily allowances resolve: admin override, else environment default. 0 means unlimited. */
 export function effectiveDailyLimit(name:keyof typeof DAILY_ENV):number{return runtimeLimit(name,dailyLimitDefault(name));}
 export function runtimeSettings():RuntimeSettings{
- return {aiDailyLimit:effectiveDailyLimit('aiDailyLimit'),syncDailyLimit:effectiveDailyLimit('syncDailyLimit'),queueLimit:queueLimit(),searchTimeoutMs:runtimeLimit('searchTimeoutMs',20000),verifyTimeoutMs:runtimeLimit('verifyTimeoutMs',Number(process.env.VERIFY_TIMEOUT_MS)||2500),testingBypassEnabled:runtimeOverrides().testingBypassEnabled!==false,disabledUsers:runtimeOverrides().disabledUsers??[],audioSync:audioSync(),audioOnly:audioOnly(),selfHostOff:selfHostOff(),audioMaxMb:audioMaxMb(),audioDailyGb:audioDailyGb()};
+ return {aiDailyLimit:effectiveDailyLimit('aiDailyLimit'),syncDailyLimit:effectiveDailyLimit('syncDailyLimit'),queueLimit:queueLimit(),searchTimeoutMs:runtimeLimit('searchTimeoutMs',20000),verifyTimeoutMs:runtimeLimit('verifyTimeoutMs',Number(process.env.VERIFY_TIMEOUT_MS)||2500),testingBypassEnabled:runtimeOverrides().testingBypassEnabled!==false,disabledUsers:runtimeOverrides().disabledUsers??[],audioSync:audioSync(),audioOnly:audioOnly(),homeServer:homeServer(),selfHostOff:selfHostOff(),audioMaxMb:audioMaxMb(),audioDailyGb:audioDailyGb()};
 }
 /** Audio sync reads tens to hundreds of MB of a video with no subtitle track and runs a speech model on it, so it is
  *  for a self-hosted server with room for that. Off unless AUDIO_SYNC=true or the admin turns it on. */
 /** Test switch (AUDIO_ONLY or the admin Self-host tab): every video is timed by its audio, even one with a subtitle track;
  *  timings stored from subtitle tracks, English reference subtitles and shared corrections are not used. Implies audio sync. */
+/** A home server is on the same internet connection (same IP address) as the people who watch, so reading their
+ *  Real-Debrid or AllDebrid files with their own key keeps the account on one IP address. A VPS or the public addon
+ *  must leave this off: there the AIOStreams proxy is the only way. Off unless HOME_SERVER=true or the admin turns it on. */
+export function homeServer():boolean{
+ const saved=runtimeOverrides().homeServer;
+ return typeof saved==='boolean'?saved:process.env.HOME_SERVER?.trim().toLowerCase()==='true';
+}
 export function audioOnly():boolean{
  const saved=runtimeOverrides().audioOnly;
  return typeof saved==='boolean'?saved:process.env.AUDIO_ONLY?.trim().toLowerCase()==='true';
@@ -88,6 +97,7 @@ export function saveRuntimeSettings(input:unknown):RuntimeSettings{
  delete next.selfHostDebrid;
  for(const [name,value]of Object.entries(values)){
   if(name in ranges){const range=ranges[name as keyof typeof ranges];if(!Number.isInteger(value)||Number(value)<range[0]||Number(value)>range[1])throw Error(name+' must be between '+range[0]+' and '+range[1]);next[name]=value;}
+  else if(name==='homeServer'){if(typeof value!=='boolean')throw Error('Choose whether this is a home server');next[name]=value;}
   else if(name==='audioSync'){if(typeof value!=='boolean')throw Error('Choose whether audio sync is enabled');next[name]=value;}
   else if(name==='audioOnly'){if(typeof value!=='boolean')throw Error('Choose whether to time by audio only');next[name]=value;}
   else if(name==='selfHostOff'){if(!Array.isArray(value)||value.some(id=>typeof id!=='string'||!(knownServices.has(id)||id==='other')))throw Error('Unknown self-hosted service');next[name]=[...new Set(value)];}

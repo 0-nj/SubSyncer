@@ -20,16 +20,19 @@
   altyazidb:{source:true,inputs:['altyazidb-key'],pick:c=>({altyazidbApiKey:c.altyazidbApiKey})},
   torbox:{inputs:['torbox-key'],pick:c=>({torboxApiKey:c.torboxApiKey})},
   premiumize:{inputs:['premiumize-key'],pick:c=>({premiumizeApiKey:c.premiumizeApiKey})},
+  realdebrid:{inputs:['realdebrid-key'],pick:c=>({realdebridApiKey:c.realdebridApiKey})},
+  alldebrid:{inputs:['alldebrid-key'],pick:c=>({alldebridApiKey:c.alldebridApiKey})},
   'stream-addon':{inputs:['stream-addons'],pick:c=>({streamAddons:c.streamAddons}),many:true},
   ai:{inputs:['ai-key','ai-model','ai-provider','ai-enabled'],pick:c=>c.aiEnabled?{aiProvider:c.aiProvider,aiApiKey:c.aiApiKey,aiGeminiKeys:c.aiGeminiKeys,aiOpenRouterKey:c.aiOpenRouterKey,aiModel:c.aiModel}:{},complete:v=>!!(v.aiApiKey&&v.aiModel)},
  };
  // Checked automatically; the rest (AI) only by Test or Save.
- const AUTO=new Set(['subdl','subsource','opensubtitles','wyzie','titlovi','subsro','jimaku','altyazidb','torbox','premiumize','stream-addon']),AUTO_MAX=4,AUTO_WAIT=1200;
+ const AUTO=new Set(['subdl','subsource','opensubtitles','wyzie','titlovi','subsro','jimaku','altyazidb','torbox','premiumize','realdebrid','alldebrid','stream-addon']),AUTO_MAX=4,AUTO_WAIT=1200;
  const plausible={
   key:v=>typeof v==='string'&&v.trim().length>=16&&!/\s/.test(v.trim()),
   subdl:v=>plausible.key(v.subdlApiKey),titlovi:v=>String(v.titloviUsername||'').trim().length>=2&&String(v.titloviPassword||'').length>=1,subsro:v=>plausible.key(v.subsroApiKey),jimaku:v=>plausible.key(v.jimakuApiKey),altyazidb:v=>plausible.key(v.altyazidbApiKey),subsource:v=>plausible.key(v.subsourceApiKey),wyzie:v=>plausible.key(v.wyzieApiKey),
   opensubtitles:v=>plausible.key(v.opensubtitlesApiKey)&&String(v.opensubtitlesUsername||'').trim().length>=2&&String(v.opensubtitlesPassword||'').length>=1,
   premiumize:v=>plausible.key(v.premiumizeApiKey),
+  realdebrid:v=>plausible.key(v.realdebridApiKey),alldebrid:v=>plausible.key(v.alldebridApiKey),
   torbox:v=>/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(String(v.torboxApiKey||'').trim()),
   'stream-addon':v=>Array.isArray(v.streamAddons)&&v.streamAddons.length>0&&v.streamAddons.every(u=>{try{const x=new URL(u);return /^https?:$/.test(x.protocol)&&/\/manifest\.json$/.test(x.pathname);}catch{return false;}}),
  };
@@ -47,7 +50,7 @@
   };
   if(now)run();else autoTimers[name]=setTimeout(run,AUTO_WAIT);
  }
- const scopes={sources:['subdl','subsource','opensubtitles','wyzie','titlovi','subsro','jimaku','altyazidb'],sync:['torbox','premiumize','stream-addon'],ai:['ai']};
+ const scopes={sources:['subdl','subsource','opensubtitles','wyzie','titlovi','subsro','jimaku','altyazidb'],sync:['torbox','premiumize','realdebrid','alldebrid','stream-addon'],ai:['ai']};
  const words={
   en:{valid:'Connected',checking:'Checking…',unreachable:'Couldn’t verify right now. Press Test to try again.',wrong:'Wrong API key. Check it and try again.',os:'Wrong key, username or password.',torbox:'Wrong TorBox key.',addon:'Not a working streaming add-on manifest.',ai:'Key or model not accepted.',needOs:'Add your key, username and password.',needAi:'Add a key and choose a model.',required:'Required.',oneSource:'Connect at least one subtitle source.',saved:'Saved key. Paste a new one to replace it.',paste:'Paste your API key',busy:'Could not check right now. Retrying…',test:'Test',untested:'Press Test to check it.',incompleteKey:'This doesn’t look like a full key yet. Press Test to check it anyway.',savedOk:'Saved'},
   ar:{valid:'متصل',checking:'جارٍ التحقق…',unreachable:'تعذّر التحقق الآن. اضغط «اختبر» للمحاولة مجددًا.',wrong:'مفتاح API غير صحيح. تحقق منه وحاول مجددًا.',os:'المفتاح أو اسم المستخدم أو كلمة المرور غير صحيحة.',torbox:'مفتاح TorBox غير صحيح.',addon:'رابط إضافة البث لا يعمل.',ai:'المفتاح أو النموذج غير مقبول.',needOs:'أضف المفتاح واسم المستخدم وكلمة المرور.',needAi:'أضف مفتاحًا واختر نموذجًا.',required:'مطلوب.',oneSource:'اربط مصدر ترجمة واحدًا على الأقل.',saved:'مفتاح محفوظ. الصق مفتاحًا جديدًا لاستبداله.',paste:'الصق مفتاح API',busy:'تعذر التحقق الآن. نعيد المحاولة…',test:'اختبر',untested:'اضغط «اختبر» للتحقق منه.',incompleteKey:'لا يبدو هذا مفتاحًا كاملًا بعد. اضغط «اختبر» للتحقق منه على أي حال.',savedOk:'محفوظ'},
@@ -80,7 +83,7 @@
  function settle(){
   const keyLabel=document.querySelector('[data-ai-key-label]'),provider=$('ai-provider')?.value==='openrouter'?'OpenRouter':'Gemini';
   if(keyLabel)keyLabel.textContent=ar()?`مفتاح ${provider} API`:`${provider} API key`;
-  for(const id of ['subdl-key','subsource-key','opensubtitles-key','torbox-key','premiumize-key']){const el=$(id);if(el)el.placeholder=el.dataset.saved==='1'?w('saved'):w('paste');}
+  for(const id of ['subdl-key','subsource-key','opensubtitles-key','torbox-key','premiumize-key','realdebrid-key','alldebrid-key']){const el=$(id);if(el)el.placeholder=el.dataset.saved==='1'?w('saved'):w('paste');}
   for(const name of Object.keys(groups))paint(name);
   try{createDisabled();renderActions();}catch{}
   dispatchEvent(new CustomEvent('subsyncer:checks'));
@@ -141,7 +144,7 @@
  function anySource(){return scopes.sources.some(name=>state[name]?.status==='valid');}
  // No key is required (2026-12-02): an empty source is fine, a filled one must pass.
  const ok=name=>{const s=state[name]?.status||'empty';return s==='empty'||s==='valid';};
- const titles={titlovi:'Titlovi.com',subsro:'Subs.ro',jimaku:'Jimaku',altyazidb:'AltyaziDB',subdl:'SubDL',subsource:'SubSource',opensubtitles:'OpenSubtitles',wyzie:'Wyzie',torbox:'TorBox',premiumize:'Premiumize','stream-addon':()=>ar()?'إضافة البث':'Streaming add-on',ai:()=>($('ai-provider')?.value==='openrouter'?'OpenRouter':'Gemini')};
+ const titles={titlovi:'Titlovi.com',subsro:'Subs.ro',jimaku:'Jimaku',altyazidb:'AltyaziDB',subdl:'SubDL',subsource:'SubSource',opensubtitles:'OpenSubtitles',wyzie:'Wyzie',torbox:'TorBox',premiumize:'Premiumize',realdebrid:'Real-Debrid',alldebrid:'AllDebrid','stream-addon':()=>ar()?'إضافة البث':'Streaming add-on',ai:()=>($('ai-provider')?.value==='openrouter'?'OpenRouter':'Gemini')};
  // Why a connection blocks saving, in the words its own status line uses.
  const reason=name=>{const s=state[name]?.status||'empty';return s==='invalid'?w({opensubtitles:'os',torbox:'torbox','stream-addon':'addon',ai:'ai'}[name]||'wrong'):s==='unreachable'?w('unreachable'):s==='incomplete'?w(name==='ai'?'needAi':'needOs'):w('required');};
  const pending=()=>Object.keys(groups).some(name=>['checking','busy','untested'].includes(state[name]?.status)||seen[name]!==JSON.stringify(values(name)));
@@ -177,7 +180,7 @@
  }
  addEventListener('subsyncer:locale',settle);
  // Saved installs: the server never returns keys, so this browser fills back the ones it remembers.
- const secretIds=['subdl-key','subsource-key','wyzie-key','titlovi-username','titlovi-password','subsro-key','jimaku-key','altyazidb-key','opensubtitles-key','os-username','os-password','torbox-key','premiumize-key','ai-key'];
+ const secretIds=['subdl-key','subsource-key','wyzie-key','titlovi-username','titlovi-password','subsro-key','jimaku-key','altyazidb-key','opensubtitles-key','os-username','os-password','torbox-key','premiumize-key','realdebrid-key','alldebrid-key','ai-key'];
  const readVault=token=>{try{return JSON.parse(localStorage.getItem(VAULT+token)||'{}');}catch{return {};}};
  function fillSaved(token){
   const vault=token?readVault(token):{};

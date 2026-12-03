@@ -72,6 +72,8 @@ Debrid services such as Real-Debrid and AllDebrid allow an account to be used fr
 
 When you play a file, SubSyncer asks your AIOStreams for the title's streams again. It picks the cached row with the same file name and size as the file you play, from any debrid or Usenet service AIOStreams lists, and reads only small parts of it through that row's proxy link: the start, the end and the subtitle track index. Rows that are not proxied and uncached rows are never opened, and only one row is opened per file. The dashboard's **Self-host** tab can leave out any service.
 
+**Home server.** If SubSyncer runs at home, on the same internet connection as the people who watch, tick **Home server** in the dashboard's **Self-host** tab (or set `HOME_SERVER=true`). Setup then asks *Where is SubSyncer hosted?* for Real-Debrid and AllDebrid: **VPS** keeps the proxy way above, **Home** takes the viewer's own API key and reads the file their debrid addon just opened (Real-Debrid downloads, AllDebrid ready magnets). The account still sees one IP address, because the server shares their connection. Never tick it on a VPS.
+
 Turning on **SubSyncer streams** in Setup is the most reliable way: SubSyncer then knows exactly which row you picked.
 
 ## Audio sync

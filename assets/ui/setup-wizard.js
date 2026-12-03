@@ -128,9 +128,9 @@
  // Sync and AI are optional: with nothing filled in, Continue reads Skip.
  const filled=id=>{const el=document.getElementById(id);return !!el&&!!(el.value.trim()||el.dataset.saved==='1'||el.dataset.savedUrls);};
  const SOURCE_INPUTS=['subdl-key','subsource-key','opensubtitles-key','wyzie-key','titlovi-username','subsro-key','jimaku-key','altyazidb-key'];
- const optionalEmpty=step=>step==='sources'?!SOURCE_INPUTS.some(filled):step==='sync'?!filled('torbox-key')&&!filled('premiumize-key')&&!filled('stream-addons'):step==='ai'?!document.getElementById('ai-enabled')?.checked:false;
+ const optionalEmpty=step=>step==='sources'?!SOURCE_INPUTS.some(filled):step==='sync'?!filled('torbox-key')&&!filled('premiumize-key')&&!filled('realdebrid-key')&&!filled('alldebrid-key')&&!filled('stream-addons'):step==='ai'?!document.getElementById('ai-enabled')?.checked:false;
  const relabel=()=>{const step=steps[index];if(index<steps.length-1)next.textContent=optionalEmpty(step)?t('skipStep'):t('next');};
- for(const id of [...SOURCE_INPUTS,'torbox-key','premiumize-key','stream-addons','ai-enabled'])document.getElementById(id)?.addEventListener(id==='ai-enabled'?'change':'input',relabel);
+ for(const id of [...SOURCE_INPUTS,'torbox-key','premiumize-key','realdebrid-key','alldebrid-key','stream-addons','ai-enabled'])document.getElementById(id)?.addEventListener(id==='ai-enabled'?'change':'input',relabel);
  // A later step opens from the top bar once every step before it passes the same check Continue uses.
  const stepReady=j=>{const scope={sources:'sources',sync:'sync',ai:'ai'}[steps[j]];return !scope||!!window.SubSyncerChecks?.ready(scope);};
  const reachable=i=>{for(let j=index;j<i;j++)if(usable(j)&&!stepReady(j))return false;return true;};

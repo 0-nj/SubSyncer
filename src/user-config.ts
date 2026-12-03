@@ -1,6 +1,6 @@
 import { SUBTITLE_DEFAULTS } from './subtitle-defaults.js';
 import {adminUserId} from './admin-id.js';
-import {runtimeOverrides} from './runtime-settings.js';
+import {runtimeOverrides,homeServer} from './runtime-settings.js';
 import {statSync} from 'node:fs';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -25,7 +25,9 @@ export const DEFAULT_RESULT_LIMIT = 6;
 
 export interface UserConfig extends UrlConfig {
  preferSynced?:boolean;resultFormat?:string;/** Drop subtitles marked SDH and strip [sounds]/speaker names (off by default). */filterHearingImpaired?:boolean;/** Styled (ASS) subtitles sent as SRT (off by default). */convertAss?:boolean;/** Dual subtitles: the language being learned (shown on top), off when unset. */dualLanguage?:string;dualLayout?:'top'|'stacked';arabicPunctuation?:boolean;arabicDiacritics?:boolean;arabicNumerals?:boolean;
- torboxApiKey?:string;premiumizeApiKey?:string;streamAddons?:string[];streamWrapper?:boolean;streamOwnSort?:boolean;streamOwnFormat?:boolean;digits?:'arabic'|'latin';hideProviderAi?:boolean;
+ torboxApiKey?:string;premiumizeApiKey?:string;
+ /** Home servers only (homeServer()): read with the viewer's own key, from the viewer's own IP address. */
+ realdebridApiKey?:string;alldebridApiKey?:string;streamAddons?:string[];streamWrapper?:boolean;streamOwnSort?:boolean;streamOwnFormat?:boolean;digits?:'arabic'|'latin';hideProviderAi?:boolean;
  aiEnabled?:boolean; aiProvider?:'gemini'|'openrouter'; aiApiKey?:string; aiGeminiKeys?:string[]; aiOpenRouterKey?:string; aiModel?:string; aiSourceLanguage?:string; aiSharePublic?:boolean; /** Arabic installs: AI dialect country code; unset = Fusha. */aiArabicDialect?:string;
  communityToken?: 'shared'; subtitlecat?: boolean;
  language: string; resultLocale: string; subdlApiKey?:string; subsourceApiKey?:string;
@@ -53,6 +55,13 @@ export function validateUserConfig(raw:unknown): UserConfig {
  for(const key of ['subdlApiKey','subsourceApiKey','wyzieApiKey','opensubtitlesApiKey','opensubtitlesUsername','opensubtitlesPassword','torboxApiKey','premiumizeApiKey','titloviUsername','titloviPassword','subsroApiKey','jimakuApiKey','altyazidbApiKey'] as const) {
   if(r[key]!==undefined && typeof r[key]!=='string') throw Error('Invalid credential');
   if(typeof r[key]==='string' && r[key]) {if((r[key] as string).length>512 || /[\r\n\x00]/.test(r[key] as string)) throw Error('Invalid credential'); const value=(r[key] as string).trim();if(value) c[key]=value;}
+ }
+ // Real-Debrid and AllDebrid keys are kept only on a home server (one IP address); anywhere else they are dropped.
+ for(const key of ['realdebridApiKey','alldebridApiKey'] as const){
+  if(r[key]!==undefined && typeof r[key]!=='string') throw Error('Invalid credential');
+  const value=typeof r[key]==='string'?(r[key] as string).trim():'';
+  if(value&&(value.length>512||/[\r\n\x00]/.test(value)))throw Error('Invalid credential');
+  if(value&&homeServer())c[key]=value;
  }
  if(!!c.titloviUsername!==!!c.titloviPassword) throw Error('Enter both Titlovi.com username and password');
  if(c.opensubtitlesApiKey || c.opensubtitlesUsername || c.opensubtitlesPassword) {
@@ -106,7 +115,7 @@ export function validateUserConfig(raw:unknown): UserConfig {
 }
 /** Placeholder the setup API returns instead of a stored credential. Sending it back keeps the stored value. */
 export const SECRET_MASK='__subsyncer_saved_secret__';
-const SECRET_FIELDS=['subdlApiKey','subsourceApiKey','wyzieApiKey','titloviUsername','titloviPassword','subsroApiKey','jimakuApiKey','altyazidbApiKey','opensubtitlesApiKey','opensubtitlesUsername','opensubtitlesPassword','torboxApiKey','premiumizeApiKey','aiApiKey','aiOpenRouterKey'] as const;
+const SECRET_FIELDS=['subdlApiKey','subsourceApiKey','wyzieApiKey','titloviUsername','titloviPassword','subsroApiKey','jimakuApiKey','altyazidbApiKey','opensubtitlesApiKey','opensubtitlesUsername','opensubtitlesPassword','torboxApiKey','premiumizeApiKey','realdebridApiKey','alldebridApiKey','aiApiKey','aiOpenRouterKey'] as const;
 const SECRET_LISTS=['aiGeminiKeys'] as const,URL_LISTS=['upstreams','streamAddons'] as const;
 /** Addon URLs often carry credentials in their path or query; only a bare /manifest.json is safe to show. */
 const privateUrl=(value:string)=>{try{const u=new URL(value);return !/^\/?(?:manifest\.json)?$/.test(u.pathname)||!!u.search||!!u.hash||!!u.username;}catch{return true;}};
@@ -148,7 +157,7 @@ export function applyUserConfig(base:Config,c:UserConfig):Config {
  return {...applyUrlConfig(base,{...c,upstreams:withIncludedAddons(c.upstreams)}),...SUBTITLE_DEFAULTS,ai:withDigits(validateAIConfig({...c,arabicPunctuation:true,arabicDiacritics:true,arabicNumerals:true} as unknown as Record<string,unknown>,installLanguage(c))??builtinAIConfig(installLanguage(c)),c.digits),langPref:expandLangs([installLanguage(c)]),dropOtherLangs:true,resultLocale:c.resultLocale,
   maxResults:RESULT_LIMITS.includes(c.maxResults as typeof RESULT_LIMITS[number])?c.maxResults!:DEFAULT_RESULT_LIMIT,
   // The "show synced subtitles when available" filter was removed from setup; saved choices no longer hide results.
-  preferSynced:false,resultFormat:resultFormatOf(c),arabic:{punctuation:true,diacritics:true,...(c.digits==='latin'?{numerals:false,latinDigits:true}:{numerals:true})},digits:c.digits,hideProviderAi:c.hideProviderAi===true,removeHearingImpaired:c.filterHearingImpaired===true,convertAss:c.convertAss===true,...(c.dualLanguage&&supportedLanguage(c.dualLanguage)&&supportedLanguage(c.dualLanguage)!==installLanguage(c)?{dualLanguage:supportedLanguage(c.dualLanguage),dualLayout:c.dualLayout==='stacked'?'stacked' as const:'top' as const}:{}),torboxApiKey:c.torboxApiKey,premiumizeApiKey:c.premiumizeApiKey,streamAddons:c.streamAddons??[],streamWrapper:c.streamWrapper===true,streamOwnSort:c.streamOwnSort===true,streamOwnFormat:c.streamOwnFormat===true,
+  preferSynced:false,resultFormat:resultFormatOf(c),arabic:{punctuation:true,diacritics:true,...(c.digits==='latin'?{numerals:false,latinDigits:true}:{numerals:true})},digits:c.digits,hideProviderAi:c.hideProviderAi===true,removeHearingImpaired:c.filterHearingImpaired===true,convertAss:c.convertAss===true,...(c.dualLanguage&&supportedLanguage(c.dualLanguage)&&supportedLanguage(c.dualLanguage)!==installLanguage(c)?{dualLanguage:supportedLanguage(c.dualLanguage),dualLayout:c.dualLayout==='stacked'?'stacked' as const:'top' as const}:{}),torboxApiKey:c.torboxApiKey,premiumizeApiKey:c.premiumizeApiKey,...(homeServer()?{realdebridApiKey:c.realdebridApiKey,alldebridApiKey:c.alldebridApiKey}:{}),streamAddons:c.streamAddons??[],streamWrapper:c.streamWrapper===true,streamOwnSort:c.streamOwnSort===true,streamOwnFormat:c.streamOwnFormat===true,
   communityToken:'shared',subtitlecat:true,subdlApiKey:c.subdlApiKey,subsourceApiKey:c.subsourceApiKey,wyzieApiKey:c.wyzieApiKey,titloviUsername:c.titloviUsername,titloviPassword:c.titloviPassword,subsroApiKey:c.subsroApiKey,jimakuApiKey:c.jimakuApiKey,altyazidbApiKey:c.altyazidbApiKey,
   opensubtitlesApiKey:c.opensubtitlesApiKey,opensubtitlesUsername:c.opensubtitlesUsername,opensubtitlesPassword:c.opensubtitlesPassword};
 }
@@ -200,7 +209,7 @@ export class UserConfigStore {
  }
  adminUsers(){return this.tokens().map(token=>{
   const config=this.read(token),id=adminUserId(token),createdAt=statSync(join(this.dir,token+'.json')).birthtimeMs;
-  return{id,createdAt,disabled:(runtimeOverrides().disabledUsers??[]).includes(id),providers:config?Object.entries({SubDL:!!config.subdlApiKey,SubSource:!!config.subsourceApiKey,Wyzie:!!config.wyzieApiKey,OpenSubtitles:!!config.opensubtitlesApiKey,TorBox:!!config.torboxApiKey,Premiumize:!!config.premiumizeApiKey,Titlovi:!!config.titloviUsername,'Subs.ro':!!config.subsroApiKey,Jimaku:!!config.jimakuApiKey,AltyaziDB:!!config.altyazidbApiKey,AI:!!config.aiEnabled}).filter(([,enabled])=>enabled).map(([name])=>name):[]};
+  return{id,createdAt,disabled:(runtimeOverrides().disabledUsers??[]).includes(id),providers:config?Object.entries({SubDL:!!config.subdlApiKey,SubSource:!!config.subsourceApiKey,Wyzie:!!config.wyzieApiKey,OpenSubtitles:!!config.opensubtitlesApiKey,TorBox:!!config.torboxApiKey,Premiumize:!!config.premiumizeApiKey,'Real-Debrid':!!config.realdebridApiKey,AllDebrid:!!config.alldebridApiKey,Titlovi:!!config.titloviUsername,'Subs.ro':!!config.subsroApiKey,Jimaku:!!config.jimakuApiKey,AltyaziDB:!!config.altyazidbApiKey,AI:!!config.aiEnabled}).filter(([,enabled])=>enabled).map(([name])=>name):[]};
  });}
  adminCredentials(){const values:string[]=[];for(const token of this.tokens()){const config=this.read(token);if(!config)continue;for(const [name,value]of Object.entries(config))if(/key|password|token|upstreams|streamAddons/i.test(name)){if(typeof value==='string')values.push(value);else if(Array.isArray(value))values.push(...value.filter((v):v is string=>typeof v==='string'));}}return values.filter(v=>v.length>=4);}
  /** Cheap existence check that skips decryption (disabled installs count as missing). */

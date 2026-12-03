@@ -296,7 +296,16 @@ body.wizard.wiz-baby .baby-intro{display:block}
 #config .video-source:not([data-provider=premiumize]) :is(.only-premiumize,.secret-field:has(#premiumize-key),#premiumize-key,[data-check-for=premiumize],.getkey.only-premiumize+.baby-guide),
 #config .video-source:not([data-provider=alldebrid]) .only-alldebrid,
 #config .video-source:not([data-provider=realdebrid]) .only-realdebrid,
-#config .video-source:is([data-provider=torbox],[data-provider=premiumize]) .only-proxy{display:none}
+#config .video-source:is([data-provider=torbox],[data-provider=premiumize]) .only-proxy,
+#config .video-source:not([data-provider=realdebrid]) :is(.secret-field:has(#realdebrid-key),[data-check-for=realdebrid],.getkey.only-realdebrid+.baby-guide),
+#config .video-source:not([data-provider=alldebrid]) :is(.secret-field:has(#alldebrid-key),[data-check-for=alldebrid],.getkey.only-alldebrid+.baby-guide),
+/* Home servers only: VPS reads through the AIOStreams proxy, Home with the viewer's own key. */
+#config .video-source[data-host=home] .only-proxy,
+#config .video-source:not([data-host=home]) :is(.only-home,.secret-field:has(#realdebrid-key),.secret-field:has(#alldebrid-key),[data-check-for=realdebrid],[data-check-for=alldebrid]),
+#config .video-source:is(:not([data-home-server="1"]),[data-provider=torbox],[data-provider=premiumize]) .only-hostpick{display:none}
+.host-pick{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:10px 0 6px}
+.host-pick .mini-seg{margin-inline-start:auto}
+.field-logo.light-tile{background:#fff;padding:2px}
 .video-pick{flex-wrap:wrap}
 /* Two up, two down: TorBox · Premiumize, then AllDebrid · Real-Debrid. */
 .video-pick .mini-seg{margin-inline-start:auto;display:grid;grid-template-columns:1fr 1fr;border-radius:14px}
