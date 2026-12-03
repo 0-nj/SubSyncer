@@ -13,8 +13,8 @@ export const AUDIO_FIRST_POINTS=[.1,.26,.42,.58,.74,.9],AUDIO_MORE_POINTS=[.18,.
 export const AUDIO_MIN_WINDOW_SECONDS=10;
 /** Windows read at the same time. */
 export const AUDIO_PARALLEL=3;
-/** Fewer voice starts than this after the first pass: the second pass is read. */
-const ENOUGH_ONSETS=40;
+/** Fewer voice starts than this after the first pass: the second pass is read (42 voices could not prove a film with 1,800 lines in sync, The Idea of You). */
+const ENOUGH_ONSETS=80;
 /** Voice starts within this long of a window's start may have begun before it, so they are not counted. */
 const WINDOW_LEAD_IN=.3;
 export interface SpeechReference {
