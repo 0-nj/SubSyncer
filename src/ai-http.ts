@@ -561,7 +561,7 @@ export class AISubtitleHTTP {
     const id=this.ticket(owner,config,metadata,async()=>this.loadPreferredSource(this.jobs.get(id)!), 'external-preferred:'+media.id+':'+JSON.stringify(hint)+':'+(media.originalLanguage??'')),job=this.jobs.get(id)!;
     // Retain the persisted field name so older unfinished tickets remain readable.
     job.embeddedTarget={hint:{...hint},media:{...media}};job.playbackVideo=config.playbackVideo;this.persist(job);
-    const label=buildAIResultLabel(config.ai.provider,release,config.resultLocale??'en',config.resultRankStart??0,config.resultRankTotal??2,[],config.resultFormat);
+    const label=buildAIResultLabel(config.ai.provider,release,config.resultLocale??'en',config.resultRankStart??0,config.resultRankTotal??2,[],config.resultFormat,stremioLanguage(config.ai.targetLanguage));
     return[{id:config.relabel?label:'external-ai:'+id,url:config.publicUrl+'/ai/job/'+id+'.srt',lang:stremioLanguage(config.ai.targetLanguage),label,releaseName:release,machineTranslated:true,origin:'builtin'}];
   }
   /**
@@ -623,7 +623,7 @@ export class AISubtitleHTTP {
       const token: string = this.ticket(owner, config, metadata, () => this.loadOffered(this.jobs.get(token), row.url, config), row.url,canonicalLanguage(source.lang));
       // Provenance comes from the row itself (set only by our own adapters); its URL may already be a selection or repair link.
       const job=this.jobs.get(token)!;job.externalTarget={hint:{...hint},media:{...media}};job.sourceTrusted=isTrustedSubtitleOrigin(source)||job.sourceTrusted===true;this.persist(job);
-      const label = buildAIResultLabel(config.ai.provider,release||media.title||media.id,config.resultLocale??'en',(config.resultRankStart??0)+accepted.length,config.resultRankTotal??2,[],config.resultFormat);
+      const label = buildAIResultLabel(config.ai.provider,release||media.title||media.id,config.resultLocale??'en',(config.resultRankStart??0)+accepted.length,config.resultRankTotal??2,[],config.resultFormat,stremioLanguage(config.ai.targetLanguage));
       const id = config.relabel ? label : 'ai:' + token;
       accepted.push({ id, url: config.publicUrl + '/ai/job/' + token + '.srt', lang: stremioLanguage(config.ai.targetLanguage), label, releaseName: release, origin: 'builtin' });
     }

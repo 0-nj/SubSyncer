@@ -24,12 +24,18 @@ describe('language-specific keyed sources', () => {
     expect(search.searchParams.get('lang')).toBe('Srpski|Hrvatski'); expect(search.searchParams.get('imdbID')).toBe('tt100'); expect(search.searchParams.get('season')).toBe('1');
     expect(await titloviSearch(fetcher, { username: 'u1', password: 'p1' }, 'movie', 'tt100', undefined, undefined, ['fr'])).toEqual([]);
   });
-  it('Subs.ro: asks with the key header and maps its language codes', async () => {
-    let headers: any, url = '';
-    const fetcher = (async (u: string, init?: RequestInit) => { url = String(u); headers = init?.headers; return json({ status: 200, items: [{ id: 55, language: 'ro', title: 'Film', year: 2020, description: 'Film.2020.1080p' }, { id: 56, language: 'ung', description: 'x' }] }); }) as typeof fetch;
-    const rows = await subsroSearch(fetcher, 'k-123', 'tt0111161', ['ro', 'hu']);
-    expect(url).toBe('https://subs.ro/api/v1.0/search/imdbid/0111161?language=ro,ung'); expect(headers['X-Subs-Api-Key']).toBe('k-123');
+  it('Subs.ro: one language per request (a comma list answers 400), key header, language codes mapped', async () => {
+    const urls: string[] = []; let headers: any;
+    const fetcher = (async (u: string, init?: RequestInit) => { urls.push(String(u)); headers = init?.headers; const lang = new URL(String(u)).searchParams.get('language');
+      return lang === 'ro' ? json({ status: 200, items: [{ id: 55, language: 'ro', title: 'Film', year: 2020, description: 'Film.2020.1080p' }] }) : json({ status: 200, items: [{ id: 56, language: 'ung', description: 'x' }, { id: 55, language: 'ro', description: 'dup' }] }); }) as typeof fetch;
+    const rows = await subsroSearch(fetcher, 'k-123', 'tt0111161', ['ro', 'hu', 'ro']);
+    expect(urls).toEqual(['https://subs.ro/api/v1.0/search/imdbid/0111161?language=ro', 'https://subs.ro/api/v1.0/search/imdbid/0111161?language=ung']); expect(headers['X-Subs-Api-Key']).toBe('k-123');
     expect(rows.map(r => [r.id, r.language, r.url])).toEqual([['55', 'ro', 'https://subs.ro/api/v1.0/subtitle/55/download'], ['56', 'hu', 'https://subs.ro/api/v1.0/subtitle/56/download']]);
+  });
+  it('Subs.ro: one failing language keeps the others; all failing is an error', async () => {
+    const half = (async (u: string) => new URL(String(u)).searchParams.get('language') === 'en' ? new Response('{}', { status: 400 }) : json({ status: 200, items: [{ id: 7, language: 'ro', description: 'a' }] })) as typeof fetch;
+    expect((await subsroSearch(half, 'k', 'tt1', ['ro', 'en'])).map(r => r.id)).toEqual(['7']);
+    await expect(subsroSearch((async () => new Response('{}', { status: 400 })) as unknown as typeof fetch, 'k', 'tt1', ['ro', 'en'])).rejects.toThrow();
   });
   it('AltyaziDB API: Turkish rows by IMDb id and episode, with the key header', async () => {
     let url = '', headers: any;

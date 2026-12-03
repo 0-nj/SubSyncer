@@ -119,15 +119,16 @@ function arabicQuality(value:string):string {
   const map:Record<string,string>={'WEB-DL':'ويب ديل','WEBRip':'ويب ريب','WEB':'ويب','BLURAY':'بلوراي','HDTV':'اتش دي تي في','DVD':'دي في دي','1080p':'فل اتش دي','720p':'اتش دي','2160p':'فور كي','4K':'فور كي','480p':'اس دي'};
   return map[value]||'نسخة غير معروفة';
 }
-export function buildAIResultLabel(provider:string,release:string,locale:string,index:number,total:number,notes:string[]=[],format?:string):string {
+/** `language` is the AI target (the install's subtitle language), not always Arabic. */
+export function buildAIResultLabel(provider:string,release:string,locale:string,index:number,total:number,notes:string[]=[],format?:string,language='ar'):string {
   const name=provider==='gemini'?'Gemini':'OpenRouter';
   if(format){
-    const label=formatResultLabel({raw:{id:'ai',lang:'ar',url:'',title:release,fileName:release,source:name,machineTranslated:true},parsed:{sdh:false,dub:false,parser:'none',confidence:0},releaseText:release,score:0,reasons:[]},index,total,locale,format);
+    const label=formatResultLabel({raw:{id:'ai',lang:language,url:'',title:release,fileName:release,source:name,machineTranslated:true},parsed:{sdh:false,dub:false,parser:'none',confidence:0},releaseText:release,score:0,reasons:[]},index,total,locale,format);
     return /[🤖]/u.test(label)||label.toLowerCase().includes(name.toLowerCase())?label:label+' · '+name+' AI';
   }
   const rank=rankPrefix(index,total,locale);
   if(locale==='ar') {
-    return [rank+' العربية',name,'ترجمة آلية',timingDisplay('timing unconfirmed',locale),...notes.map(note=>localize(note,locale))].join(' · ');
+    return [rank+' '+displayLanguage(language,'ar'),name,'ترجمة آلية',timingDisplay('timing unconfirmed',locale),...notes.map(note=>localize(note,locale))].join(' · ');
   }
   const title=/^tt\d+(?::\d+:\d+)?$/.test(release)?localize('unknown release',locale):release;
   return [rank+' AI',name,title,timingDisplay('timing unconfirmed',locale),...notes.map(note=>localize(note,locale))].filter(Boolean).join(' . ');
@@ -162,7 +163,7 @@ export function buildRowLabel(c:Candidate,index:number,total:number,locale:strin
   if(c.raw.sharedSync===true)return [rankPrefix(index,total,locale)+' SubSyncer Sync',...(c.raw.syncResolution==='unknown'?[locale==='ar'?'غير معروف':phrase('Unknown',locale)]:qualityParts(c.releaseText,c.parsed.source,c.parsed.resolution).map(q=>locale==='ar'?arabicQuality(q):q)),...notes.map(note=>localize(note,locale))].join(' · ');
   if(provider){const release=String(c.raw.releaseName||c.raw.title||c.releaseText||'unknown release');return [rankPrefix(index,total,locale)+' SubSyncer AI',locale==='ar'?'ترجمة آلية':provider==='gemini'?'Gemini':'OpenRouter',locale==='ar'?undefined:release==='unknown release'?localize(release,locale):release,...notes.map(note=>localize(note,locale))].filter(Boolean).join(' · ');}
   const quality=qualityParts(c.releaseText,c.parsed.source,c.parsed.resolution);
-  if(locale==='ar')return [rankPrefix(index,total,locale)+' العربية',...notes.map(note=>localize(note,locale))].join(' · ');
+  if(locale==='ar')return [rankPrefix(index,total,locale)+' '+displayLanguage(c.raw.lang,'ar'),...notes.map(note=>localize(note,locale))].join(' · ');
   const names=[c.raw.title,c.releaseText!==c.raw.id?c.parsed.title:undefined,c.raw.releaseName];
   const title=names.find(n=>typeof n==='string'&&n.trim()&&!/^(tt\d+(?::\d+:\d+)?|[\w-]+:\d+|[a-f0-9]{20,64})$/i.test(n.trim()))||localize('unknown release',locale);
   return [rankPrefix(index,total,locale)+' '+title,...quality,...notes.map(note=>localize(note,locale))].join(' . ');

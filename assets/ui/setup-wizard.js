@@ -182,12 +182,16 @@
    document.querySelector(`[data-wiz="${steps[index]}"] [data-check=invalid],[data-wiz="${steps[index]}"] [data-check=empty],[data-wiz="${steps[index]}"] [data-check=incomplete]`)?.focus();
    return;
   }
+  // Subtitle language and Result descriptions are required: say so here, not later by the install buttons.
+  if(steps[index]==='customize'&&window.SubSyncerCustomize?.missing())return;
   lockedTried=false;
   if(index<steps.length-1)return go(nextUsable(index,1));
   finish();try{sessionStorage.removeItem(STEP);}catch{}
   location.href=(ui.token?'/u/'+ui.token:'')+'/configure?full=1';
  });
  skip.addEventListener('click',finish);
+ // Saving found something missing on an earlier step: go back to it.
+ addEventListener('subsyncer:goto',e=>{const i=steps.indexOf(e.detail);if(i>=0)go(i);});
  document.querySelectorAll('.wiz-choice').forEach(choice=>choice.addEventListener('click',()=>{
   document.getElementById('mode-'+choice.dataset.mode)?.click();
   render(false);setTimeout(()=>go(nextUsable(0,1)),reduced.matches?0:160);

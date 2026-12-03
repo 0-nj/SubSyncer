@@ -64,9 +64,12 @@ export const subsroHeaders = (key: string) => ({ 'User-Agent': UA, 'X-Subs-Api-K
 export async function subsroSearch(fetcher: typeof fetch, key: string, imdb: string, languages: string[]): Promise<PublicSubtitle[]> {
   const langs = [...new Set(languages.map(l => SUBSRO_LANG[canonicalLanguage(l)]).filter((v): v is string => !!v))];
   if (!langs.length || !/^tt\d+$/.test(imdb)) return [];
-  const data = await fetcher(SUBSRO_API + '/search/imdbid/' + imdb.slice(2) + '?language=' + langs.join(','), { headers: subsroHeaders(key), signal: AbortSignal.timeout(10000) }).then(json);
-  if (data?.status !== undefined && data.status !== 200) return [];
-  return (Array.isArray(data?.items) ? data.items : []).flatMap((r: any) => {
+  // `language` takes ONE code (API spec enum); a comma list ("ro,en", asked when timing languages are added) answers 400.
+  const answers = await Promise.allSettled(langs.slice(0, 4).map(lang => fetcher(SUBSRO_API + '/search/imdbid/' + imdb.slice(2) + '?language=' + lang, { headers: subsroHeaders(key), signal: AbortSignal.timeout(10000) }).then(json)));
+  if (answers.every(a => a.status === 'rejected')) throw (answers[0] as PromiseRejectedResult).reason;
+  const items = answers.flatMap(a => a.status === 'fulfilled' && (a.value?.status === undefined || a.value.status === 200) && Array.isArray(a.value?.items) ? a.value.items : []);
+  const seen = new Set<string>();
+  return items.filter((r: any) => !seen.has(String(r?.id)) && !!seen.add(String(r?.id))).flatMap((r: any) => {
     const language = SUBSRO_BACK[String(r?.language ?? '').toLowerCase()] ?? canonicalLanguage(String(r?.language ?? ''));
     if (!language || !Number.isSafeInteger(Number(r?.id))) return [];
     return [{ id: String(r.id), language, release: String(r.description || (r.title ? r.title + (r.year ? ' ' + r.year : '') : '')).slice(0, 500), url: SUBSRO_API + '/subtitle/' + Number(r.id) + '/download' }];

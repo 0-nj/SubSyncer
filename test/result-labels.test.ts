@@ -46,3 +46,11 @@ it('labels strong embedded onset agreement with rejected boundaries as partial w
  expect(buildRowLabel({...c,verification:{...c.verification!,agreement:.4}},0,1)).not.toContain('partial match');
  expect(buildRowLabel({...c,verification:{...c.verification!,runnerUp:.8}},0,1)).not.toContain('partial match');
 });
+
+it('AI rows name the install subtitle language, not always Arabic', () => {
+  const compact='{rank}. {language} · {sync} · {percent}';
+  expect(buildAIResultLabel('openrouter','Movie','en',1,3,[],compact,'ro')).toMatch(/^2\. Romanian \(🤖\)/);
+  expect(buildAIResultLabel('openrouter','Movie','en',1,3,[],compact,'ro')).not.toContain('Arabic');
+  expect(buildAIResultLabel('gemini','Movie','ar',0,1,[],undefined,'ro')).toContain('الرومانية');
+  expect(buildAIResultLabel('gemini','Movie','ar',0,1,[],undefined)).toContain('العربية');
+});
