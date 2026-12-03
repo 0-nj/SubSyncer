@@ -11,6 +11,8 @@ export const AUDIO_WINDOW_SECONDS=30;
 export const AUDIO_FIRST_POINTS=[.1,.26,.42,.58,.74,.9],AUDIO_MORE_POINTS=[.18,.34,.5,.66,.82];
 /** A big file whose 30-second windows do not fit the byte budget gets shorter windows, but none shorter than this. */
 export const AUDIO_MIN_WINDOW_SECONDS=10;
+/** Windows read at the same time. */
+export const AUDIO_PARALLEL=3;
 /** Fewer voice starts than this after the first pass: the second pass is read. */
 const ENOUGH_ONSETS=40;
 /** Voice starts within this long of a window's start may have begun before it, so they are not counted. */
@@ -79,17 +81,23 @@ export async function sampleSpeech(reader:Pick<VideoReader,'read'|'remainingByte
   if(!firstSeconds){options.onBudget?.(estimateAudioBytes(size,duration,AUDIO_FIRST_POINTS.length,AUDIO_MIN_WINDOW_SECONDS),duration);return null;}
   const windows:Array<[number,number]>=[],onsets:number[]=[];let tried=0;
   const listen=async(points:number[],seconds:number)=>{
-   for(const point of points){
-    if(Date.now()>=deadline||options.signal?.aborted)return;
-    tried++;
-    const start=Math.max(0,Math.min(duration-seconds,duration*point-seconds/2));
-    const pcm=await run(process.env.FFMPEG_PATH||'ffmpeg',['-nostdin','-ss',start.toFixed(3),'-i',url,'-map','0:'+stream.index,'-t',String(seconds),'-vn','-sn','-dn','-ac','1','-ar',String(SPEECH_RATE),'-f','s16le','pipe:1'],
-     seconds*SPEECH_RATE*2+65536,60000);
-    const heard=pcm.length/2/SPEECH_RATE;if(heard<Math.min(5,seconds/2))continue;
-    const segments=await detectSpeech(pcmFromS16(pcm),options.signal);
-    windows.push([start+WINDOW_LEAD_IN,start+heard]);
-    for(const s of segments)if(s.start>=WINDOW_LEAD_IN)onsets.push(Math.round((start+s.start)*1000)/1000);
-   }
+   // A few windows at once: the reads, not the speech model, take the time (one by one, a remux took 160 s).
+   let next=0;
+   const worker=async()=>{
+    while(next<points.length){
+     const point=points[next++]!;
+     if(Date.now()>=deadline||options.signal?.aborted)return;
+     tried++;
+     const start=Math.max(0,Math.min(duration-seconds,duration*point-seconds/2));
+     const pcm=await run(process.env.FFMPEG_PATH||'ffmpeg',['-nostdin','-ss',start.toFixed(3),'-i',url,'-map','0:'+stream.index,'-t',String(seconds),'-vn','-sn','-dn','-ac','1','-ar',String(SPEECH_RATE),'-f','s16le','pipe:1'],
+      seconds*SPEECH_RATE*2+65536,60000);
+     const heard=pcm.length/2/SPEECH_RATE;if(heard<Math.min(5,seconds/2))continue;
+     const segments=await detectSpeech(pcmFromS16(pcm),options.signal);
+     windows.push([start+WINDOW_LEAD_IN,start+heard]);
+     for(const s of segments)if(s.start>=WINDOW_LEAD_IN)onsets.push(Math.round((start+s.start)*1000)/1000);
+    }
+   };
+   await Promise.all(Array.from({length:Math.min(AUDIO_PARALLEL,points.length)},worker));
   };
   await listen(AUDIO_FIRST_POINTS,firstSeconds);
   const moreSeconds=windowSecondsFor(size,duration,AUDIO_MORE_POINTS.length,reader.remainingBytes);
