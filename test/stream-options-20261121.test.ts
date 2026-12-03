@@ -13,12 +13,12 @@ const aio={name:'x',description:'x',url:'https://tb.example/v.mkv',behaviorHints
 describe('stream rows keep the full English layout',()=>{
  it('six lines, title included',async()=>{
   const f={...await streamFacts(aio),nSeScore:87,rseMatched:['T1']};
-  const d=formatDescription(f,{title:'The Batman',year:'2022'},subtitleBadge(false,87),'SubSyncer');
+  const d=formatDescription(f,{title:'The Batman',year:'2022'},subtitleBadge(false,87,undefined,'🇸🇦'),'SubSyncer');
   expect(d.split('\n')).toHaveLength(6);expect(d).toContain('✎  The Batman (2022)');expect(d).toContain('🇸🇦 87% · ᴛ1');
  });
  it('Arabic digits for numbers SubSyncer writes, not for tags or names',async()=>{
   const f={...await streamFacts(aio),nSeScore:87,rseMatched:['T1']};
-  const d=formatDescription(f,{},subtitleBadge(false,87,'arabic'),'SubSyncer','arabic');
+  const d=formatDescription(f,{},subtitleBadge(false,87,'arabic','🇸🇦'),'SubSyncer','arabic');
   expect(formatName(f,'arabic')).toContain('٨٧%');
   expect(d).toContain('٢٣.٤ GB');expect(d).toContain('٢:٥٦');expect(d).toContain('🇸🇦 ٨٧%');expect(d).toContain('ᴛ١');expect(d).toContain('٥.١');expect(d).toContain('(٢٠٢٢)');
   expect(d).toContain('HEVC · DV · HDR');expect(d).toContain('FLUX');

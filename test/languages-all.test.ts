@@ -118,7 +118,7 @@ describe('language flags', () => {
     const { subtitleBadge, hasEmbeddedLanguage } = await import('../src/stream-format.js');
     expect(subtitleBadge(true, undefined, undefined, '🇫🇷')).toBe('🇫🇷 100%');
     expect(subtitleBadge(false, 87, undefined, '🇫🇷')).toBe('🇫🇷 87%');
-    expect(subtitleBadge(false, undefined)).toBe('🇸🇦 ✗');
+    expect(subtitleBadge(false, undefined, undefined, '🇸🇦')).toBe('🇸🇦 ✗');
     const facts = (tracks: string[], filename = 'Show.S01E01.1080p.WEB.mkv') => ({ subtitleTracks: tracks, subtitles: [], filename } as any);
     expect(hasEmbeddedLanguage(facts(['French']), {}, 'fr')).toBe(true);
     expect(hasEmbeddedLanguage(facts(['fre']), {}, 'fr')).toBe(true);

@@ -61,7 +61,7 @@ it('/play never wraps a non-video URL just because the addon sent a videoSize (o
     { name: 'v', url: 'https://cdn.example/play/abc', behaviorHints: { videoSize: 1, filename: 'Movie.2020.1080p.mkv' } },
   ] }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
   const bridge = new StreamBridge({ fetch: fakeFetch });
-  const config: any = { streamWrapper: true, streamAddons: ['https://addon.example/manifest.json'], publicUrl: 'https://subs.example', addonName: 'SubSyncer' };
+  const config: any = { streamWrapper: true, streamAddons: ['https://addon.example/manifest.json'], publicUrl: 'https://subs.example', addonName: 'SubSyncer', langPref: ['ar'] };
   const list = await bridge.streams('o'.repeat(32), config, { address: '203.0.113.9', userAgent: 'x' }, 'movie', 'tt0111161');
   const urls = list.streams.map((s: { url: string }) => s.url);
   expect(urls).toContain('https://evil.example/login?next=account'); // passed through as-is, never via /play

@@ -12,7 +12,6 @@ import {episodeMatch} from './score/score.js';
 import {canonicalLanguage,languageAliases} from './languages.js';
 import type {ParsedRelease,RawSubtitle} from './types.js';
 
-export const SA='🇸🇦';
 const ZWJ='‍';
 
 export interface StreamFacts {
@@ -199,7 +198,7 @@ export function shareBySize<T extends {size?:number;embedded:boolean;percent?:nu
 }
 
 /** `flag`: the install's language (🇸🇦 Arabic, 🇫🇷 French …). */
-export function subtitleBadge(embedded:boolean,percent:number|undefined,digits?:Digits,flag=SA):string {
+export function subtitleBadge(embedded:boolean,percent:number|undefined,digits:Digits|undefined,flag:string):string {
  if(embedded)return flag+' '+dg('100',digits)+'%';
  return percent?flag+' '+dg(String(Math.min(99,Math.max(1,Math.round(percent)))),digits)+'%':flag+' ✗';
 }

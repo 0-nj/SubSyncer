@@ -17,7 +17,7 @@ describe('English formatter layout with the Arabic subtitle answer',()=>{
   const f=await streamFacts(aio),arabic=await arabicSubtitles(subs as any,['ar']);
   expect(arabic).toHaveLength(2);
   const p=await matchPercent(f.filename,arabic);expect(p).toBe(99);
-  const text=formatName(f)+'\n---\n'+formatDescription(f,{title:'The Batman',year:'2022'},subtitleBadge(hasEmbeddedArabic(f,aio),p),'SubSyncer');
+  const text=formatName(f)+'\n---\n'+formatDescription(f,{title:'The Batman',year:'2022'},subtitleBadge(hasEmbeddedArabic(f,aio),p,undefined,'🇸🇦'),'SubSyncer');
   console.log(text);
   expect(formatName(f)).toContain('⚡4K');expect(text).toContain('🇸🇦 99%');expect(text).toContain('[TB] Comet');
  });
@@ -25,8 +25,8 @@ describe('English formatter layout with the Arabic subtitle answer',()=>{
   const f=await streamFacts(torrentio),arabic=await arabicSubtitles(subs as any,['ar']);
   const p=await matchPercent(f.filename??torrentio.title.split('\n')[0],arabic);
   expect(p).toBeGreaterThan(0);expect(p).toBeLessThan(99);
-  console.log(formatName(f)+'\n---\n'+formatDescription(f,{title:'The Batman',year:'2022'},subtitleBadge(false,p),'SubSyncer'));
-  expect(subtitleBadge(false,undefined)).toBe('🇸🇦 ✗');expect(subtitleBadge(true,undefined)).toBe('🇸🇦 100%');expect(subtitleBadge(false,100)).toBe('🇸🇦 99%');
+  console.log(formatName(f)+'\n---\n'+formatDescription(f,{title:'The Batman',year:'2022'},subtitleBadge(false,p,undefined,'🇸🇦'),'SubSyncer'));
+  expect(subtitleBadge(false,undefined,undefined,'🇸🇦')).toBe('🇸🇦 ✗');expect(subtitleBadge(true,undefined,undefined,'🇸🇦')).toBe('🇸🇦 100%');expect(subtitleBadge(false,100,undefined,'🇸🇦')).toBe('🇸🇦 99%');
   expect(hasEmbeddedArabic(await streamFacts({name:'x',behaviorHints:{filename:'Show.S01E01.1080p.WEB.Arabic.Subs.mkv'}}),{})).toBe(true);
   expect(hasEmbeddedArabic(await streamFacts({name:'x',streamData:{parsedFile:{subtitleTracks:[{lang:'ara'}],visualTags:[],audioTags:[],audioChannels:[],languages:[]}}}),{})).toBe(true);
   expect(hasEmbeddedArabic(f,torrentio)).toBe(false);

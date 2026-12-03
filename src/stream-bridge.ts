@@ -161,7 +161,7 @@ export class StreamBridge {
  async streams(owner:string,config:Config,lister:Requester,type:'movie'|'series',id:string,format?:StreamFormat):Promise<{streams:any[];warnings?:string[]}>{
   if(!config.streamWrapper||!config.streamAddons?.length)return {streams:[]};
   this.noteClient(owner,lister);
-  const {client,address:listerAddress,network:listerNetwork}=requesterDigests(lister),key=digest([owner,bridgeSettings(config),client,type,id,config.publicUrl,!!format,...listSettings(config),config.langPref?.[0]??'ar']);
+  const {client,address:listerAddress,network:listerNetwork}=requesterDigests(lister),key=digest([owner,bridgeSettings(config),client,type,id,config.publicUrl,!!format,...listSettings(config),config.langPref[0]]);
   // The viewer's own IP, so the addon (and the debrid services behind it) treat this listing as theirs, as when the app asks directly.
   const viewer:Record<string,string>=isPublicAddress(lister.address)?{'X-Forwarded-For':lister.address,'X-AIOStreams-User-IP':lister.address}:{};
   const body=await this.listCache.getOrLoad(key,async()=>{
@@ -286,7 +286,7 @@ export class StreamBridge {
    for(const stream of streams){
     const raw=stream.__raw??stream;
     try{
-     const facts={...await streamFacts(raw),...(raw.__rank??{})},embedded=hasEmbeddedLanguage(facts,raw,format.langPref?.[0]??'ar');
+     const facts={...await streamFacts(raw),...(raw.__rank??{})},embedded=hasEmbeddedLanguage(facts,raw,format.langPref[0]!);
      const percent=embedded?undefined:await matchPercent(facts.filename,arabic,{service:networkService(facts.network)});
      rows.push({stream,raw,facts,size:exactSize(raw),embedded,percent});
     }catch{/* one odd row keeps the addon's own text */}
@@ -298,7 +298,7 @@ export class StreamBridge {
     try{
      count[embedded?'embedded':percent?'matched':'none']++;
      // Stream rows always use 1234: the digits choice is for subtitles and the subtitle list only.
-     const badge=subtitleBadge(embedded,percent,undefined,languageFlag(format.langPref?.[0]??'ar'));
+     const badge=subtitleBadge(embedded,percent,undefined,languageFlag(format.langPref[0]!));
      if(config.streamOwnFormat){
       // "Use my formatter": the addon's own name and text, with SubSyncer's subtitle answer (the language's flag) as one more line.
       const own=typeof raw.description==='string'?raw.description:typeof raw.title==='string'?raw.title:'';
