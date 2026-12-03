@@ -14,7 +14,7 @@ import {TimingDiagnostics,timingFailure,retryTiming,type TimingFailure,type Timi
 import {beforeDeadline} from '../search-readiness.js';
 import {videoTimingDeadline} from '../playback-budget.js';
 import {guessTorBoxFile,type GuessOptions} from './guess.js';
-import {audioSync,audioMaxMb,audioDailyGb,selfHostDebrid,audioOnly} from '../runtime-settings.js';
+import {audioSync,audioMaxMb,audioDailyGb,audioOnly} from '../runtime-settings.js';
 import {sampleSpeech,type SpeechReference} from './audio.js';
 /** `language` (normalized, e.g. en/ar) and `sdh` rank how far a track's timing is trusted; older cached references lack them. */
 export interface VideoTimingTrack {timeline:number[];cues?:CueInterval[];language?:string;sdh?:boolean}
@@ -196,9 +196,7 @@ export class VideoTimingService {
     return [];
   }
   private reader(file:VideoFile,origins:string[],id:string,stage:()=>TimingStage,deadline=Infinity,maxBytes=32*1024*1024,maxTimeoutMs=45000):VideoReader{
-    return this.options.reader?.(file.url,origins)??new VideoReader(file.url,origins,maxBytes,Math.max(1,Math.min(maxTimeoutMs,deadline-Date.now())),file.source==='torbox'||file.source==='premiumize'?[new URL(file.url).origin]:[],event=>this.report({...event,stage:stage(),mediaId:id,source:file.source}),file.source==='aiostreams-usenet'||file.source==='aiostreams-debrid'?[new URL(file.url).origin]:[],
-      // Self-hosted servers only: an AIOStreams playback link may lead on to any debrid or Usenet service (or AIOStreams' proxy).
-      (file.source==='aiostreams-debrid'||file.source==='aiostreams-usenet')&&selfHostDebrid()?origins:undefined);
+    return this.options.reader?.(file.url,origins)??new VideoReader(file.url,origins,maxBytes,Math.max(1,Math.min(maxTimeoutMs,deadline-Date.now())),file.source==='torbox'||file.source==='premiumize'?[new URL(file.url).origin]:[],event=>this.report({...event,stage:stage(),mediaId:id,source:file.source}),file.source==='aiostreams-usenet'||file.source==='aiostreams-debrid'?[new URL(file.url).origin]:[]);
   }
   /** Shared across installations. The video hash can be forged, so one TorBox account's read never fills it alone:
    *  a reference is kept for its own connections first and shared once a second account's read of the same hash and

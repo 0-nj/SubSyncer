@@ -10,8 +10,6 @@ export interface RuntimeSettings {
  aiDailyLimit:number;syncDailyLimit:number;queueLimit:number;
  searchTimeoutMs:number;verifyTimeoutMs:number;
  testingBypassEnabled:boolean;disabledUsers:string[];
- /** Self-hosted only: read any debrid or Usenet file listed by the install's AIOStreams (see selfHostDebrid()). */
- selfHostDebrid:boolean;
  /** Time subtitles by the voices in videos with no subtitle track (see audioSync()). */
  audioSync:boolean;
  /** Test: time only by audio; the video's own subtitle tracks and other timing references are ignored (see audioOnly()). */
@@ -46,13 +44,7 @@ export function dailyLimitDefault(name:keyof typeof DAILY_ENV):number{
 /** The one place daily allowances resolve: admin override, else environment default. 0 means unlimited. */
 export function effectiveDailyLimit(name:keyof typeof DAILY_ENV):number{return runtimeLimit(name,dailyLimitDefault(name));}
 export function runtimeSettings():RuntimeSettings{
- return {aiDailyLimit:effectiveDailyLimit('aiDailyLimit'),syncDailyLimit:effectiveDailyLimit('syncDailyLimit'),queueLimit:queueLimit(),searchTimeoutMs:runtimeLimit('searchTimeoutMs',20000),verifyTimeoutMs:runtimeLimit('verifyTimeoutMs',Number(process.env.VERIFY_TIMEOUT_MS)||2500),testingBypassEnabled:runtimeOverrides().testingBypassEnabled!==false,disabledUsers:runtimeOverrides().disabledUsers??[],selfHostDebrid:selfHostDebrid(),audioSync:audioSync(),audioOnly:audioOnly(),selfHostOff:selfHostOff(),audioMaxMb:audioMaxMb(),audioDailyGb:audioDailyGb()};
-}
-/** Debrid services allow one IP address at a time. A server that shares its viewers' address (a home server) may read
- *  their files through AIOStreams; a public server must not. Off unless SELF_HOST_DEBRID=true or the admin turns it on. */
-export function selfHostDebrid():boolean{
- const saved=runtimeOverrides().selfHostDebrid;
- return typeof saved==='boolean'?saved:process.env.SELF_HOST_DEBRID?.trim().toLowerCase()==='true';
+ return {aiDailyLimit:effectiveDailyLimit('aiDailyLimit'),syncDailyLimit:effectiveDailyLimit('syncDailyLimit'),queueLimit:queueLimit(),searchTimeoutMs:runtimeLimit('searchTimeoutMs',20000),verifyTimeoutMs:runtimeLimit('verifyTimeoutMs',Number(process.env.VERIFY_TIMEOUT_MS)||2500),testingBypassEnabled:runtimeOverrides().testingBypassEnabled!==false,disabledUsers:runtimeOverrides().disabledUsers??[],audioSync:audioSync(),audioOnly:audioOnly(),selfHostOff:selfHostOff(),audioMaxMb:audioMaxMb(),audioDailyGb:audioDailyGb()};
 }
 /** Audio sync reads tens to hundreds of MB of a video with no subtitle track and runs a speech model on it, so it is
  *  for a self-hosted server with room for that. Off unless AUDIO_SYNC=true or the admin turns it on. */
@@ -81,7 +73,7 @@ export function selfHostOff():string[]{
  const saved=runtimeOverrides().selfHostOff;
  return Array.isArray(saved)?saved.filter(id=>typeof id==='string'):[];
 }
-/** Whether a self-hosted server may open this AIOStreams service's rows (services not listed follow 'other'). */
+/** Whether this AIOStreams service's proxied rows may be opened (services not listed follow 'other'). */
 export function selfHostServiceAllowed(id:string):boolean{return !selfHostOff().includes(knownServices.has(id)?id:'other');}
 const envMb=(name:string,fallback:number)=>{const v=Number(process.env[name]);return Number.isFinite(v)&&v>0?Math.round(v/1024**2):fallback;};
 const envGb=(name:string,fallback:number)=>{const v=Number(process.env[name]);return Number.isFinite(v)&&v>0?Math.max(1,Math.round(v/1024**3)):fallback;};
@@ -92,9 +84,10 @@ export const audioDailyGb=()=>runtimeLimit('audioDailyGb',Math.min(1000,envGb('A
 export function saveRuntimeSettings(input:unknown):RuntimeSettings{
  if(!input||typeof input!=='object'||Array.isArray(input))throw Error('Send valid settings');
  const values=input as Record<string,unknown>,next:Record<string,unknown>={...runtimeOverrides()};
+ // Removed 2026-12-03 (SubSyncer never opens a debrid file from its own address): dropped from saved settings.
+ delete next.selfHostDebrid;
  for(const [name,value]of Object.entries(values)){
   if(name in ranges){const range=ranges[name as keyof typeof ranges];if(!Number.isInteger(value)||Number(value)<range[0]||Number(value)>range[1])throw Error(name+' must be between '+range[0]+' and '+range[1]);next[name]=value;}
-  else if(name==='selfHostDebrid'){if(typeof value!=='boolean')throw Error('Choose whether debrid reads are enabled');next[name]=value;}
   else if(name==='audioSync'){if(typeof value!=='boolean')throw Error('Choose whether audio sync is enabled');next[name]=value;}
   else if(name==='audioOnly'){if(typeof value!=='boolean')throw Error('Choose whether to time by audio only');next[name]=value;}
   else if(name==='selfHostOff'){if(!Array.isArray(value)||value.some(id=>typeof id!=='string'||!(knownServices.has(id)||id==='other')))throw Error('Unknown self-hosted service');next[name]=[...new Set(value)];}

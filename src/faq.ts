@@ -1,5 +1,5 @@
 import {siteAssets,siteHeader,siteFooter,warmAssets} from './site-shell.js';
-export function faqPage(selfHostDebrid=false):string{
+export function faqPage():string{
  const questions:string[][]=[
  ['How do I set up the addon?','كيف أُعدّ الإضافة؟','Open Setup and follow the guide. Paste a key for each subtitle source; press Test (اختبر) next to it and it turns green when it works. You can then connect TorBox or a streaming addon to sync timing to your video and add a Gemini or OpenRouter key for AI translation. Both are optional. Finally, create your install link and install in Stremio, Nuvio or any app that supports Stremio addons.','افتح صفحة الإعداد واتبع الخطوات. ألصق مفتاحًا لكل مصدر ترجمة؛ اضغط «اختبر» بجانبه فيصبح أخضر عندما يعمل. بعدها يمكنك ربط TorBox أو إضافة بث لمزامنة التوقيت مع الفيديو، وإضافة مفتاح Gemini أو OpenRouter للترجمة بالذكاء الاصطناعي، وكلاهما اختياري. أخيرًا أنشئ رابط التثبيت وثبّت الإضافة في Stremio أو Nuvio أو أي تطبيق يدعم إضافات Stremio.'],
  ['Which subtitle language is supported?','ما لغة الترجمة المدعومة؟','Any language. Pick your subtitle language in Setup: SubSyncer searches, ranks and describes subtitles in that language. The interface language only changes the website. The built-in AI translation and the shared library of synced subtitles are Arabic only; with your own AI key you can translate into any language.','أي لغة. اختر لغة الترجمة في الإعداد: يبحث SubSyncer عن الترجمات بتلك اللغة ويرتبها ويصفها بها. لغة الواجهة تغيّر الموقع فقط. الترجمة المدمجة بالذكاء الاصطناعي ومكتبة الترجمات المتزامنة المشتركة بالعربية فقط؛ وبمفتاح الذكاء الاصطناعي الخاص بك يمكنك الترجمة إلى أي لغة.'],
@@ -41,7 +41,6 @@ export function faqPage(selfHostDebrid=false):string{
   ['privacy','Privacy and support','الخصوصية والدعم',[27,28]],
  ];
  // A self-hosted server shares its viewers' IP address, so it may read any debrid or Usenet file (admin setting).
- if(selfHostDebrid){const row=questions.find(q=>q[0]==='Do I need Real-Debrid or AllDebrid?');if(row){row[2]='No, but this server can use them, and other debrid and Usenet services too. It is self-hosted, so it reads their files from the same IP address you watch from. Add your AIOStreams link in Sync to your video: when a cached file with the same name and size as the one you play is listed there, SubSyncer reads the timing inside it. TorBox and Premiumize work as well.';row[3]='لا، لكن هذا الخادم يستطيع استخدامهما، وخدمات ديبريد وUsenet أخرى أيضًا. فهو مستضاف ذاتيًا، فيقرأ ملفاتها من عنوان IP نفسه الذي تشاهد منه. أضف رابط AIOStreams في «المزامنة مع الفيديو»: عندما يُعرض فيه ملف مخزّن مسبقًا بالاسم والحجم نفسيهما للملف الذي تشغّله، يقرأ SubSyncer التوقيت من داخله. ويعمل TorBox وPremiumize أيضًا.';}}
  const plus='<span class="faq-mark" aria-hidden="true"></span>';
  const searchIcon='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
  const page=(lang:'en'|'ar')=>{

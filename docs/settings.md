@@ -62,7 +62,6 @@ Every variable SubSyncer reads, with its default. Most are tuning knobs with sen
 |---|---|---|
 | `VIDEO_READ_PACE_MS` / `VIDEO_READ_IN_FLIGHT` | `167` / `3` | Range reads per host: one every N ms, this many at once (TorBox's CDN blocks an IP for 300 s past about 500 a minute). |
 | `VIDEO_READ_BUDGET_PER_MIN` / `VIDEO_READ_BURST_MS` | `0` / `50` | Per-minute read budget instead of a fixed pace (0 = fixed pace), and its burst spacing. |
-| `SELF_HOST_DEBRID` | `false` | Self-hosted servers only: read any debrid or Usenet file listed by the install's AIOStreams. The admin dashboard's Settings switch overrides it. See the README. |
 | `AUDIO_SYNC` | `false` | Time subtitles by the voices in videos with no subtitle track. The admin dashboard's Settings switch overrides it. See the README. |
 | `AUDIO_SYNC_MAX_BYTES` / `AUDIO_SYNC_DAILY_BYTES` | 768 MiB / 20 GiB | Audio sync reads per video and per day. |
 | `AUDIO_ONLY` | `false` | Test switch: time every video by audio only (ignores subtitle tracks inside videos, timings read from them, English reference subtitles and shared corrections). Turns audio sync on. The admin **Self-host** tab overrides it. |

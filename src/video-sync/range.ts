@@ -88,7 +88,7 @@ export class VideoReader {
   private chunks=new Map<string,RangeResult>();
   private chunkBytes=0;
   private pending=new Map<string,Promise<RangeResult>>();
-  constructor(private raw:string, private addonOrigins:string[]=[], private maxBytes=32*1024*1024, timeoutMs=45000,private torBoxOrigins:string[]=[],private onDiagnostic?:(event:TimingDiagnostic)=>void,private usenetOrigins:string[]=[],private debridOrigins?:string[]) {
+  constructor(private raw:string, private addonOrigins:string[]=[], private maxBytes=32*1024*1024, timeoutMs=45000,private torBoxOrigins:string[]=[],private onDiagnostic?:(event:TimingDiagnostic)=>void,private usenetOrigins:string[]=[]) {
     this.timer=setTimeout(()=>this.controller.abort(),timeoutMs);this.timer.unref();
   }
   close():void {clearTimeout(this.timer);this.controller.abort();this.chunks.clear();this.chunkBytes=0;}
@@ -97,13 +97,9 @@ export class VideoReader {
   private apiOrigin(url:URL):boolean {return url.protocol==='https:'&&!url.username&&!url.password&&this.torBoxOrigins.includes(url.origin)&&!isRefusedDebridVideo(url.href);}
   /** The install's own AIOStreams (manifest checked in sources.ts), on its Usenet stream or proxy path only. */
   private aioUsenet(url:URL):boolean {return this.usenetOrigins.includes(url.origin)&&(isAioUsenetStream(url)||isAioProxyStream(url));}
-  /** Self-hosted only (debridOrigins set): wherever the install's AIOStreams playback link leads (any debrid or Usenet
-   *  service's download host, or AIOStreams' own proxy), over https. The link itself was checked to be on that AIOStreams
-   *  (sources.ts), and every hop is still DNS-checked to a public address. */
-  private debrid(url:URL):boolean {return !!this.debridOrigins&&url.protocol==='https:'&&!url.username&&!url.password;}
-  private videoAllowed(url:URL):boolean {return this.apiOrigin(url)||this.aioUsenet(url)||this.debrid(url)||!isRestrictedDebridVideo(url.href)&&isTorBoxVideo(url);}
+  private videoAllowed(url:URL):boolean {return this.apiOrigin(url)||this.aioUsenet(url)||!isRestrictedDebridVideo(url.href)&&isTorBoxVideo(url);}
   private allowed(url:URL):boolean {
-    return this.apiOrigin(url)||this.debrid(url)||!isRestrictedDebridVideo(url.href)&&(this.videoAllowed(url) || (url.protocol === 'https:' && !url.username && !url.password && this.addonOrigins.includes(url.origin)));
+    return this.apiOrigin(url)||!isRestrictedDebridVideo(url.href)&&(this.videoAllowed(url) || (url.protocol === 'https:' && !url.username && !url.password && this.addonOrigins.includes(url.origin)));
   }
   /** Batch scattered subtitle packets; unsupported hosts use bounded ordinary reads. */
   async readMany(ranges:Array<{from:number;to:number}>,url=this.raw):Promise<RangeResult[]> {

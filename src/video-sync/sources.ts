@@ -4,7 +4,7 @@ import type { RequestExtras } from '../types.js';
 import { publicFetch } from '../public-fetch.js';
 import { isFetchableUrl } from '../net.js';
 import {isAioProxyStream,isAioUsenetStream,isPublicVideoUrl,isTorBoxVideo} from './range.js';
-import {selfHostDebrid,selfHostServiceAllowed} from '../runtime-settings.js';
+import {selfHostServiceAllowed} from '../runtime-settings.js';
 import {TimingError,timingFailure,retryAfterMs,refusalDetail,errorDetail,type TimingDiagnostic,type TimingFailure} from './diagnostics.js';
 export interface VideoFile {url:string;name:string;size:number;hash?:string;source:'torbox'|'premiumize'|'stream-addon'|'aiostreams-usenet'|'aiostreams-debrid';
  /** A self-hosted Usenet row: its size is the NZB's, the served file is a little smaller. */nzb?:boolean;
@@ -208,8 +208,8 @@ export const AIO_USER_AGENT='AIO-compatible SubSyncer';
 /** A row of AIOStreams' own built-in Usenet (not a debrid service), as AIOStreams labels it. */
 export function isAioBuiltinUsenet(stream:any):boolean{return stream?.streamData?.type==='usenet'&&stream?.streamData?.service?.id==='aiostreams';}
 /** A cached AIOStreams row of any debrid or Usenet service (not its built-in Usenet, handled on its own), as AIOStreams
- *  labels it. Opened only on a self-hosted server: debrid services allow one IP address per account, and a self-hosted
- *  server shares its viewers' address. Uncached rows are never opened (that would start a download). */
+ *  labels it. Opened only through the install's AIOStreams proxy: debrid services allow one IP address per account, and
+ *  the proxy keeps it to AIOStreams' address. Uncached rows are never opened (that would start a download). */
 export function isAioSelfHostRow(stream:any):boolean{
   const data=stream?.streamData,service=data?.service;
   if(!['debrid','usenet'].includes(data?.type)||typeof service?.id!=='string'||!service.id||service.cached===false)return false;
@@ -295,7 +295,6 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
     // AIOStreams' own Usenet rows for the file the app named: used only when exactly one fits, since opening another
     // row's link could make AIOStreams grab a different NZB from the indexer.
     const usenet:VideoFile[]=[],inLibrary:VideoFile[]=[],bySize:VideoFile[]=[],debrid:VideoFile[]=[];let debridRows=0;
-    const debridOn=aio&&selfHostDebrid();
     for(const stream of Array.isArray(data.streams)?data.streams:[]){
       if(aio&&isAioBuiltinUsenet(stream)){
         aioUsenetRows++;
@@ -316,15 +315,13 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
         }
         if(!library)usenet.push(file);else inLibrary.push(file);continue;
       }
-      // A cached row of any debrid or Usenet service for exactly the file the app named (name and size), opened when:
-      // - its link is the install's own AIOStreams proxy (any server): AIOStreams downloads the file for the player and
-      //   for this read alike, so the service sees AIOStreams' address only. Services read with the install's own key
-      //   (TorBox, Premiumize) keep their own path.
-      // - self-hosted: its playback link resolves the file from this server, which shares the viewer's IP address.
+      // A cached row of any debrid or Usenet service for exactly the file the app named (name and size), opened only when
+      // its link is the install's own AIOStreams proxy: AIOStreams downloads the file for the player and for this read
+      // alike, so the service sees one IP address, AIOStreams'. A plain playback link is never opened: this server would be
+      // a second address on the account. Services read with the install's own key (TorBox, Premiumize) keep their own path.
       const proxied=aio&&typeof stream?.url==='string'&&aioProxyLink(stream.url,origin)&&!(stream.streamData?.service?.id==='torbox'&&config.torboxApiKey)&&!(stream.streamData?.service?.id==='premiumize'&&config.premiumizeApiKey);
-      if((debridOn||proxied)&&isAioSelfHostRow(stream)&&selfHostServiceAllowed(stream.streamData.service.id)){
+      if(proxied&&isAioSelfHostRow(stream)&&selfHostServiceAllowed(stream.streamData.service.id)){
         debridRows++;
-        if(typeof stream.url!=='string'||!(proxied||aioUsenetLink(stream.url,origin))){unsupportedRejected++;continue;}
         const h=stream.behaviorHints??{},nzb=stream.streamData?.type==='usenet';
         const file:VideoFile={url:stream.url,name:String(h.filename||stream.streamData?.filename||streamFilename(stream)),size:Number(h.videoSize)||aioFileSize(stream)||0,source:'aiostreams-debrid',...(nzb?{nzb:true}:{})};
         if(!(Number.isSafeInteger(file.size)&&file.size>0&&usable(file,hint))){invalidRejected++;continue;}

@@ -60,7 +60,7 @@ import { closeStorageIndexes } from './storage-index.js';
 import { loadConfig, type Config } from './config.js';
 import { applyUrlConfig, parseRoute } from './config-url.js';
 import { configureAssets } from './configure.js';
-import { selfHostDebrid, audioOnly } from './runtime-settings.js';
+import { audioOnly } from './runtime-settings.js';
 import { ownerAvatarFile } from './site-shell.js';
 import { landingPage } from './landing.js';
 import { buildManifest } from './manifest.js';
@@ -538,7 +538,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
       forgetInstall(remove[1]!);
       return send(res,200,JSON.stringify({ok:true}));
     }
-    if (/^(?:\/u\/[\w-]{32})?\/(faq|translate)\/?$/.test(url.pathname)) { res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}); res.end(req.method==='HEAD'?undefined:faqPage(selfHostDebrid())); return; }
+    if (/^(?:\/u\/[\w-]{32})?\/(faq|translate)\/?$/.test(url.pathname)) { res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}); res.end(req.method==='HEAD'?undefined:faqPage()); return; }
     if (/^(?:\/u\/[\w-]{32})?\/activity\/?$/.test(url.pathname)) { res.writeHead(302,{Location:url.pathname.replace(/activity\/?$/,'requests')+url.search});res.end();return; }
     const support=/^\/u\/([A-Za-z0-9_-]{32})\/api\/diagnostics$/.exec(pathname);
     if(support){
