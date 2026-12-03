@@ -121,6 +121,12 @@
   else content.append(el('p',t('No settings saved with this code (older code or deleted install).'),'hint'));
   if(r.sources?.length)content.append(table('Sources in this request',[['Source',s=>s.name],['Status',s=>s.status],['Rows',s=>s.rows],['Time (ms)',s=>s.ms],['Problem',s=>s.problem||t('None')]],r.sources));
   if(r.trail?.length)content.append(table('Problems logged',[['Event',e=>e.event],['Source',e=>e.source],['Stage',e=>[e.stage,e.operation].filter(Boolean).join(' · ')],['Code',e=>[e.code,e.status].filter(Boolean).join(' · ')],['Detail',e=>e.detail]],r.trail));
+  if(r.timing)content.append(list('Timing',[['Reference',r.timing.reference],['English reference',r.timing.englishReference],['From cache',r.timing.cached],['Video details sent by the player',r.timing.videoDetails]]));
+  if(r.selection)content.append(list('Picked subtitle',[['Provider',r.selection.source],['File',r.selection.filename],['Language',r.selection.language],['Timing',r.selection.timingStatus],['Backup used',r.selection.fallbackUsed],['Attempts',r.selection.attempts],['Error',r.selection.error]]));
+  if(r.results?.length)content.append(table('Results returned',[['#',x=>x.rank],['Provider',x=>x.source+(x.ai?' · AI':'')],['Language',x=>x.language],['Timing check',x=>[x.ready?'✓ ready':'',x.timing,x.offset!==undefined?(x.offset>0?'+':'')+x.offset+' s':'',x.agreement!==undefined?Math.round(x.agreement*100)+'%':''].filter(Boolean).join(' · ')||'—'],['Label',x=>x.label]],r.results));
+  if(r.checks?.length)content.append(table('Failed checks (downloads)',[['Provider',x=>x.source],['HTTP',x=>[x.status,x.providerStatus&&x.providerStatus!==x.status?'provider '+x.providerStatus:''].filter(Boolean).join(' · ')||'—'],['Reason',x=>[x.reason,x.code].filter(Boolean).join(' · ')||'—'],['Error',x=>x.error]],r.checks));
+  if(r.checkedBySource&&Object.keys(r.checkedBySource).length)content.append(list('Downloads to check timing',Object.entries(r.checkedBySource)));
+  if(r.addons)content.append(list('Subtitle addons',[['Answered',r.addons.ok],['Failed',r.addons.failed.map(f=>f.host+': '+f.error)]]));
   if(r.providerErrors?.length)content.append(list('Messages shown to the user',[['Messages',r.providerErrors]]));
  }
  async function refresh(){const refresh=$('admin-refresh');if(refresh)refresh.disabled=true;status(t('Loading…'));try{snapshot=await api('snapshot');render();status('');}catch(e){status(e.message,true);}finally{if(refresh)refresh.disabled=false;}}

@@ -25,7 +25,14 @@ export interface SupportReport extends DiagnosticInput {supportCode:string;versi
 /** Per-source outcome of the request's subtitle search. `problem` is the user-facing text (e.g. "SubSource rejected the key; check it in setup"). */
 export interface SupportSource {name:string;status:'ready'|'error'|'loading';rows?:number;ms?:number;problem?:string}
 /** Admin-only extras kept with a code for 24 hours: settings at that moment, sources and logged problems. */
-export interface SupportDetails {install:string;client?:string;settings?:SupportSettings;sources?:SupportSource[];trail?:TrailEntry[];providerErrors?:string[]}
+/** A returned row: who supplied it and how its timing was checked. */
+export interface SupportResult {rank:number;source:string;language:string;label?:string;timing?:string;offset?:number;agreement?:number;ready?:boolean;ai?:boolean}
+/** A subtitle downloaded to check timing that failed: provider, HTTP status and the exact error. */
+export interface SupportCheck {source:string;status?:number|null;providerStatus?:number;code?:string;reason?:string;error?:string}
+export interface SupportDetails {install:string;client?:string;settings?:SupportSettings;sources?:SupportSource[];trail?:TrailEntry[];providerErrors?:string[];
+ results?:SupportResult[];checks?:SupportCheck[];checkedBySource?:Record<string,number>;addons?:{ok:string[];failed:Array<{host:string;error:string}>};
+ timing?:{reference?:string;englishReference?:string;cached?:boolean;videoDetails?:string[]};
+ selection?:{source?:string;filename?:string;language?:string;error?:string;timingStatus?:string;fallbackUsed?:boolean;attempts?:number}}
 export const SUPPORT_CODE_TTL_MS=24*3600000;
 const ownerKey=(owner:string)=>createHash('sha256').update('support:'+owner).digest('hex');
 const validOwner=(owner:string)=>/^[\w-]{32}$/.test(owner);

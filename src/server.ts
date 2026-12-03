@@ -10,7 +10,7 @@ import {RequestIdentity as ClientRequestIdentity,RequestRateLimits,requestKind,i
 import {INTERNAL_LOOPBACK_HEADER,INTERNAL_LOOPBACK_TOKEN} from './public-fetch.js';
 import {AdminAuth} from './admin-auth.js';
 import {fetchAndInspect,DEFAULT_FETCH_OPTIONS} from './verify/fetch.js';
-import {SupportDiagnostics,type SupportSource} from './support-diagnostics.js';
+import {SupportDiagnostics,type SupportDetails} from './support-diagnostics.js';
 import {supportSettings} from './support-settings.js';
 import {subtitleFailure,subtitleFailureMessage} from './subtitle-failure.js';
 import {ExternalTimingService} from './external-timing.js';
@@ -229,10 +229,11 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
   // Kept with each support code for 24 hours (admin lookup): the install's settings at that moment (no keys), the player,
   // per-source search results and the problems this request logged.
   const noLinks=(text:string)=>text.replace(/https?:\/\/\S+/gi,'[link]').replace(/[A-Za-z0-9_-]{24,}/g,'[id]').slice(0,200);
-  const supportDetails=(owner:string,req:import('node:http').IncomingMessage,extra:{sources?:SupportSource[];providerErrors?:string[]}={})=>{
+  const selectionSource=(row:{sourceUrl?:string;filename?:string;language?:string})=>{let source='kept copy';try{if(row.sourceUrl)source=new URL(row.sourceUrl).hostname;}catch{}return {source,...(row.filename?{filename:noLinks(row.filename)}:{}),...(row.language?{language:row.language}:{})};};
+  const supportDetails=(owner:string,req:import('node:http').IncomingMessage,extra:Omit<SupportDetails,'install'|'settings'|'client'|'trail'>={})=>{
     let settings;try{const c=users?.get(owner);if(c)settings=supportSettings(c);}catch{}
     return {...(settings?{settings}:{}),client:playerClient(String(req.headers['user-agent']??''),String(req.headers.origin??'')),trail:logTrail(),
-      ...(extra.sources?{sources:extra.sources}:{}),...(extra.providerErrors?.length?{providerErrors:extra.providerErrors.slice(0,30).map(noLinks)}:{})};
+      ...extra,...(extra.providerErrors?.length?{providerErrors:extra.providerErrors.slice(0,30).map(noLinks)}:{providerErrors:undefined})};
   };
   const requests=new SubtitleRequests(join(process.env.CONFIG_DIR??'./data/configs','..','subtitle-requests'));
   const workflow=new MediaWorkflow(base,providers,ai,workflowResolve,{syncLibrary,recent,readLocal,wyzieFallback});
@@ -578,7 +579,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
       try{
         const result=await selections.download(selection[1]!);
         if(!result)return send(res,410,JSON.stringify({err:'Subtitle link expired',code:'subtitle_ticket_expired'}));
-        let report;try{report=diagnostics.record(row.owner,{event:'selection',mediaId:row.mediaId,timingStatus:result.timingStatus,downloadStatus:'delivered',referenceSource:result.referenceSource,elapsedMs:Date.now()-started,timingCached:result.cached,fallbackUsed:result.fallbackUsed,selectionAttempts:result.attempts},String(req.headers['user-agent']??''),supportDetails(row.owner,req));telemetry.record({kind:'subtitle_selection',mediaId:row.mediaId,type:row.type,timingStatus:result.timingStatus,elapsedMs:Date.now()-started,supportCode:report?.supportCode,fallbackUsed:result.fallbackUsed,selectionAttempts:result.attempts},row.owner);}catch{}
+        let report;try{report=diagnostics.record(row.owner,{event:'selection',mediaId:row.mediaId,timingStatus:result.timingStatus,downloadStatus:'delivered',referenceSource:result.referenceSource,elapsedMs:Date.now()-started,timingCached:result.cached,fallbackUsed:result.fallbackUsed,selectionAttempts:result.attempts},String(req.headers['user-agent']??''),supportDetails(row.owner,req,{selection:{...selectionSource(row),timingStatus:result.timingStatus,fallbackUsed:result.fallbackUsed,attempts:result.attempts}}));telemetry.record({kind:'subtitle_selection',mediaId:row.mediaId,type:row.type,timingStatus:result.timingStatus,elapsedMs:Date.now()-started,supportCode:report?.supportCode,fallbackUsed:result.fallbackUsed,selectionAttempts:result.attempts},row.owner);}catch{}
         if(report)res.setHeader('X-SubSyncer-Support',report.supportCode);
         if(result.filename)res.setHeader('Content-Disposition',subtitleDisposition(result.filename));
         res.setHeader('X-SubSyncer-Timing',result.timingStatus);res.setHeader('X-SubSyncer-Fallback',result.fallbackUsed?'used':'none');res.setHeader('Access-Control-Expose-Headers','X-SubSyncer-Support, X-SubSyncer-Timing, X-SubSyncer-Fallback');
@@ -590,7 +591,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
         const out=playerBody(result.body,!!row.fallback?.flags?.includes('s'));return send(res,200,out,subtitleContentType(out));
       }catch(error){
         const failure=subtitleFailure(error),downloadStatus=row.sourceUrl&&!row.original?'failed' as const:'fallback' as const;
-        let report;try{report=diagnostics.record(row.owner,{event:'failure',mediaId:row.mediaId,timingStatus:'unavailable',downloadStatus,failureReason:failure.reason,providerStatus:failure.providerStatus,elapsedMs:Date.now()-started},String(req.headers['user-agent']??''),supportDetails(row.owner,req));telemetry.record({kind:'selection_recheck_failed',mediaId:row.mediaId,timingStatus:'unavailable',code:failure.reason,status:failure.providerStatus,supportCode:report?.supportCode},row.owner);}catch{}
+        let report;try{report=diagnostics.record(row.owner,{event:'failure',mediaId:row.mediaId,timingStatus:'unavailable',downloadStatus,failureReason:failure.reason,providerStatus:failure.providerStatus,elapsedMs:Date.now()-started},String(req.headers['user-agent']??''),supportDetails(row.owner,req,{selection:{...selectionSource(row),error:noLinks((error instanceof Error?error.name+': '+error.message:String(error)))}}));telemetry.record({kind:'selection_recheck_failed',mediaId:row.mediaId,timingStatus:'unavailable',code:failure.reason,status:failure.providerStatus,supportCode:report?.supportCode},row.owner);}catch{}
         if(report)res.setHeader('X-SubSyncer-Support',report.supportCode);
         res.setHeader('X-SubSyncer-Timing','unavailable');res.setHeader('Access-Control-Expose-Headers','X-SubSyncer-Support, X-SubSyncer-Timing');
         if(downloadStatus==='failed')return send(res,502,JSON.stringify({err:subtitleFailureMessage(failure.reason),code:'subtitle_download_failed',reason:failure.reason,...(failure.providerStatus?{providerStatus:failure.providerStatus}:{})}));
@@ -1331,7 +1332,13 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           try{
             const failures=result.stats.verificationFailures??[];
             const classified=failures.map(f=>subtitleFailure({status:f.providerStatus??f.status,code:f.code,name:f.error}));
-            const report=diagnostics.record(owner,{event:'playback',mediaId:directId,timingStatus:timingReference?'ready':timingPreparation.status,referenceSource:timingReference?'embedded':englishReference?.source??'none',inspected:result.stats.inspected,timingVerified:subtitles.filter(s=>readyUrls.has(s.url)).length,downloadFailures:failures.length,quotaFailures:classified.filter(f=>f.reason==='download_quota').length,rateLimitFailures:classified.filter(f=>f.reason==='rate_limited').length,returned:subtitles.length,verified:result.stats.verified,elapsedMs:Date.now()-started,searchMs:searchElapsedMs,verificationMs:verificationElapsedMs,timingWaitMs,timingCached:!!cachedTiming,hasVideoDetails:!!(parsed.extras.filename||parsed.extras.videoHash),hasVideoHash:!!parsed.extras.videoHash},String(req.headers['user-agent']??''),supportDetails(owner,req,{sources:(direct.providers??[]).map(p=>({name:p.name,status:p.status,...(p.rows!==undefined?{rows:p.rows}:{}),...(p.latencyMs!==undefined?{ms:p.latencyMs}:{}),...(p.problem?{problem:p.problem}:{})})),providerErrors:[...direct.errors,...merged.failed.map(f=>String(f.error))]}));
+            const report=diagnostics.record(owner,{event:'playback',mediaId:directId,timingStatus:timingReference?'ready':timingPreparation.status,referenceSource:timingReference?'embedded':englishReference?.source??'none',inspected:result.stats.inspected,timingVerified:subtitles.filter(s=>readyUrls.has(s.url)).length,downloadFailures:failures.length,quotaFailures:classified.filter(f=>f.reason==='download_quota').length,rateLimitFailures:classified.filter(f=>f.reason==='rate_limited').length,returned:subtitles.length,verified:result.stats.verified,elapsedMs:Date.now()-started,searchMs:searchElapsedMs,verificationMs:verificationElapsedMs,timingWaitMs,timingCached:!!cachedTiming,hasVideoDetails:!!(parsed.extras.filename||parsed.extras.videoHash),hasVideoHash:!!parsed.extras.videoHash},String(req.headers['user-agent']??''),supportDetails(owner,req,{sources:(direct.providers??[]).map(p=>({name:p.name,status:p.status,...(p.rows!==undefined?{rows:p.rows}:{}),...(p.latencyMs!==undefined?{ms:p.latencyMs}:{}),...(p.problem?{problem:p.problem}:{})})),providerErrors:[...direct.errors,...merged.failed.map(f=>String(f.error))],
+              results:subtitles.slice(0,20).map((row,i)=>{const src=result.rowSources?.[row.url];return {rank:i+1,source:row.id.startsWith('dual:')?'dual (two subtitles)':src?.source??(aiUrls.has(row.url)?'AI translation':'other'),language:row.lang,...(row.label?{label:noLinks(row.label)}:{}),
+                ...(src?.timing?{timing:src.timing}:{}),...(src?.offset!==undefined?{offset:src.offset}:{}),...(src?.agreement!==undefined?{agreement:src.agreement}:{}),ready:readyUrls.has(row.url),...(aiUrls.has(row.url)||machineUrls.has(row.url)?{ai:true}:{})};}),
+              checks:failures.slice(0,30).map((f,i)=>({source:f.source,status:f.status,...(f.providerStatus?{providerStatus:f.providerStatus}:{}),...(f.code?{code:f.code}:{}),reason:classified[i]?.reason,...(f.error?{error:noLinks(String(f.error))}:{})})),
+              checkedBySource:result.stats.inspectedBySource,
+              addons:{ok:merged.ok.map(b=>{try{return new URL(b).hostname;}catch{return 'addon';}}),failed:merged.failed.map(f=>{let host='addon';try{host=new URL(f.base).hostname;}catch{}return {host,error:noLinks(String(f.error))};})},
+              timing:{reference:timingReference?'embedded':englishReference?.source??'none',...(englishReference?.source?{englishReference:String(englishReference.source)}:{}),cached:!!cachedTiming,videoDetails:[parsed.extras.filename?'filename':'',parsed.extras.videoHash?'hash':'',parsed.extras.videoSize?'size':''].filter(Boolean)}}));
             supportCode=report?.supportCode;
             telemetry.record({kind:'subtitle_result',mediaId:directId,type:parsed.type,returned:subtitles.length,verified:result.stats.verified,elapsedMs:Date.now()-started,timingStatus:timingReference?'ready':timingPreparation.status,supportCode,searchMs:searchElapsedMs,verificationMs:verificationElapsedMs,timingWaitMs,hasVideoDetails:!!(parsed.extras.filename||parsed.extras.videoHash),hasVideoHash:!!parsed.extras.videoHash},owner);
           }catch{}

@@ -511,6 +511,8 @@ export interface PipelineResult {
   machineUrls?:string[];
   /** Provenance of each returned row by final URL; never sent to clients. */
   origins?:Record<string,SubtitleOrigin|undefined>;
+  /** Support: provider and timing check of each returned row by final URL; never sent to clients. */
+  rowSources?:Record<string,{source:string;timing?:string;offset?:number;agreement?:number;error?:string}>;
   subtitles: Array<{ id: string; url: string; lang: string; label?: string }>;
   stats: {
     received: number;
@@ -804,6 +806,7 @@ export async function runPipeline(
     subtitles,
     timingTiers:Object.fromEntries(ordered.map(c=>[c.raw.url,timingTier(c.verification,config.autoShift)])),
     origins:Object.fromEntries(ordered.map(c=>[c.raw.url,c.raw.origin])),
+    rowSources:Object.fromEntries(ordered.map(c=>{const v=c.verification;return [c.raw.url,{source:verificationSource(c),...(v?.timingSource?{timing:String(v.timingSource)}:{}),...(Number.isFinite(v?.offset)?{offset:Math.round(v!.offset!*100)/100}:{}),...(Number.isFinite(v?.agreement)?{agreement:Math.round(v!.agreement!*100)/100}:{}),...(v&&!v.ok&&v.error?{error:String(v.error).slice(0,160)}:{})}];})),
     readyUrls:ordered.filter(c=>timingReady(c.verification,config.autoShift)).map(c=>c.raw.url),
     machineUrls:ordered.filter(c=>c.raw.machineTranslated===true||c.raw.sharedAi===true||c.raw.wyzieAiCached===true).map(c=>c.raw.url),
     stats: {

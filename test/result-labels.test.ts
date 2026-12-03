@@ -54,3 +54,9 @@ it('AI rows name the install subtitle language, not always Arabic', () => {
   expect(buildAIResultLabel('gemini','Movie','ar',0,1,[],undefined,'ro')).toContain('الرومانية');
   expect(buildAIResultLabel('gemini','Movie','ar',0,1,[],undefined)).toContain('العربية');
 });
+
+it('support: each returned row records which provider supplied it', async () => {
+  const c={...loadConfig({PUBLIC_MODE:'true',LANG_PREF:'ro'}),verify:false,resultRankTotal:4};
+  const result=await runPipeline([{id:'subsro:1',url:'https://cdn.example/r.srt',lang:'ron',source:'subsro',releaseName:'Film.2026.1080p'} as never],{},c);
+  expect(result.rowSources?.['https://cdn.example/r.srt']?.source).toBe('subsro');
+});
