@@ -143,7 +143,7 @@ describe('quota protection and persistent downloads', () => {
       const other={...c,subdlApiKey:'different-test-key'};const otherSub=(await reopened.search(other,'movie','tt1')).subtitles[0]!;
       await expect(reopened.download(tokenOf(otherSub.url))).rejects.toMatchObject({code:'download_quota',status:429});expect(downloads).toBe(2);
       const afterRestart=await new ProviderHub(fetcher,dir).search(other,'movie','tt1');expect(afterRestart.subtitles).toHaveLength(0);expect(afterRestart.errors[0]).toContain('download quota exhausted');expect(afterRestart.stableErrors).toBe(true);
-      expect(readdirSync(dir).every(name=>name==='tickets'||name==='search-usage'||/^[a-f0-9]{64}\.(srt|quota\.json)$/.test(name))).toBe(true);
+      expect(readdirSync(dir).every(name=>name==='tickets'||name==='search-usage'||name==='search-library'||/^[a-f0-9]{64}\.(srt|quota\.json)$/.test(name))).toBe(true);
     }finally{rmSync(dir,{recursive:true,force:true});}
   });
   it('bounds disk bytes, expires old files, and rejects unsafe cache keys', async () => {

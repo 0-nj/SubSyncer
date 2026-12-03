@@ -8,6 +8,7 @@ import { Inflate } from 'fflate';
 import { createExtractorFromData } from 'node-unrar-js';
 import { decodeSubtitle } from './shift/encoding.js';
 import { canonicalLanguage } from './languages.js';
+import { cueBlocks, formatClock, isAssContent } from './shift/timestamps.js';
 
 export interface ArchiveTarget {
   season?: number; episode?: number; language?: string;
@@ -223,15 +224,77 @@ function findEpisode(names: string[], e: number, s: number, seasonMarkers = true
     ?? (loose.length > 1 ? varyingNumber(loose.map(baseName), e, s, loose) : undefined);
 }
 
-/** Without an episode: a file named for the language, then the largest (a full track over a forced one). */
-function pickFile(files: Files, names: string[], language?: string): string {
+/** The files of the language: those named for it, else all. */
+function languagePool(names: string[], language?: string): string[] {
   const lang = language ? canonicalLanguage(language) : undefined;
   const named = lang ? names.filter(n => baseName(n).toLowerCase().split(/[^a-z\u0600-\u06ff]+/).some(t => t.length >= 2 && canonicalLanguage(t) === lang)) : [];
-  const pool = named.length ? named : names;
+  return named.length ? named : names;
+}
+
+/** Without an episode: a file named for the language, then the largest (a full track over a forced one). */
+function pickFile(files: Files, pool: string[]): string {
   return pool.reduce((best, n) => files[n]!.length > files[best]!.length ? n : best, pool[0]!);
 }
 
-/** The subtitle for the requested episode, else the best single file. */
+/** "Film.CD1.srt", "Film - Disc 2.srt", "Film part1.srt", "Film 1of2.srt": a disc number (1-4) and the name without it. */
+const DISC = /(?:^|[^a-z0-9])(?:cd|dis[ck]|part|pt)[ ._-]*0*([1-4])(?![0-9])|(?:^|[^0-9])([1-4])[ ._-]*of[ ._-]*[2-4](?![0-9])/i;
+function discNumber(name: string): { part: number; stem: string } | undefined {
+  const base = baseName(name).replace(/\.[a-z0-9]{2,4}$/i, ''), m = DISC.exec(base);
+  if (!m) return undefined;
+  return { part: Number(m[1] ?? m[2]), stem: (base.slice(0, m.index) + '\u0000' + base.slice(m.index + m[0].length)).toLowerCase().replace(/[^\p{L}\p{N}\u0000]+/gu, ' ').trim() };
+}
+
+/** The discs of one film, in order (2-4 files of one name numbered 1..n), or undefined. */
+export function discSet(names: string[]): string[] | undefined {
+  const groups = new Map<string, Map<number, string>>();
+  for (const n of names) {
+    const d = discNumber(n);
+    if (!d) continue;
+    const group = groups.get(d.stem) ?? new Map<number, string>();
+    if (group.has(d.part)) group.set(0, ''); // two files claim one disc: not a clean set
+    group.set(d.part, n); groups.set(d.stem, group);
+  }
+  const sets = [...groups.values()].filter(g => !g.has(0) && g.size >= 2 && [...g.keys()].every(k => k <= g.size));
+  return sets.length === 1 ? [...sets[0]!.keys()].sort((a, b) => a - b).map(k => sets[0]!.get(k)!) : undefined;
+}
+
+/** A disc runs at most this long (a whole film is longer, so two films called "Part 1" and "Part 2" are never joined). */
+const MAX_DISC_SECONDS = 100 * 60;
+/** A later disc restarts its clock: its first line comes within this time of 0. */
+const DISC_RESTART_SECONDS = 15 * 60;
+/** Gap put after a disc's last line before the next disc starts (the real gap is unknown; timing checks refine it). */
+const DISC_GAP_SECONDS = 1;
+
+/**
+ * SRT discs of one film joined into one track: every later disc moved to start after the one before it, cues
+ * numbered again. Undefined when a part is not SRT, has no lines, runs longer than a disc, or does not restart.
+ */
+export function joinDiscs(parts: string[]): string | undefined {
+  if (parts.length < 2) return undefined;
+  const out: string[] = [];
+  let offset = 0, previousEnd = 0, index = 0;
+  for (const [k, text] of parts.entries()) {
+    if (isAssContent(text)) return undefined;
+    const blocks = cueBlocks(text.replace(/^\ufeff/, '').replace(/^WEBVTT[^\n]*\n/, '')).filter(b => b.header && b.timing >= 0);
+    if (!blocks.length) return undefined;
+    const first = blocks[0]!.header!.start, last = Math.max(...blocks.map(b => b.header!.end));
+    if (last - first > MAX_DISC_SECONDS) return undefined;
+    if (k > 0) {
+      // A disc whose clock goes on from the one before needs no move.
+      if (first >= previousEnd) offset = 0;
+      else if (first <= DISC_RESTART_SECONDS) offset = previousEnd + DISC_GAP_SECONDS;
+      else return undefined;
+    }
+    for (const b of blocks) {
+      const h = b.header!, text = b.lines.slice(b.timing + 1);
+      out.push(`${++index}\n${formatClock(h.start + offset)} --> ${formatClock(h.end + offset)}\n${text.join('\n')}`);
+    }
+    previousEnd = last + offset;
+  }
+  return out.join('\n\n') + '\n';
+}
+
+/** The subtitle for the requested episode, else the best single file (or a film's discs joined). */
 export function pickSubtitle(files: Files, opts: ArchiveTarget = {}): string {
   const names = Object.keys(files).filter(n => !JUNK.test(n.replace(/\\/g, '/'))).sort();
   if (!names.length) throw new NoSubtitleInArchive();
@@ -242,7 +305,18 @@ export function pickSubtitle(files: Files, opts: ArchiveTarget = {}): string {
       ?? (abs !== undefined && abs !== e ? findEpisode(names, abs, s, false) : undefined);
     if (!name) throw new EpisodeNotInArchive();
   } else {
-    name = pickFile(files, names, opts.language);
+    const pool = languagePool(names, opts.language);
+    name = pickFile(files, pool);
+    // A film split over discs (CD1 + CD2): the discs joined, unless one whole file is about as large as them together.
+    const discs = opts.episode === undefined ? discSet(pool) : undefined;
+    if (discs) {
+      const total = discs.reduce((n, d) => n + files[d]!.length, 0), whole = pool.filter(n => !discs.includes(n));
+      const single = whole.length ? pickFile(files, whole) : undefined;
+      if (!single || files[single]!.length < total * 0.8) {
+        const joined = joinDiscs(discs.map(d => decodeSubtitle(Buffer.from(files[d]!), opts.language).text));
+        if (joined) return joined;
+      } else name = single;
+    }
   }
   return decodeSubtitle(Buffer.from(files[name]!), opts.language).text;
 }

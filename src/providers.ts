@@ -14,7 +14,7 @@ import { canonicalLanguage, providerLanguages, subdlLanguage, wyzieLanguage, ope
 import { remoteFetch } from './public-fetch.js';
 const ARCHIVE_BYTES=30_000_000;
 import { decodeSubtitle } from './shift/encoding.js';
-import { extractSubtitle, isArchive, NoSubtitleInArchive, EpisodeNotInArchive, UnsupportedArchive, type ArchiveTarget } from './archive.js';
+import { extractSubtitle, joinDiscs, isArchive, NoSubtitleInArchive, EpisodeNotInArchive, UnsupportedArchive, type ArchiveTarget } from './archive.js';
 import { absoluteEpisodeFor } from './meta/episode.js';
 import { beforeDeadline } from './search-readiness.js';
 import { communityBase, communitySearch, type PublicSubtitle } from './public-sources.js';
@@ -38,6 +38,7 @@ import { WorkLimiter, workLimit } from './work-limit.js';
 import { readFileSync } from 'node:fs';
 import { ProviderError, providerError } from './provider-error.js';
 import { SubtitleDiskCache } from './subtitle-cache.js';
+import { SearchLibrary } from './search-library.js';
 import { parseTimeline } from './verify/cues.js';
 import {xzUncompressedSize} from './xz-size.js';
 /** Largest decompressed AnimeTosho track accepted (ASS tracks with styling run larger than the 2 MB SRT cap). */
@@ -57,6 +58,13 @@ async function extractFromPack(b:Uint8Array,{absolute,...target}:ArchiveOptions)
 }
 const UA='SubSyncer v'+JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
 type Item=Record<string,any>;
+/** OpenSubtitles files of one upload, as rows: a film's discs (cd_number 1..n, 2-4 of them) together, any other file alone. */
+export function openSubtitlesParts(files:Item[],episode:boolean):Item[][]{
+ const numbers=files.map(f=>Number(f?.cd_number));
+ if(!episode&&files.length>=2&&files.length<=4&&new Set(numbers).size===files.length&&numbers.every(n=>Number.isInteger(n)&&n>=1&&n<=files.length))
+  return [[...files].sort((a,b)=>Number(a.cd_number)-Number(b.cd_number))];
+ return files.map(f=>[f]);
+}
 type Ticket={ expires:number; key:string; account:string; source:string; /** Same for every account: marks an upload that holds no subtitle. */ upload:string; load:()=>Promise<string>; /** Install whose own key or login `load` spends (keyed sources only); `account` is that credential's digest. */ owner?:string; body?:string; pending?:Promise<string>; /** Media id the row was listed for (logs only). */ mediaId?:string };
 /** Keyed sources: a credential can be at fault. The others need no key, so never tell the user to check one. */
 const KEYED_SOURCES=new Set(['OpenSubtitles','SubDL','SubSource','Wyzie']);
@@ -144,10 +152,12 @@ export class ProviderHub {
   }catch{/* Logging must not break a search. */}
  }
  private disk:SubtitleDiskCache;
+ /** Lists of the keyless sources kept on disk per title (search-library.ts). */
+ private library:SearchLibrary;
  private savedTickets:PrivateRecords<{key:string;expires:number}>;
  private ticketWrites=0;
  private searchBudget:ProviderSearchBudget;
- constructor(private fetchImpl:typeof fetch=remoteFetch,cacheDir=process.env.SUBTITLE_CACHE_DIR||(process.env.CONFIG_DIR?join(dirname(process.env.CONFIG_DIR),'subtitle-downloads'):undefined),searchBudget?:ProviderSearchBudget) {this.searchBudget=searchBudget??new ProviderSearchBudget(undefined,cacheDir?join(cacheDir,'search-usage'):undefined);this.subtitlecat=new SubtitleCatSource(fetchImpl);this.disk=new SubtitleDiskCache(cacheDir);this.savedTickets=new PrivateRecords(cacheDir?join(cacheDir,'tickets'):undefined);}
+ constructor(private fetchImpl:typeof fetch=remoteFetch,cacheDir=process.env.SUBTITLE_CACHE_DIR||(process.env.CONFIG_DIR?join(dirname(process.env.CONFIG_DIR),'subtitle-downloads'):undefined),searchBudget?:ProviderSearchBudget) {this.searchBudget=searchBudget??new ProviderSearchBudget(undefined,cacheDir?join(cacheDir,'search-usage'):undefined);this.subtitlecat=new SubtitleCatSource(fetchImpl);this.disk=new SubtitleDiskCache(cacheDir);this.library=new SearchLibrary(cacheDir?join(cacheDir,'search-library'):undefined);this.savedTickets=new PrivateRecords(cacheDir?join(cacheDir,'tickets'):undefined);}
  async validate(c:Config):Promise<SourceValidation[]> {
   return validateSources(c,this.fetchImpl,()=>this.osAuth(c),(url,language,headers)=>this.text(url,headers, {language}),this.subtitlecat);
  }
@@ -320,7 +330,7 @@ export class ProviderHub {
  warm(c:Config,type:string,id:string){
   const media=parseMediaId(id);
   if(!c.publicUrl||!media||media.tmdb)return;
-  if(c.subtitlecat&&sourceAllowed('subtitlecat'))void this.subtitlecat.search(type,id,providerLanguages(c.langPref)[0]??'ar').catch(()=>{});
+  if(c.subtitlecat&&sourceAllowed('subtitlecat')){const lang=providerLanguages(c.langPref)[0]??'ar';void this.library.list('subtitlecat',[type,id,lang],()=>this.subtitlecat.search(type,id,lang)).catch(()=>{});}
   // anime: season sizes, release lists and details land in AnimeTosho's caches before the subtitle request
   if(sourceAllowed('animetosho'))void animetoshoSearch(this.fetchImpl,type,media.id,media.season,media.episode,providerLanguages([...c.langPref,'en'])).catch(()=>{});
   if(sourceAllowed('tsukihime'))void tsukihimeSearch(this.fetchImpl,type,media.id,media.season,media.episode,providerLanguages(c.langPref)).catch(()=>{});
@@ -333,11 +343,11 @@ export class ProviderHub {
   const asked=providerLanguages([...(c.queryLangs??[]),...langs]),others=new Set(asked.filter(l=>!langs.includes(l)));
   const jobs:Array<[string,()=>Promise<RawSubtitle[]>]>=[];
   if(c.subtitlecat && imdb) jobs.push(['Subtitle Cat',async()=>{
-   const list=await this.subtitlecat.search(type,id,asked[0]??'ar');
+   const list=await this.library.list('subtitlecat',[type,id,asked[0]??'ar'],()=>this.subtitlecat.search(type,id,asked[0]??'ar'));
    return list.map(s=>aiMarked(this.ticket(c,'subtitlecat',s.id,s.language,s.release,()=>this.text(s.url,SUBTITLECAT_HEADERS,{language:s.language})),true));
   }]);
   if(yifyEnabled() && imdb && type==='movie') jobs.push(['YIFY',async()=>{
-   const list=await yifySearch(this.fetchImpl,type,imdb,asked[0]??'ar');
+   const list=await this.library.list('yify',[type,imdb,asked[0]??'ar'],()=>yifySearch(this.fetchImpl,type,imdb,asked[0]??'ar'));
    return list.map(s=>this.ticket(c,'yify',s.id,s.language,s.release,()=>this.text(s.url,YIFY_HEADERS,{language:s.language}),id));
   }]);
   if(c.communityToken==='shared'&&communityBase()) jobs.push(['Stremio Community Subtitles',async()=>{
@@ -355,21 +365,21 @@ export class ProviderHub {
    ?runningNumbers(this.fetchImpl,imdb,Number(season),Number(episode),extras).then(n=>n[0]).catch(()=>undefined):Promise.resolve(undefined);
   const keyed=async()=>{const n=await longRun;return n===undefined?{season,episode}:{season:'1',episode:String(n)};};
   if(imdb && type==='series' && season && episode) jobs.push(['Gestdown',async()=>{
-   const list=await gestdownSearch(this.fetchImpl,type,imdb,season,episode,asked);
+   const list=await this.library.list('gestdown',[type,imdb,season,episode,asked],()=>gestdownSearch(this.fetchImpl,type,imdb,season,episode,asked));
    return list.map(s=>this.ticket(c,'gestdown',s.id,s.language,s.release,()=>this.text(s.url,{'User-Agent':'SubSyncer'},{language:s.language}),id));
   }]);
   if(imdb && type==='series' && season && episode) jobs.push(['TVsubtitles',async()=>{
-   const list=await tvsubtitlesSearch(this.fetchImpl,type,imdb,season,episode,asked);
+   const list=await this.library.list('tvsubtitles',[type,imdb,season,episode,asked],()=>tvsubtitlesSearch(this.fetchImpl,type,imdb,season,episode,asked));
    return list.map(s=>this.ticket(c,'tvsubtitles',s.id,s.language,s.release,async()=>this.text(await tvsubtitlesZipUrl(this.fetchImpl,s.id),TVSUBTITLES_HEADERS,{...ep,language:s.language}),id));
   }]);
   // Keyless sites added 2026-12-02 (from USS's source list): Moviesubtitles.org (films, many languages incl. Arabic and
   // Brazilian Portuguese), Subtitulamos.tv (series: English, Spanish, French, Catalan, Galician), AltyaziDB (Turkish, English).
   if(imdb && type==='movie' && sourceAllowed('moviesubtitles')) jobs.push(['Moviesubtitles.org',async()=>{
-   const list=await moviesubtitlesSearch(this.fetchImpl,type,imdb,asked);
+   const list=await this.library.list('moviesubtitles',[type,imdb,asked],()=>moviesubtitlesSearch(this.fetchImpl,type,imdb,asked));
    return list.map(s=>this.ticket(c,'moviesubtitles',s.id,s.language,s.release,()=>this.text(s.url,MOVIESUBTITLES_HEADERS,{language:s.language}),id));
   }]);
   if(imdb && type==='series' && season && episode && sourceAllowed('subtitulamos')) jobs.push(['Subtitulamos',async()=>{
-   const list=await subtitulamosSearch(this.fetchImpl,type,imdb,season,episode,asked);
+   const list=await this.library.list('subtitulamos',[type,imdb,season,episode,asked],()=>subtitulamosSearch(this.fetchImpl,type,imdb,season,episode,asked));
    return list.map(s=>this.ticket(c,'subtitulamos',s.id,s.language,s.release,()=>this.text(s.url,{'User-Agent':'Mozilla/5.0'},{...ep,language:s.language}),id));
   }]);
   // Language-specific sources with the install's own account or key (keyed-sources.ts).
@@ -391,7 +401,7 @@ export class ProviderHub {
   }]);
   // Without a key, AltyaziDB's public pages (the API with the install's key above replaces them).
   if(imdb && !c.altyazidbApiKey && sourceAllowed('altyazidb')) jobs.push(['AltyaziDB',async()=>{
-   const list=await altyazidbSearch(this.fetchImpl,type,imdb,season,episode,asked);
+   const list=await this.library.list('altyazidb',[type,imdb,season,episode,asked],()=>altyazidbSearch(this.fetchImpl,type,imdb,season,episode,asked));
    return list.map(s=>this.ticket(c,'altyazidb',s.id,s.language,s.release,async()=>{
     const b=new Uint8Array(await readBoundedBody(await altyazidbDownload(this.fetchImpl,s.url),ARCHIVE_BYTES));
     return isArchive(b)?extractFromPack(b,{...ep,language:s.language}):decodeSubtitle(Buffer.from(b),s.language).text;
@@ -412,8 +422,10 @@ export class ProviderHub {
    return list.map(s=>sameFileRow(this.ticket(c,'aninzb',s.id,s.language,s.release,async()=>{if(!s.url.startsWith(ANINZB_FILES))throw Error('Bad aninzb link');return convertSubtitle(await this.text(s.url,{'User-Agent':'SubSyncer'},{language:s.language})).content;},id),s));
   }]);
   if(media) jobs.push(['TheSubtitleDB',async()=>{
-   const anime=imdb?await anidbEpisode(this.fetchImpl,type,imdb,season,episode,extras).catch(()=>null):null;
-   const list=await thesubtitledbSearch(this.fetchImpl,type,media.id,season,episode,asked,anime);
+   const list=await this.library.list('thesubtitledb',[type,media.id,season,episode,asked],async()=>{
+    const anime=imdb?await anidbEpisode(this.fetchImpl,type,imdb,season,episode,extras).catch(()=>null):null;
+    return thesubtitledbSearch(this.fetchImpl,type,media.id,season,episode,asked,anime);
+   });
    return list.map(s=>aiMarked(this.ticket(c,'thesubtitledb',s.id,s.language,s.release,()=>this.text(s.url,{'User-Agent':'SubSyncer'},{language:s.language}),id),s.ai===true));
   }]);
   if(c.opensubtitlesApiKey && imdb) jobs.push(['OpenSubtitles',async()=>{
@@ -426,12 +438,20 @@ export class ProviderHub {
    if(extras.videoHash) q.set('moviehash',extras.videoHash.toLowerCase());
    q.sort();
    const r=await this.json(auth.base+'/subtitles?'+q,{headers:auth.headers});
-   return rows(r).flatMap(s=>(s.attributes?.files??[]).map((f:Item)=>{
-    const a=s.attributes;const result=this.ticket(c,'opensubtitles-api',String(f.file_id),a.language??'en',a.release??f.file_name??'',async()=>{
-     // Only this account's cached allowance is now stale.
-     this.accountUsage.delete(this.usageKey('opensubtitles',JSON.stringify([c.opensubtitlesApiKey,c.opensubtitlesUsername,c.opensubtitlesPassword])));const download=await this.json(auth.base+'/download',{method:'POST',headers:{...auth.headers,'Content-Type':'application/json'},body:JSON.stringify({file_id:f.file_id})});
-     if(typeof download.link!=='string') throw Error('No download link');return this.text(download.link,{}, {language:a.language});
-    });if(a.moviehash_match===true) result.moviehash=true;const downloads=Number(a.download_count);if(Number.isSafeInteger(downloads)&&downloads>0)result.downloads=downloads;return hiMarked(aiMarked(result,providerSaysAi(s)),a.hearing_impaired===true);
+   const fetchFile=async(fileId:unknown,language:string|undefined)=>{
+    // Only this account's cached allowance is now stale.
+    this.accountUsage.delete(this.usageKey('opensubtitles',JSON.stringify([c.opensubtitlesApiKey,c.opensubtitlesUsername,c.opensubtitlesPassword])));const download=await this.json(auth.base+'/download',{method:'POST',headers:{...auth.headers,'Content-Type':'application/json'},body:JSON.stringify({file_id:fileId})});
+    if(typeof download.link!=='string') throw Error('No download link');return this.text(download.link,{}, {language});
+   };
+   return rows(r).flatMap(s=>openSubtitlesParts(s.attributes?.files??[],!!(season&&episode)).map((part:Item[])=>{
+    const a=s.attributes,f=part[0]!;
+    // A film on 2-4 discs (cd_number 1..n) is one row: each disc downloaded, then joined (a failed join keeps the longest disc).
+    const result=part.length>1
+     ?this.ticket(c,'opensubtitles-api',part.map(p=>String(p.file_id)).join('+'),a.language??'en',a.release??f.file_name??'',async()=>{
+       const texts:string[]=[];for(const p of part)texts.push(await fetchFile(p.file_id,a.language));
+       return joinDiscs(texts)??texts.reduce((best,t)=>t.length>best.length?t:best);
+      })
+     :this.ticket(c,'opensubtitles-api',String(f.file_id),a.language??'en',a.release??f.file_name??'',()=>fetchFile(f.file_id,a.language));if(a.moviehash_match===true) result.moviehash=true;const downloads=Number(a.download_count);if(Number.isSafeInteger(downloads)&&downloads>0)result.downloads=downloads;return hiMarked(aiMarked(result,providerSaysAi(s)),a.hearing_impaired===true);
    })).slice(0,100);
   }]);
   if(c.subdlApiKey && imdb) jobs.push(['SubDL',async()=>{
