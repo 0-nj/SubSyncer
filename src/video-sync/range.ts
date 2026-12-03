@@ -27,15 +27,6 @@ export function isTorBoxVideo(url: URL): boolean {
 export function isAioUsenetStream(url:URL):boolean{
   return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&/^\/api\/v1\/usenet\/stream\/[A-Za-z0-9._~%-]{8,}(?:\/[^/]{1,300})?$/.test(url.pathname);
 }
-/** Real-Debrid and AllDebrid download hosts, read only on a self-hosted server (runtime-settings selfHostDebrid). */
-export function isSelfHostDebridVideo(url:URL):boolean{
-  return url.protocol==='https:'&&!url.username&&!url.password&&(!url.port||url.port==='443')&&
-    ['real-debrid.com','rdeb.io','rdb.so','alldebrid.com','debrid.it'].some(domain=>url.hostname===domain||url.hostname.endsWith('.'+domain));
-}
-/** AIOStreams' built-in proxy (`/api/v1/proxy/…`), where a proxied debrid row's playback link can lead. */
-export function isAioProxyStream(url:URL):boolean{
-  return url.protocol==='https:'&&!url.username&&!url.password&&/^\/api\/v1\/proxy\/[^?#]{8,4000}$/.test(url.pathname);
-}
 export interface RangeResult { bytes:Buffer; size:number; url:string }
 // Memory only: signed URLs are hashed as keys and never written to diagnostics.
 const sharedRanges=new Map<string,{value:RangeResult;expires:number}>();
@@ -101,8 +92,10 @@ export class VideoReader {
   private apiOrigin(url:URL):boolean {return url.protocol==='https:'&&!url.username&&!url.password&&this.torBoxOrigins.includes(url.origin)&&!isRefusedDebridVideo(url.href);}
   /** The install's own AIOStreams (manifest checked in sources.ts), on its Usenet stream path only. */
   private aioUsenet(url:URL):boolean {return this.usenetOrigins.includes(url.origin)&&isAioUsenetStream(url);}
-  /** Self-hosted only (debridOrigins set): Real-Debrid/AllDebrid hosts, or the install's AIOStreams proxy in front of them. */
-  private debrid(url:URL):boolean {return !!this.debridOrigins&&(isSelfHostDebridVideo(url)||this.debridOrigins.includes(url.origin)&&isAioProxyStream(url));}
+  /** Self-hosted only (debridOrigins set): wherever the install's AIOStreams playback link leads (any debrid or Usenet
+   *  service's download host, or AIOStreams' own proxy), over https. The link itself was checked to be on that AIOStreams
+   *  (sources.ts), and every hop is still DNS-checked to a public address. */
+  private debrid(url:URL):boolean {return !!this.debridOrigins&&url.protocol==='https:'&&!url.username&&!url.password;}
   private videoAllowed(url:URL):boolean {return this.apiOrigin(url)||this.aioUsenet(url)||this.debrid(url)||!isRestrictedDebridVideo(url.href)&&isTorBoxVideo(url);}
   private allowed(url:URL):boolean {
     return this.apiOrigin(url)||this.debrid(url)||!isRestrictedDebridVideo(url.href)&&(this.videoAllowed(url) || (url.protocol === 'https:' && !url.username && !url.password && this.addonOrigins.includes(url.origin)));

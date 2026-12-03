@@ -14,17 +14,20 @@ import {TimingDiagnostics,timingFailure,retryTiming,type TimingFailure,type Timi
 import {beforeDeadline} from '../search-readiness.js';
 import {videoTimingDeadline} from '../playback-budget.js';
 import {guessTorBoxFile,type GuessOptions} from './guess.js';
-import {selfHostDebrid} from '../runtime-settings.js';
+import {audioSync,selfHostDebrid} from '../runtime-settings.js';
+import {sampleSpeech,type SpeechReference} from './audio.js';
 /** `language` (normalized, e.g. en/ar) and `sdh` rank how far a track's timing is trusted; older cached references lack them. */
 export interface VideoTimingTrack {timeline:number[];cues?:CueInterval[];language?:string;sdh?:boolean}
 /** `trusted` only for TorBox-read references; only those may become shared (after a second account agrees) or publish shared syncs.
  *  `videoSize` is the read file's byte size. */
-export interface VideoTimingReference extends VideoTimingTrack {alternatives?:VideoTimingTrack[];source:'embedded';method:'mkv-index'|'sampled';bytesRead:number;trusted?:boolean;fingerprint?:string;videoSize?:number;
+export interface VideoTimingReference extends VideoTimingTrack {alternatives?:VideoTimingTrack[];source:'embedded';method:'mkv-index'|'sampled'|'audio';bytesRead:number;trusted?:boolean;fingerprint?:string;videoSize?:number;
+  /** method 'audio': where voices start in the windows heard (`timeline` holds the same voice starts). */
+  speech?:SpeechReference;
   /** Video frame rate from the container (MKV DefaultDuration); narrows the rate ratios alignment tries. */
   fps?:number}
 export interface VideoTimingOptions extends VideoSourceOptions {
   findFiles?:typeof findVideoFiles; reader?:(url:string,origins:string[])=>VideoReader;
-  indexed?:typeof readIndexedSubtitles; sample?:typeof sampleTimings; waitMs?:number; cacheDir?:string;
+  indexed?:typeof readIndexedSubtitles; sample?:typeof sampleTimings; speech?:typeof sampleSpeech; waitMs?:number; cacheDir?:string;
   /** Defaults to on unless VIDEO_BACKGROUND_SAMPLING=false. */
   backgroundSampling?:boolean;
   /** Test hook for the no-details TorBox guess. */
@@ -40,6 +43,14 @@ export const BACKGROUND_SAMPLING={
   maxBytes:envBytes('VIDEO_BACKGROUND_SAMPLE_MAX_BYTES',1024**3),
   dailyBytes:envBytes('VIDEO_BACKGROUND_SAMPLE_DAILY_BYTES',20*1024**3),
   deadlineMs:6*60000,probeTimeoutMs:120000,chunkBytes:4*1024*1024,queue:8,retryAfterMs:24*3600000,
+};
+/** Audio sync (runtime-settings audioSync): reads a few audio windows of a video with no subtitle track, after the
+ *  playback response; the next list or the download uses the stored result. Audio is interleaved with the video, so a
+ *  30-second window costs about 30 seconds of the file's bitrate. */
+export const AUDIO_SYNC={
+  maxBytes:envBytes('AUDIO_SYNC_MAX_BYTES',768*1024**2),
+  dailyBytes:envBytes('AUDIO_SYNC_DAILY_BYTES',20*1024**3),
+  deadlineMs:4*60000,chunkBytes:2*1024*1024,queue:8,retryAfterMs:6*3600000,
 };
 /** Daily video bytes read through one installation's own stream addons or links. */
 export const UNTRUSTED_DAILY_BYTES=envBytes('VIDEO_UNTRUSTED_DAILY_BYTES',2*1024**3);
@@ -85,6 +96,11 @@ export class VideoTimingService {
   private backgroundFailures=new Map<string,number>();
   private backgroundRunning=false;
   private backgroundDay={day:'',bytes:0};
+  private audio:Array<()=>Promise<void>>=[];
+  private audioKeys=new Set<string>();
+  private audioFailures=new Map<string,number>();
+  private audioRunning=false;
+  private audioDay={day:'',bytes:0};
   /** Bytes read today from untrusted sources, per connection scope. */
   private untrustedBytes=new Map<string,{day:string;bytes:number}>();
   private work=new WorkLimiter(10,8);
@@ -96,7 +112,8 @@ export class VideoTimingService {
     this.diagnostics=new TimingDiagnostics(dir);
     this.shared=new TimingCache(dir?join(dir,'references'):undefined,(value:unknown):value is VideoTimingReference=>{
       const validTrack=(t:VideoTimingTrack)=>!!t&&Array.isArray(t.timeline)&&t.timeline.length>=50&&t.timeline.length<=100000&&t.timeline.every(Number.isFinite)&&(t.cues===undefined||(Array.isArray(t.cues)&&t.cues.length<=100000&&t.cues.every(c=>!!c&&Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end>c.start)))&&(t.language===undefined||(typeof t.language==='string'&&t.language.length<=16))&&(t.sdh===undefined||typeof t.sdh==='boolean');
-      const v=value as VideoTimingReference;return !!v&&v.source==='embedded'&&(v.trusted===undefined||typeof v.trusted==='boolean')&&(v.fps===undefined||(typeof v.fps==='number'&&v.fps>=1&&v.fps<=300))&&(v.fingerprint===undefined||(typeof v.fingerprint==='string'&&/^[a-f0-9]{64}$/.test(v.fingerprint)))&&(v.videoSize===undefined||(Number.isSafeInteger(v.videoSize)&&v.videoSize>0))&&['mkv-index','sampled'].includes(v.method)&&validTrack(v)&&Number.isFinite(v.bytesRead)&&(v.alternatives===undefined||(Array.isArray(v.alternatives)&&v.alternatives.length<=63&&v.alternatives.every(validTrack)&&[v,...v.alternatives].reduce((sum,t)=>sum+t.timeline.length,0)<=100000));
+      const validSpeech=(s:SpeechReference|undefined)=>!!s&&Number.isFinite(s.duration)&&Array.isArray(s.windows)&&s.windows.length>=3&&s.windows.length<=32&&s.windows.every(w=>Array.isArray(w)&&w.length===2&&w.every(Number.isFinite)&&w[1]>w[0])&&Array.isArray(s.onsets)&&s.onsets.length>=12&&s.onsets.length<=5000&&s.onsets.every(Number.isFinite);
+      const v=value as VideoTimingReference;return !!v&&v.source==='embedded'&&(v.trusted===undefined||typeof v.trusted==='boolean')&&(v.fps===undefined||(typeof v.fps==='number'&&v.fps>=1&&v.fps<=300))&&(v.fingerprint===undefined||(typeof v.fingerprint==='string'&&/^[a-f0-9]{64}$/.test(v.fingerprint)))&&(v.videoSize===undefined||(Number.isSafeInteger(v.videoSize)&&v.videoSize>0))&&(v.method==='audio'?validSpeech(v.speech)&&Array.isArray(v.timeline)&&v.timeline.length<=5000&&v.timeline.every(Number.isFinite)&&v.alternatives===undefined:['mkv-index','sampled'].includes(v.method)&&validTrack(v)&&v.speech===undefined)&&Number.isFinite(v.bytesRead)&&(v.alternatives===undefined||(Array.isArray(v.alternatives)&&v.alternatives.length<=63&&v.alternatives.every(validTrack)&&[v,...v.alternatives].reduce((sum,t)=>sum+t.timeline.length,0)<=100000));
     },VIDEO_REFERENCE_CACHE_POLICY);
     this.candidates=new TimingCache(dir?join(dir,'reference-candidates'):undefined,(value:unknown):value is ReferenceCandidates=>{
       const v=value as ReferenceCandidates;return !!v&&Array.isArray(v.entries)&&v.entries.length<=8&&v.entries.every(e=>!!e&&/^[a-f0-9]{64}$/.test(e.account)&&/^[a-f0-9]{64}$/.test(e.key)&&Number.isSafeInteger(e.size)&&e.size>0);
@@ -179,7 +196,7 @@ export class VideoTimingService {
   }
   private reader(file:VideoFile,origins:string[],id:string,stage:()=>TimingStage,deadline=Infinity,maxBytes=32*1024*1024,maxTimeoutMs=45000):VideoReader{
     return this.options.reader?.(file.url,origins)??new VideoReader(file.url,origins,maxBytes,Math.max(1,Math.min(maxTimeoutMs,deadline-Date.now())),file.source==='torbox'||file.source==='premiumize'?[new URL(file.url).origin]:[],event=>this.report({...event,stage:stage(),mediaId:id,source:file.source}),file.source==='aiostreams-usenet'?[new URL(file.url).origin]:[],
-      // Self-hosted servers only: an AIOStreams playback link may lead on to Real-Debrid/AllDebrid (or AIOStreams' proxy for them).
+      // Self-hosted servers only: an AIOStreams playback link may lead on to any debrid or Usenet service (or AIOStreams' proxy).
       (file.source==='aiostreams-debrid'||file.source==='aiostreams-usenet')&&selfHostDebrid()?origins:undefined);
   }
   /** Shared across installations. The video hash can be forged, so one TorBox account's read never fills it alone:
@@ -298,8 +315,8 @@ export class VideoTimingService {
             for(const file of files){
               // Size alone cannot identify a video when the player omitted its hash (a guess is fingerprinted and marked as one).
               const basename=(name:string)=>name.replace(/\\/g,'/').split('/').at(-1)?.toLowerCase();
-              // AIOStreams reports the NZB's size for its Usenet rows, not the served file's: the file was already matched by link or library name.
-              const nzbSize=file.source==='aiostreams-usenet';
+              // AIOStreams reports the NZB's size for Usenet rows, not the served file's: the file was already matched by link, library or row name and size.
+              const nzbSize=file.source==='aiostreams-usenet'||file.nzb===true;
               if(!guessed&&nzbSize&&!config.playbackVideo&&hint.filename&&!sameName(file.name,hint.filename))console.log(JSON.stringify({event:'video_timing_name_differs',mediaId:id,source:file.source}));
               if(!guessed&&((!config.playbackVideo&&(!hint.filename||(nzbSize?!sameName(file.name,hint.filename):basename(file.name)!==basename(hint.filename))))||(!nzbSize&&hint.videoSize&&file.size>0&&!matchesVideoSize(file.size,hint.videoSize))))continue;
               const origins=(config.streamAddons??[]).map(url=>new URL(url).origin);
@@ -392,6 +409,8 @@ export class VideoTimingService {
         }
         const sampledTracks=(sampled??[]).filter(t=>t.length>=50);
         if(sampledTracks.length){this.report({event:'video_timing_ready',stage:'sample',mediaId:id,source:file.source,cues:sampledTracks.reduce((n,t)=>n+t.length,0),bytes:reader.bytesRead,elapsedMs:Date.now()-started});return {reference:{timeline:sampledTracks[0]!,...(sampledTracks.length>1?{alternatives:sampledTracks.slice(1).map(timeline=>({timeline}))}:{}),source:'embedded',method:'sampled',bytesRead:reader.bytesRead,...provenance}};}
+        // No subtitle track to time by: listen to the voices instead, after this response (audio sync, if on).
+        if(this.scheduleAudio(config,file,origins,hint,id)){failure={code:'audio_pending',retryable:true,retryAfterMs:AUDIO_SYNC.deadlineMs};continue;}
       }catch(error){failure=timingFailure(error);this.report({event:'video_timing_failure',stage,mediaId:id,source:file.source,elapsedMs:Date.now()-started,bytes:reader.bytesRead,...failure});}
       finally{reader.close();if(!trusted)this.chargeUntrusted(config,reader.bytesRead);}
     }
@@ -432,6 +451,45 @@ export class VideoTimingService {
       }finally{reader.close();this.backgroundDay.bytes+=reader.bytesRead;}
     });
     void this.drainBackground(key);
+  }
+  /** Any source: a background read of audio windows (audio.ts) times subtitles by the voices (verify/speech-timing.ts).
+   *  Kept for this installation's connections only (trusted: false), never shared. True while one is queued or running. */
+  private scheduleAudio(config:Config,file:VideoFile,origins:string[],hint:RequestExtras,id:string):boolean{
+    if(!audioSync()||!hint.videoHash)return false;
+    const key=this.scopedKey(config,hint),now=Date.now(),skip=(code:TimingFailure['code'],bytes?:number)=>this.report({event:'video_timing_failure',stage:'audio',mediaId:id,source:file.source,code,retryable:false,background:true,...(bytes!==undefined?{bytes}:{})});
+    if(this.audioKeys.has(key))return true;
+    if(this.stored(config,hint)||(this.audioFailures.get(key)??0)>now)return false;
+    const day=new Date().toISOString().slice(0,10);if(this.audioDay.day!==day)this.audioDay={day,bytes:0};
+    if(this.audioDay.bytes>=AUDIO_SYNC.dailyBytes){skip('read_budget');return false;}
+    if(this.audio.length>=AUDIO_SYNC.queue){skip('queue_full');return false;}
+    this.audioKeys.add(key);
+    this.audio.push(async()=>{
+      const started=Date.now(),deadline=started+AUDIO_SYNC.deadlineMs;
+      const left=Math.max(1,Math.min(AUDIO_SYNC.maxBytes,AUDIO_SYNC.dailyBytes-this.audioDay.bytes));
+      const reader=this.reader(file,origins,id,()=>'audio',deadline,left,AUDIO_SYNC.deadlineMs);
+      let estimate:number|undefined;
+      try{
+        const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
+        if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase())throw Object.assign(new Error('hash mismatch'),{code:'hash_mismatch'});
+        const speech=await (this.options.speech??sampleSpeech)(reader,head.url,head.size,deadline,{budgetBytes:reader.remainingBytes,onBudget:bytes=>{estimate=bytes;},chunkBytes:AUDIO_SYNC.chunkBytes});
+        if(estimate!==undefined)throw Object.assign(new Error('audio budget'),{code:'read_budget'});
+        if(!speech)throw Object.assign(new Error('no speech'),{code:'no_usable_tracks'});
+        this.keep(config,hint,{timeline:speech.onsets,speech,source:'embedded',method:'audio',bytesRead:reader.bytesRead,trusted:false,fingerprint:videoFingerprint(head.size,head.bytes,tail.bytes),videoSize:head.size});
+        this.report({event:'video_timing_ready',stage:'audio',mediaId:id,source:file.source,cues:speech.onsets.length,bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true});
+      }catch(error){
+        this.audioFailures.set(key,Date.now()+AUDIO_SYNC.retryAfterMs);
+        while(this.audioFailures.size>1000)this.audioFailures.delete(this.audioFailures.keys().next().value!);
+        const code=(error as {code?:string}).code;
+        this.report({event:'video_timing_failure',stage:'audio',mediaId:id,source:file.source,...(code==='hash_mismatch'||code==='no_usable_tracks'||code==='read_budget'?{code,retryable:false}:timingFailure(error)),bytes:estimate??reader.bytesRead,elapsedMs:Date.now()-started,background:true});
+      }finally{reader.close();this.audioDay.bytes+=reader.bytesRead;this.audioKeys.delete(key);}
+    });
+    void this.drainAudio();
+    return true;
+  }
+  private async drainAudio():Promise<void>{
+    if(this.audioRunning)return;this.audioRunning=true;
+    try{while(this.audio.length){const task=this.audio.shift()!;try{await task();}catch{/* Reported inside the task. */}}}
+    finally{this.audioRunning=false;}
   }
   private async drainBackground(_key?:string):Promise<void>{
     if(this.backgroundRunning)return;this.backgroundRunning=true;

@@ -16,6 +16,10 @@ RUN pnpm install --frozen-lockfile
 COPY tsconfig.json ./
 COPY src ./src
 RUN pnpm build && pnpm prune --prod
+# Audio sync runs the speech model with ONNX Runtime's WebAssembly build. Node
+# needs three of its files; the browser builds are about 125 MB more.
+RUN find node_modules/.pnpm -path '*/onnxruntime-web/dist/*' -type f \
+      ! -name 'ort.node.min.mjs' ! -name 'ort-wasm-simd-threaded.mjs' ! -name 'ort-wasm-simd-threaded.wasm' -delete
 
 
 FROM node:24.22.0-alpine AS runtime

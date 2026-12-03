@@ -1,0 +1,162 @@
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync,readFileSync,rmSync,statSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fitToSpeech,withSpeechTiming,type SpeechTimeline} from '../src/verify/speech-timing.js';
+import {withVideoTiming,lineRetimePlan} from '../src/verify/video-timing.js';
+import {timingReady} from '../src/label/timing.js';
+import {speechSegments,detectSpeech} from '../src/video-sync/speech.js';
+import {loadConfig} from '../src/config.js';
+import {VideoTimingService,type VideoTimingReference} from '../src/video-sync/service.js';
+import {videoHash,type VideoReader} from '../src/video-sync/range.js';
+import {audioSync,saveRuntimeSettings} from '../src/runtime-settings.js';
+
+/** A 45-minute episode: 500 lines, voices heard where about 60% of them start (others merge or are drowned), plus noise. */
+let seed=7;const random=()=>(seed=(seed*16807)%2147483647)/2147483647;
+function episode(lines=500,minutes=45){const out:number[]=[];let t=30;for(let i=0;i<lines;i++){t+=1+random()*(minutes*60-60)/lines*2;out.push(Math.round(t*1000)/1000);}return out.filter(x=>x<minutes*60-10);}
+const POINTS=[.1,.26,.42,.58,.74,.9];
+function hear(video:number[],{minutes=45,share=.6,noise=.3,jitter=.12,points=POINTS}={}):SpeechTimeline{
+ const windows=points.map(p=>{const a=minutes*60*p-15;return [a+.3,a+30] as [number,number];});
+ const onsets:number[]=[];
+ for(const [a,b] of windows){
+  for(const t of video)if(t+.15>=a&&t+.15<=b&&random()<share)onsets.push(t+.15+(random()-.5)*2*jitter);
+  const extra=Math.round(video.filter(t=>t>=a&&t<=b).length*noise);for(let i=0;i<extra;i++)onsets.push(a+random()*(b-a));
+ }
+ return {windows,onsets:onsets.sort((x,y)=>x-y)};
+}
+
+describe('timing by speech',()=>{
+ beforeEach(()=>{seed=7;});
+ it('finds the correction for a shifted subtitle, both ways',()=>{
+  const video=episode(),speech=hear(video);
+  for(const shift of [3.2,-12.7,.8]){
+   const fit=fitToSpeech(video.map(t=>t+shift),speech)!;
+   expect(fit).not.toBeNull();
+   expect(Math.abs(fit.offset+shift)).toBeLessThan(.12);
+   expect(fit.rate).toBe(1);expect(fit.inPlace).toBe(false);expect(fit.windows).toBeGreaterThanOrEqual(3);
+  }
+ });
+ it('leaves a subtitle that already fits where it is',()=>{
+  const video=episode(),fit=fitToSpeech(video,hear(video))!;
+  expect(fit.inPlace).toBe(true);
+  const v=withSpeechTiming({ok:true,status:200},video,hear(video));
+  expect(v).toMatchObject({withinSecond:true,offset:0,rate:1,speechTiming:true,timingSource:'embedded'});
+  expect(timingReady(v,true)).toBe(true);
+ });
+ it('finds a subtitle made for 25 fps on a 23.976 fps video',()=>{
+  const video=episode(),rate=23.976/25,subtitle=video.map(t=>t*rate);
+  const fit=fitToSpeech(subtitle,hear(video))!;
+  expect(fit).not.toBeNull();
+  // The correction maps the subtitle back onto the video: rate 25/23.976.
+  expect(fit.rate).toBeCloseTo(25/23.976,4);expect(Math.abs(fit.offset)).toBeLessThan(.15);
+ });
+ it('finds a longer opening beyond twenty seconds with stricter tests',()=>{
+  const video=episode(),fit=fitToSpeech(video.map(t=>t-47.5),hear(video))!;
+  expect(fit).not.toBeNull();expect(Math.abs(fit.offset-47.5)).toBeLessThan(.15);
+ });
+ it('refuses another episode\'s subtitle, too few voices, and too few windows',()=>{
+  const video=episode();
+  seed=99;const other=episode();
+  seed=7;expect(fitToSpeech(other,hear(video))).toBeNull();
+  // A score with almost no voices: a chance fit must not be applied.
+  expect(fitToSpeech(video,{...hear(video,{share:.02,noise:0})})).toBeNull();
+  expect(fitToSpeech(video,hear(video,{points:[.1,.5]}))).toBeNull();
+ });
+ it('authorizes the correction through the normal video timing path, and no line-by-line retime',()=>{
+  const video=episode(),speech=hear(video),reference:VideoTimingReference={timeline:speech.onsets,speech:{...speech,duration:2700},source:'embedded',method:'audio',bytesRead:1,trusted:false};
+  const subtitle=video.map(t=>t+6);
+  const v=withVideoTiming({ok:true,status:200},subtitle,undefined,reference);
+  expect(v).toMatchObject({shiftVerified:true,speechTiming:true,differentCut:false});
+  expect(Math.abs(v.offset!+6)).toBeLessThan(.12);
+  expect(timingReady(v,true)).toBe(true);
+  expect(lineRetimePlan(subtitle,reference)).toBeNull();
+ });
+ it('is fast enough to check many subtitles in a list',()=>{
+  const video=episode(),speech=hear(video),started=performance.now();
+  for(let i=0;i<10;i++)fitToSpeech(video.map(t=>t+i),speech);
+  expect((performance.now()-started)/10).toBeLessThan(150);
+ });
+});
+
+describe('speech detection',()=>{
+ it('turns frame probabilities into voice stretches',()=>{
+  const frame=512/16000,p=new Float32Array(200);
+  p.fill(.9,10,40);p.fill(.4,40,42);p.fill(.9,42,60); // a dip shorter than the end silence keeps one stretch
+  p.fill(.9,100,103); // shorter than 0.2 s: not counted
+  p.fill(.8,150,200);  // still speaking at the end
+  const s=speechSegments(p);
+  expect(s).toHaveLength(2);
+  expect(s[0]!.start).toBeCloseTo(10*frame,5);expect(s[0]!.end).toBeCloseTo(60*frame,5);
+  expect(s[1]!.start).toBeCloseTo(150*frame,5);
+ });
+ it('loads the model and hears nothing in silence',async()=>{
+  expect(await detectSpeech(new Float32Array(16000*2))).toEqual([]);
+ },30000);
+});
+
+const hasFfmpeg=(()=>{try{execFileSync('ffmpeg',['-version'],{stdio:'ignore'});return true;}catch{return false;}})();
+describe.skipIf(!hasFfmpeg)('audio windows',()=>{
+ let dir:string;
+ beforeEach(()=>{dir=mkdtempSync(join(tmpdir(),'audio-sync-'));});
+ afterEach(()=>{rmSync(dir,{recursive:true,force:true});vi.doUnmock('../src/video-sync/speech.js');vi.resetModules();});
+ it('reads each window through the bounded reader and places voices in video time',async()=>{
+  const file=join(dir,'v.mkv');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=black:s=64x36:r=5:d=300','-f','lavfi','-i','sine=f=300:d=300','-c:v','libx264','-preset','ultrafast','-c:a','aac','-b:a','32k','-shortest',file]);
+  const bytes=readFileSync(file),size=statSync(file).size;
+  vi.resetModules();
+  vi.doMock('../src/video-sync/speech.js',async original=>({...await original<typeof import('../src/video-sync/speech.js')>(),
+   // One voice 5 s and one 20 s into every window.
+   detectSpeech:async()=>[{start:5,end:6},{start:20,end:21}]}));
+  const {sampleSpeech,AUDIO_FIRST_POINTS,AUDIO_MORE_POINTS}=await import('../src/video-sync/audio.js');
+  let read=0;
+  const reader={read:async(from:number,to:number)=>{read+=to-from+1;return {bytes:bytes.subarray(from,to+1),size,url:'https://x.example/v'};},remainingBytes:undefined} as unknown as VideoReader;
+  const speech=(await sampleSpeech(reader,'https://x.example/v',size))!;
+  expect(speech).not.toBeNull();
+  // Few voices after the first pass: the second pass is read too.
+  expect(speech.windows).toHaveLength(AUDIO_FIRST_POINTS.length+AUDIO_MORE_POINTS.length);
+  const first=300*AUDIO_FIRST_POINTS[0]!-15;
+  expect(speech.windows[0]![0]).toBeCloseTo(first+.3,2);expect(speech.windows[0]![1]).toBeCloseTo(first+30,0);
+  expect(speech.onsets[0]).toBeCloseTo(first+5,2);expect(speech.onsets[1]).toBeCloseTo(first+20,2);
+  expect(read).toBeGreaterThan(0);
+  // Over budget: reported and skipped before any window is read.
+  let estimate=0;
+  expect(await sampleSpeech(reader,'https://x.example/v',size,Infinity,{budgetBytes:1000,onBudget:b=>{estimate=b;}})).toBeNull();
+  expect(estimate).toBeGreaterThan(1000);
+ },60000);
+});
+
+describe('audio sync in the timing service',()=>{
+ let state:string;
+ beforeEach(()=>{state=mkdtempSync(join(tmpdir(),'audio-state-'));process.env.ADMIN_STATE_DIR=state;delete process.env.AUDIO_SYNC;});
+ afterEach(()=>{delete process.env.ADMIN_STATE_DIR;delete process.env.AUDIO_SYNC;rmSync(state,{recursive:true,force:true});});
+ const head=Buffer.alloc(65536,1),tail=Buffer.alloc(65536,2),size=2_000_000;
+ const hint={filename:'Show.S01E01.WEB.mp4',videoSize:size,videoHash:videoHash(size,head,tail)};
+ const config=()=>({...loadConfig({PUBLIC_MODE:'true',AUTO_SHIFT:'true'}),torboxApiKey:'audio-sync-key'});
+ const service=(speech:ReturnType<typeof vi.fn>,cacheDir:string)=>new VideoTimingService({cacheDir,waitMs:2000,backgroundSampling:false,
+  findFiles:async()=>[{name:hint.filename,size,url:'https://cdn.torbox.app/audio-video',source:'torbox'}],
+  reader:()=>({read:async(from:number)=>({bytes:from===0?head:tail,size,url:'https://cdn.torbox.app/audio-video'}),close(){},bytesRead:131072}) as unknown as VideoReader,
+  indexed:async()=>[],sample:async()=>null,speech:speech as never});
+ const speech={windows:[[100,130],[400,430],[700,730]] as Array<[number,number]>,onsets:Array.from({length:30},(_,i)=>[100,400,700][i%3]!+1+Math.floor(i/3)*2.5).sort((a,b)=>a-b),duration:900};
+
+ it('is off unless the environment or the admin turns it on',()=>{
+  expect(audioSync()).toBe(false);
+  process.env.AUDIO_SYNC='true';expect(audioSync()).toBe(true);
+  saveRuntimeSettings({audioSync:false});expect(audioSync()).toBe(false);
+  expect(()=>saveRuntimeSettings({audioSync:'yes'})).toThrow(/audio/);
+ });
+ it('listens in the background when the video has no subtitle track, then serves the voices',async()=>{
+  process.env.AUDIO_SYNC='true';
+  const listen=vi.fn(async()=>speech),s=service(listen,join(state,'cache'));
+  expect(await s.reference(config(),hint,'series','tt1:1:1')).toBeNull();
+  await vi.waitFor(()=>expect(listen).toHaveBeenCalledTimes(1));
+  await vi.waitFor(async()=>expect(await s.reference(config(),hint,'series','tt1:1:1')).toMatchObject({method:'audio',trusted:false,speech:{onsets:speech.onsets}}));
+  expect(listen).toHaveBeenCalledTimes(1);
+ });
+ it('does not listen when audio sync is off',async()=>{
+  const listen=vi.fn(async()=>speech),s=service(listen,join(state,'cache-off'));
+  expect(await s.reference(config(),hint,'series','tt1:1:2')).toBeNull();
+  await new Promise(r=>setTimeout(r,50));
+  expect(listen).not.toHaveBeenCalled();
+ });
+});

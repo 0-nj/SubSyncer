@@ -3,11 +3,11 @@ import {join} from 'node:path';
 import {PrivateRecords} from '../private-records.js';
 import {readBoundedBody} from '../bounded-body.js';
 
-export type TimingFailureCode='http_error'|'rate_limited'|'connection_rejected'|'network_error'|'timeout'|'invalid_response'|'range_refused'|'range_interrupted'|'read_budget'|'unsafe_address'|'not_torbox'|'hash_mismatch'|'no_candidates'|'no_usable_tracks'|'sample_budget'|'queue_full'|'unexpected';
+export type TimingFailureCode='http_error'|'rate_limited'|'connection_rejected'|'network_error'|'timeout'|'invalid_response'|'range_refused'|'range_interrupted'|'read_budget'|'unsafe_address'|'not_torbox'|'hash_mismatch'|'no_candidates'|'no_usable_tracks'|'sample_budget'|'queue_full'|'audio_pending'|'unexpected';
 export interface TimingFailure {code:TimingFailureCode;retryable:boolean;status?:number;retryAfterMs?:number;host?:string;
  /** 'unexpected': the error's name, code and message; 'http_error'/'connection_rejected': what the service said. Links, keys and long tokens removed. */
  detail?:string}
-export type TimingStage='discovery'|'fingerprint'|'head'|'tail'|'index'|'sample'|'probe';
+export type TimingStage='discovery'|'fingerprint'|'head'|'tail'|'index'|'sample'|'audio'|'probe';
 export interface TimingDiagnostic extends Partial<TimingFailure> {
  event:'video_timing_failure'|'video_timing_retry'|'video_timing_ready'|'video_timing_discovery'|'video_timing_guess';
  stage:TimingStage;source?:'torbox'|'premiumize'|'stream-addon'|'aiostreams-usenet'|'aiostreams-debrid';operation?:string;mediaId?:string;

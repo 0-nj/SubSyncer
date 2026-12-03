@@ -7,6 +7,7 @@ import {isAioUsenetStream,isPublicVideoUrl,isTorBoxVideo} from './range.js';
 import {selfHostDebrid} from '../runtime-settings.js';
 import {TimingError,timingFailure,retryAfterMs,refusalDetail,errorDetail,type TimingDiagnostic,type TimingFailure} from './diagnostics.js';
 export interface VideoFile {url:string;name:string;size:number;hash?:string;source:'torbox'|'premiumize'|'stream-addon'|'aiostreams-usenet'|'aiostreams-debrid';
+ /** A self-hosted Usenet row: its size is the NZB's, the served file is a little smaller. */nzb?:boolean;
  /** AIOStreams Usenet: its streamData.size (the same NZB-listed size as videoSize, kept for the size log). */fileSize?:number;
  /** A same-name AIOStreams Usenet repost: use it only if its served file is a little under this size (the played row's NZB size,
   *  which counts yEnc/PAR2 overhead: served files measured 0.926 and 0.934 of it, 2026-12-02). */confirmSize?:number}
@@ -206,12 +207,13 @@ export async function isAioStreamsAddon(manifest:string,fetcher:typeof fetch=pub
 export const AIO_USER_AGENT='AIO-compatible SubSyncer';
 /** A row of AIOStreams' own built-in Usenet (not a debrid service), as AIOStreams labels it. */
 export function isAioBuiltinUsenet(stream:any):boolean{return stream?.streamData?.type==='usenet'&&stream?.streamData?.service?.id==='aiostreams';}
-/** Debrid services whose AIOStreams rows a self-hosted server may open (one IP address per account: the viewer's and the server's are the same). */
-export const SELF_HOST_DEBRID_SERVICES=new Set(['realdebrid','alldebrid']);
-/** A cached Real-Debrid/AllDebrid row of AIOStreams, as AIOStreams labels it (uncached rows would start a download). */
-export function isAioSelfHostDebrid(stream:any):boolean{
-  const service=stream?.streamData?.service;
-  return stream?.streamData?.type==='debrid'&&SELF_HOST_DEBRID_SERVICES.has(service?.id)&&service?.cached!==false;
+/** A cached AIOStreams row of any debrid or Usenet service (not its built-in Usenet, handled on its own), as AIOStreams
+ *  labels it. Opened only on a self-hosted server: debrid services allow one IP address per account, and a self-hosted
+ *  server shares its viewers' address. Uncached rows are never opened (that would start a download). */
+export function isAioSelfHostRow(stream:any):boolean{
+  const data=stream?.streamData,service=data?.service;
+  if(!['debrid','usenet'].includes(data?.type)||typeof service?.id!=='string'||!service.id||service.cached===false)return false;
+  return !(data.type==='usenet'&&service.id==='aiostreams');
 }
 /** A link on the addon's own origin that leads to the Usenet stream: the playback link (redirects there) or the stream itself. */
 export function aioUsenetLink(url:string,origin:string):boolean{
@@ -310,12 +312,13 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
         }
         if(!library)usenet.push(file);else inLibrary.push(file);continue;
       }
-      // Self-hosted only: a cached Real-Debrid/AllDebrid row for exactly the file the app named (name and size). Its playback
-      // link on the install's AIOStreams resolves the file from this server, which shares the viewer's IP address.
-      if(debridOn&&isAioSelfHostDebrid(stream)){
+      // Self-hosted only: a cached row of any debrid or Usenet service for exactly the file the app named (name and size).
+      // Its playback link on the install's AIOStreams resolves the file from this server, which shares the viewer's IP address.
+      if(debridOn&&isAioSelfHostRow(stream)){
         debridRows++;
         if(typeof stream.url!=='string'||!aioUsenetLink(stream.url,origin)){unsupportedRejected++;continue;}
-        const h=stream.behaviorHints??{},file:VideoFile={url:stream.url,name:String(h.filename||stream.streamData?.filename||streamFilename(stream)),size:Number(h.videoSize)||aioFileSize(stream)||0,source:'aiostreams-debrid'};
+        const h=stream.behaviorHints??{},nzb=stream.streamData?.type==='usenet';
+        const file:VideoFile={url:stream.url,name:String(h.filename||stream.streamData?.filename||streamFilename(stream)),size:Number(h.videoSize)||aioFileSize(stream)||0,source:'aiostreams-debrid',...(nzb?{nzb:true}:{})};
         if(!(Number.isSafeInteger(file.size)&&file.size>0&&usable(file,hint))){invalidRejected++;continue;}
         if(!hint.filename||!hint.videoSize||!matchesFile(file,hint)){identityRejected++;continue;}
         debrid.push(file);continue;

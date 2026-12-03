@@ -7,6 +7,7 @@ import {TimingCache,timingCacheDir,timingKey,SUBTITLE_RESULT_CACHE_POLICY} from 
 import {join} from 'node:path';
 import {canonicalLanguage} from '../languages.js';
 import {planLineRetime,retimeTimeline,type RetimePlan} from './line-retime.js';
+import {withSpeechTiming} from './speech-timing.js';
 
 const metricKeys=['offset','rate','agreement','runnerUp','differentCut','maxMovement','groupConsistent','groupCoverage','withinSecond','shiftImproves','shiftVerified','lineRetime'] as const;
 type TimingMetrics=Pick<Verification,typeof metricKeys[number]>;
@@ -81,6 +82,8 @@ function topTrustTracks(reference:VideoTimingReference,language?:string,original
 }
 /** Step-wise retiming against the most trusted track, accepted only if within a second of every top track. */
 export function lineRetimePlan(timeline:number[],reference:VideoTimingReference,options:{language?:string;originalLanguage?:string}={}):RetimePlan|null{
+ // Voices heard in a few windows cannot place every stretch of a subtitle.
+ if(reference.speech)return null;
  const top=topTrustTracks(reference,options.language,options.originalLanguage);if(!top.length)return null;
  const plan=planLineRetime(timeline,top[0]!.timeline);if(!plan)return null;
  const retimed=retimeTimeline(timeline,plan);
@@ -93,6 +96,7 @@ let trackMs=250;
 /** Compare against the exact video's eligible tracks, rather than assuming English is best. */
 export function withVideoTiming(verification:Verification,timeline:number[],cues:CueInterval[]|undefined,reference:VideoTimingReference,options:{deadlineAt?:number;language?:string;originalLanguage?:string}={}):Verification {
  if(!verification.ok)return verification;
+ if(reference.speech)return withSpeechTiming(verification,timeline,reference.speech);
  const tracks:VideoTimingTrack[]=[reference,...reference.alternatives??[]];
  // Cache complete evidence; candidate-local details stay out, and any changed interval invalidates the key.
  const dir=timingCacheDir();

@@ -130,6 +130,8 @@ export interface Verification {
   shiftImproves?: boolean;
   /** A clear, unambiguous correction that puts the subtitle within one second throughout; authorizes applying it. */
   shiftVerified?: boolean;
+  /** Timed by the voices in the video's audio (it has no subtitle track of its own). */
+  speechTiming?: boolean;
   /** Follows the video line for line but drifts in steps (e.g. ad-break gaps); retimed per stretch when opened. */
   lineRetime?: boolean;
   /** Times a cue starts more than 0.5 s before the previous one, in file order. */

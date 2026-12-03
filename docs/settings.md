@@ -62,10 +62,13 @@ Every variable SubSyncer reads, with its default. Most are tuning knobs with sen
 |---|---|---|
 | `VIDEO_READ_PACE_MS` / `VIDEO_READ_IN_FLIGHT` | `167` / `3` | Range reads per host: one every N ms, this many at once (TorBox's CDN blocks an IP for 300 s past about 500 a minute). |
 | `VIDEO_READ_BUDGET_PER_MIN` / `VIDEO_READ_BURST_MS` | `0` / `50` | Per-minute read budget instead of a fixed pace (0 = fixed pace), and its burst spacing. |
-| `SELF_HOST_DEBRID` | `false` | Self-hosted servers only: read Real-Debrid/AllDebrid files listed by the install's AIOStreams. The admin dashboard's Settings switch overrides it. See the README. |
+| `SELF_HOST_DEBRID` | `false` | Self-hosted servers only: read any debrid or Usenet file listed by the install's AIOStreams. The admin dashboard's Settings switch overrides it. See the README. |
+| `AUDIO_SYNC` | `false` | Time subtitles by the voices in videos with no subtitle track. The admin dashboard's Settings switch overrides it. See the README. |
+| `AUDIO_SYNC_MAX_BYTES` / `AUDIO_SYNC_DAILY_BYTES` | 768 MiB / 20 GiB | Audio sync reads per video and per day. |
+| `VAD_MODEL_PATH` | `assets/vad/silero_vad.onnx` | The speech model audio sync uses. |
 | `VIDEO_UNTRUSTED_DAILY_BYTES` | 2 GiB | Daily bytes read from videos that aren't TorBox. |
 | `VIDEO_BACKGROUND_SAMPLING`, `VIDEO_BACKGROUND_SAMPLE_MAX_BYTES`, `VIDEO_BACKGROUND_SAMPLE_DAILY_BYTES` | on (`false` turns it off), 1 GiB, 20 GiB | Background sampling of TorBox videos for timing references. |
-| `FFMPEG_PATH` / `FFPROBE_PATH` | on `PATH` | ffmpeg tools for embedded subtitle tracks. |
+| `FFMPEG_PATH` / `FFPROBE_PATH` | on `PATH` | ffmpeg tools for embedded subtitle tracks and audio sync. |
 
 ## AI translation
 

@@ -2,8 +2,8 @@ import {afterEach,beforeEach,expect,it} from 'vitest';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {findVideoFiles,isAioSelfHostDebrid} from '../src/video-sync/sources.js';
-import {isAioProxyStream,isSelfHostDebridVideo} from '../src/video-sync/range.js';
+import {findVideoFiles,isAioSelfHostRow} from '../src/video-sync/sources.js';
+import {VideoReader} from '../src/video-sync/range.js';
 import {runtimeSettings,saveRuntimeSettings,selfHostDebrid} from '../src/runtime-settings.js';
 import {faqPage} from '../src/faq.js';
 import {loadConfig} from '../src/config.js';
@@ -32,12 +32,21 @@ it('is off unless the environment or the admin turns it on',async()=>{
  expect(()=>saveRuntimeSettings({selfHostDebrid:'yes'})).toThrow(/debrid/);
 });
 
-it('recognises cached Real-Debrid and AllDebrid rows only',()=>{
- expect(isAioSelfHostDebrid(row(1))).toBe(true);
- expect(isAioSelfHostDebrid(row(1,'alldebrid'))).toBe(true);
- expect(isAioSelfHostDebrid(row(1,'realdebrid',false))).toBe(false);
- expect(isAioSelfHostDebrid(row(1,'debridlink'))).toBe(false);
- expect(isAioSelfHostDebrid({...row(1),streamData:{type:'usenet',service:{id:'realdebrid'}}})).toBe(false);
+it('recognises cached rows of any debrid or Usenet service',()=>{
+ for(const service of ['realdebrid','alldebrid','debridlink','premiumize','torbox','offcloud','easydebrid'])expect(isAioSelfHostRow(row(1,service))).toBe(true);
+ expect(isAioSelfHostRow({...row(1),streamData:{type:'usenet',service:{id:'nzbdav',cached:true}}})).toBe(true);
+ expect(isAioSelfHostRow({...row(1),streamData:{type:'usenet',service:{id:'easynews'}}})).toBe(true);
+ // Uncached rows would start a download; AIOStreams' built-in Usenet has its own path; plain HTTP rows are not debrid.
+ expect(isAioSelfHostRow(row(1,'realdebrid',false))).toBe(false);
+ expect(isAioSelfHostRow({...row(1),streamData:{type:'usenet',service:{id:'aiostreams'}}})).toBe(false);
+ expect(isAioSelfHostRow({...row(1),streamData:{type:'http'}})).toBe(false);
+ expect(isAioSelfHostRow({...row(1),streamData:{type:'debrid',service:{}}})).toBe(false);
+});
+
+it('opens a self-hosted Usenet row and marks its size as the NZB size',async()=>{
+ process.env.SELF_HOST_DEBRID='true';await wait();
+ const nzb={...row(9),streamData:{type:'usenet',service:{id:'nzbdav',cached:true},size}};
+ expect(await findVideoFiles(config,hint,'movie','tt7',{...opts,fetch:addon([nzb])})).toEqual([expect.objectContaining({url:link(9),source:'aiostreams-debrid',nzb:true})]);
 });
 
 it('never opens a debrid row on a server that is not self-hosted',async()=>{
@@ -58,18 +67,23 @@ it('opens one matching cached debrid row when self-hosted',async()=>{
  expect(await findVideoFiles(config,hint,'movie','tt6',{...opts,fetch:addon([{...row(8),url:'https://elsewhere.example/api/v1/debrid/playback/a/b/c/d.mkv'}])})).toEqual([]);
 });
 
-it('reads only debrid download hosts and AIOStreams proxy paths',()=>{
- expect(isSelfHostDebridVideo(new URL('https://abc.download.real-debrid.com/d/X/film.mkv'))).toBe(true);
- expect(isSelfHostDebridVideo(new URL('https://x1.debrid.it/dl/abc/film.mkv'))).toBe(true);
- expect(isSelfHostDebridVideo(new URL('http://abc.download.real-debrid.com/d/X/film.mkv'))).toBe(false);
- expect(isSelfHostDebridVideo(new URL('https://real-debrid.com.evil.example/film.mkv'))).toBe(false);
- expect(isAioProxyStream(new URL('https://aio.example/api/v1/proxy/abcdefgh/film.mkv'))).toBe(true);
- expect(isAioProxyStream(new URL('https://aio.example/api/v1/user/abcdefgh'))).toBe(false);
+it('follows a self-hosted playback link to any https host, and nowhere without the switch',()=>{
+ const allowed=(reader:VideoReader,url:string)=>(reader as unknown as {allowed(u:URL):boolean}).allowed(new URL(url));
+ const self=new VideoReader(link(1),['https://aio.example'],1024,1000,[],undefined,[],['https://aio.example']);
+ const pub=new VideoReader(link(1),['https://aio.example'],1024,1000,[],undefined,[],undefined);
+ try{
+  for(const url of ['https://abc.download.real-debrid.com/d/X/film.mkv','https://x1.debrid.it/dl/abc/film.mkv','https://dl.debrid-link.com/f/film.mkv','https://webdav.nzbdav.example/film.mkv','https://aio.example/api/v1/proxy/abcdefgh/film.mkv'])expect(allowed(self,url)).toBe(true);
+  // Plain http and credentials in the link are never read; DNS still has to resolve to a public address (range.ts).
+  expect(allowed(self,'http://abc.download.real-debrid.com/d/X/film.mkv')).toBe(false);
+  expect(allowed(self,'https://user:pass@cdn.example/film.mkv')).toBe(false);
+  expect(allowed(pub,'https://abc.download.real-debrid.com/d/X/film.mkv')).toBe(false);
+  expect(allowed(pub,'https://dl.debrid-link.com/f/film.mkv')).toBe(false);
+ }finally{self.close();pub.close();}
 });
 
-it('tells self-hosted users that Real-Debrid and AllDebrid work',()=>{
+it('tells self-hosted users that debrid and Usenet services work',()=>{
  expect(faqPage(false)).toContain('SubSyncer does not connect to them');
- expect(faqPage(true)).toContain('It is self-hosted, so it reads Real-Debrid and AllDebrid files');
+ expect(faqPage(true)).toContain('It is self-hosted, so it reads their files');
 });
 
 it('signs in self-hosters from ADMIN_USERNAME and ADMIN_PASSWORD',async()=>{

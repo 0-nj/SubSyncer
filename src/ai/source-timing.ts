@@ -22,7 +22,7 @@ export function alignAISource(body:string,reference:VideoTimingReference|null):{
  const corrected=(v.withinSecond!==true||v.shiftImproves===true)&&isShiftSafeToApply(shift,v.agreement,{...shift,agreement:v.agreement??0,runnerUp:v.runnerUp,differentCut:v.differentCut,groupConsistent:v.groupConsistent,maxMovement:v.maxMovement})||v.shiftVerified===true;
  const fitted=corrected?inspected.timeline.map(t=>t*shift.rate+shift.offset):inspected.timeline;
  // One overall shift can fit most of a file while a block (a recap, a cold open) sits minutes away from the video.
- const misplaced=misplacedSections(fitted,reference.timeline);
+ const misplaced=reference.speech?[]:misplacedSections(fitted,reference.timeline);
  return {body:corrected?removeExpiredCues(applyShift(body,shift)):body,status:misplaced.length?'partial':corrected?'corrected':'confirmed',agreement:v.agreement,offset:corrected?shift.offset:0,rate:corrected?shift.rate:1,...(misplaced.length?{misplaced}:{})};
 }
 
@@ -90,7 +90,7 @@ export async function unrelatedToVideo(candidate:number[],reference:number[]):Pr
 /** alignAISource, plus: an unconfirmed source that lines up with the video nowhere better than chance is another film. */
 export async function checkAISource(body:string,reference:VideoTimingReference|null):Promise<ReturnType<typeof alignAISource>>{
  const aligned=alignAISource(body,reference);
- if(aligned.status!=='unconfirmed'||!reference)return aligned;
+ if(aligned.status!=='unconfirmed'||!reference||reference.speech)return aligned;
  const timeline=inspectContent(Buffer.from(body)).timeline;
  return await unrelatedToVideo(timeline,reference.timeline)?{...aligned,status:'mismatch'}:aligned;
 }

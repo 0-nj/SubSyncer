@@ -55,8 +55,10 @@ export async function sampleTimingTracks(reader:Pick<VideoReader,'read'>, raw:st
     if(!text)return null;
     const data=JSON.parse(text),duration=Number(data.format?.duration||0);
     if(duration<120||!Array.isArray(data.streams))return null;
-    if(options.budgetBytes!==undefined){const estimate=estimateSampleBytes(size,duration);if(estimate>options.budgetBytes){options.onBudget?.(estimate,duration);return null;}}
     const tracks=data.streams.map((s:any,order:number)=>({...s,order})).filter((s:any)=>!s.disposition?.forced&&!/signs|songs|karaoke|forced/i.test(s.tags?.title||''));
+    // No subtitle stream at all: nothing to sample (audio sync may time it by its voices instead).
+    if(!tracks.length)return null;
+    if(options.budgetBytes!==undefined){const estimate=estimateSampleBytes(size,duration);if(estimate>options.budgetBytes){options.onBudget?.(estimate,duration);return null;}}
     const rank=(s:any)=>['en','ar'].indexOf(canonicalLanguage(s.tags?.language||''));
     tracks.sort((a:any,b:any)=>Number(/pgs|dvd|dvb/.test(a.codec_name))-Number(/pgs|dvd|dvb/.test(b.codec_name)) || (rank(a)<0?9:rank(a))-(rank(b)<0?9:rank(b)));
     // Read each window once for every subtitle stream; track choice must not

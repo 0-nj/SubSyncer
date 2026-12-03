@@ -21,7 +21,8 @@
     "@napi-rs/lzma": "1.5.1",
     "anitomy-ng": "^1.0.10",
     "fflate": "0.8.3",
-    "node-unrar-js": "2.0.2"
+    "node-unrar-js": "2.0.2",
+    "onnxruntime-web": "1.31.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
