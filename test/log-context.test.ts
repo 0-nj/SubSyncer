@@ -32,3 +32,10 @@ describe('log install tags',()=>{
   withLogContext(()=>{setLogClient('Nuvio/1.4');setLogInstall(token);expect(JSON.parse(tagLine('{"event":"x"}') as string)).toEqual({install:adminUserId(token),client:'nuvio',event:'x'});});
  });
 });
+
+it('collects the problems one request logs, without links or long ids',async()=>{
+ const {withLogContext,logTrail,tagLine}=await import('../src/log-context.js');
+ const outside=withLogContext(()=>{tagLine(JSON.stringify({event:'search_sources'}));tagLine(JSON.stringify({event:'source_search_failed',source:'Subs.ro',status:400,detail:'Error: HTTP 400 https://subs.ro/api?key=abcdefghijklmnopqrstuvwxyz123'}));tagLine(JSON.stringify({event:'stream_bridge_list',addonsFailed:0}));return logTrail();});
+ expect(outside).toEqual([{event:'source_search_failed',source:'Subs.ro',status:400,detail:'Error: HTTP 400 [link]'}]);
+ expect(withLogContext(()=>logTrail())).toEqual([]);
+});

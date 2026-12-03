@@ -1,7 +1,12 @@
 import {randomBytes,createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {PrivateRecords} from './private-records.js';
+import {PrivateRecords,PrivateCipher,privateKey} from './private-records.js';
+import type {DatabaseSync} from 'node:sqlite';
+import {storageIndex} from './storage-index.js';
+import {adminUserId} from './admin-id.js';
+import type {SupportSettings} from './support-settings.js';
+import type {TrailEntry} from './log-context.js';
 import {subtitleFailureReasons,type SubtitleFailureReason} from './subtitle-failure.js';
 import {buildRevision} from './build-info.js';
 
@@ -17,17 +22,42 @@ export interface DiagnosticInput {
  inspected?:number;timingVerified?:number;downloadFailures?:number;quotaFailures?:number;rateLimitFailures?:number;
 }
 export interface SupportReport extends DiagnosticInput {supportCode:string;version:string;buildRevision?:string;at:string;app:{name:string;version?:string}}
+/** Per-source outcome of the request's subtitle search. `problem` is the user-facing text (e.g. "SubSource rejected the key; check it in setup"). */
+export interface SupportSource {name:string;status:'ready'|'error'|'loading';rows?:number;ms?:number;problem?:string}
+/** Admin-only extras kept with a code for 24 hours: settings at that moment, sources and logged problems. */
+export interface SupportDetails {install:string;client?:string;settings?:SupportSettings;sources?:SupportSource[];trail?:TrailEntry[];providerErrors?:string[]}
+export const SUPPORT_CODE_TTL_MS=24*3600000;
 const ownerKey=(owner:string)=>createHash('sha256').update('support:'+owner).digest('hex');
 const validOwner=(owner:string)=>/^[\w-]{32}$/.test(owner);
 /** An explicit allowlist keeps subtitle text, filenames, URLs, tokens and credentials out of exports. */
 export class SupportDiagnostics {
  private records:PrivateRecords<SupportReport[]>;
+ private db?:DatabaseSync;private cipher?:PrivateCipher;
+ private memory=new Map<string,{at:number;owner:string;value:SupportReport&SupportDetails}>();
  readonly version:string;
  constructor(dir=process.env.CONFIG_DIR?join(process.env.CONFIG_DIR,'..','support-diagnostics'):undefined){
   this.records=new PrivateRecords(dir);
+  // Every code, looked up by the code alone, for 24 hours (encrypted rows; the code itself is stored hashed).
+  if(dir)try{const root=join(dir,'codes');this.cipher=new PrivateCipher(privateKey(root));this.db=storageIndex(root,'codes');
+   this.db.exec('CREATE TABLE IF NOT EXISTS codes (code TEXT PRIMARY KEY, owner TEXT NOT NULL, at INTEGER NOT NULL, body BLOB NOT NULL); CREATE INDEX IF NOT EXISTS codes_at ON codes(at); CREATE INDEX IF NOT EXISTS codes_owner ON codes(owner)');
+   setInterval(()=>this.prune(),10*60000).unref();this.prune();
+  }catch{console.warn(JSON.stringify({event:'support_codes_storage_unavailable'}));this.db=undefined;}
   this.version=(JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')) as {version:string}).version;
  }
- record(owner:string,input:DiagnosticInput,userAgent=''):SupportReport|undefined {
+ private codeKey(code:string){return createHash('sha256').update('code:'+code.trim().toUpperCase()).digest('hex');}
+ prune(now=Date.now()){
+  try{this.db?.prepare('DELETE FROM codes WHERE at < ?').run(now-SUPPORT_CODE_TTL_MS);}catch{}
+  for(const [k,v] of this.memory)if(v.at<now-SUPPORT_CODE_TTL_MS)this.memory.delete(k);
+ }
+ /** Admin lookup: the report, the install's settings at that moment and what went wrong. Undefined after 24 hours. */
+ lookup(code:string,now=Date.now()):(SupportReport&SupportDetails)|undefined{
+  if(!/^SS-[0-9A-F]{16}$/i.test(code.trim()))return;
+  const key=this.codeKey(code);
+  if(!this.db){const m=this.memory.get(key);return m&&m.at>=now-SUPPORT_CODE_TTL_MS?m.value:undefined;}
+  const row=this.db.prepare('SELECT at, body FROM codes WHERE code = ?').get(key) as {at:number;body:Uint8Array}|undefined;
+  return row&&row.at>=now-SUPPORT_CODE_TTL_MS?this.cipher!.open<SupportReport&SupportDetails>(row.body):undefined;
+ }
+ record(owner:string,input:DiagnosticInput,userAgent='',details?:Omit<SupportDetails,'install'>):SupportReport|undefined {
   if(!validOwner(owner))return;
   const match=/\b(Stremio|Nuvio)[/ ]([0-9]+(?:\.[0-9]+){0,3})\b/i.exec(userAgent);
   const report:SupportReport={supportCode:'SS-'+randomBytes(8).toString('hex').toUpperCase(),version:this.version,at:new Date().toISOString(),event:['playback','selection','deadline','failure'].includes(input.event)?input.event:'failure',timingStatus:['ready','unavailable','timeout','confirmed','corrected','unconfirmed','partial','mismatch'].includes(input.timingStatus)?input.timingStatus:'unavailable',app:match?{name:match[1]!.toLowerCase()==='stremio'?'Stremio':'Nuvio',version:match[2]}:{name:'Unknown'}};
@@ -39,8 +69,15 @@ export class SupportDiagnostics {
   if(subtitleFailureReasons.includes(input.failureReason as SubtitleFailureReason))report.failureReason=input.failureReason;
   if(Number.isInteger(input.providerStatus)&&input.providerStatus!>=400&&input.providerStatus!<=599)report.providerStatus=input.providerStatus;
   for(const key of ['timingCached','hasVideoDetails','hasVideoHash','fallbackUsed'] as const)if(typeof input[key]==='boolean')report[key]=input[key];
-  const recent=this.list(owner);this.records.put(ownerKey(owner),[report,...recent].slice(0,10));return report;
+  // The install's own list: every report of the last 24 hours (at most 200), and at least the latest 10 of the week.
+  const recent=this.list(owner),since=Date.now()-SUPPORT_CODE_TTL_MS;
+  this.records.put(ownerKey(owner),[report,...recent].filter((r,i)=>i<10||Date.parse(r.at)>=since).slice(0,200));
+  const full={...report,...details,install:adminUserId(owner)},at=Date.parse(report.at),key=this.codeKey(report.supportCode);
+  if(this.db)try{this.db.prepare('INSERT OR REPLACE INTO codes (code, owner, at, body) VALUES (?, ?, ?, ?)').run(key,ownerKey(owner),at,this.cipher!.seal(full));}catch{console.warn(JSON.stringify({event:'support_code_write_failed'}));}
+  else{this.memory.set(key,{at,owner:ownerKey(owner),value:full});while(this.memory.size>5000)this.memory.delete(this.memory.keys().next().value!);}
+  return report;
  }
- forget(owner:string){if(validOwner(owner))this.records.delete(ownerKey(owner));}
+ forget(owner:string){if(!validOwner(owner))return;const key=ownerKey(owner);this.records.delete(key);
+  try{this.db?.prepare('DELETE FROM codes WHERE owner = ?').run(key);}catch{}for(const [k,v] of this.memory)if(v.owner===key)this.memory.delete(k);}
  list(owner:string):SupportReport[]{if(!validOwner(owner))return [];return (this.records.get(ownerKey(owner))??[]).filter(r=>Date.parse(r.at)>Date.now()-7*86400000);}
 }

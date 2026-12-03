@@ -15,7 +15,7 @@ import {adminStateDir,runtimeSettings,saveRuntimeSettings,SELF_HOST_SERVICES} fr
 import {adminPage} from './admin-page.js';
 import type {SubtitleRequests} from './subtitle-requests.js';
 
-interface AdminDependencies {websiteSyncs?:()=>Array<{id:string;value:any}>;removeWebsiteSync?:(id:string)=>boolean;invalidateSyncBody?:(body:string)=>void;invalidateSync?:(key:string)=>void;users?:UserConfigStore;ai:AISubtitleHTTP;syncLibrary?:SharedSyncLibrary;requests?:SubtitleRequests;telemetry:AdminTelemetry;auth?:AdminAuth}
+interface AdminDependencies {support?:{lookup(code:string):unknown};websiteSyncs?:()=>Array<{id:string;value:any}>;removeWebsiteSync?:(id:string)=>boolean;invalidateSyncBody?:(body:string)=>void;invalidateSync?:(key:string)=>void;users?:UserConfigStore;ai:AISubtitleHTTP;syncLibrary?:SharedSyncLibrary;requests?:SubtitleRequests;telemetry:AdminTelemetry;auth?:AdminAuth}
 export class AdminHTTP {
  private auth:AdminAuth;
  constructor(private base:Config,private deps:AdminDependencies){this.auth=deps.auth??new AdminAuth(base.publicUrl.startsWith('https:'));}
@@ -76,6 +76,10 @@ export class AdminHTTP {
    if(path==='/admin'&&req.method==='GET'){this.send(res,200,adminPage(false),'text/html');return true;}
    if(path==='/admin/api/session'&&req.method==='GET'){this.send(res,200,{username:this.auth.username(),csrf:session.csrf});return true;}
    if(path==='/admin/api/snapshot'&&req.method==='GET'){this.send(res,200,await this.snapshot());return true;}
+   // Support code lookup (kept 24 hours): report, settings at that moment (no keys), per-source results and logged problems.
+   if(path==='/admin/api/support'&&req.method==='GET'){const code=(url.searchParams.get('code')??'').trim().toUpperCase();
+    if(!/^SS-[0-9A-F]{16}$/.test(code)){this.send(res,400,{err:'Invalid support code. It looks like SS- and 16 letters or digits.'});return true;}
+    const found=this.deps.support?.lookup(code);this.send(res,found?200:404,found?{report:found}:{err:'Support code not found. Codes are kept for 24 hours.'});return true;}
    if(req.method!=='POST'){this.send(res,404,{err:'Not found'});return true;}
    if(!this.sameOrigin(req)||!this.auth.csrf(req)){this.send(res,403,{err:'Refresh the dashboard and try again'});return true;}
    const body=await this.body(req);

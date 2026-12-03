@@ -86,7 +86,7 @@ const hiMarked=(row:RawSubtitle,hi:boolean):RawSubtitle=>{if(hi)row.hearingImpai
 const withDownloads=(row:RawSubtitle,downloads:number):RawSubtitle=>{if(Number.isSafeInteger(downloads)&&downloads>0)row.downloads=downloads;return row;};
 function rows(x:any):Item[] {return Array.isArray(x)?x:rowsArray(x?.data??x?.subtitles??x?.results);}
 function rowsArray(x:any):Item[] {return Array.isArray(x)?x:[];}
-export interface ProviderResult {subtitles:RawSubtitle[];errors:string[];stableErrors?:boolean;nextRetryAt?:number;providers?:Array<{name:string;status:'ready'|'loading'|'error';latencyMs?:number}>}
+export interface ProviderResult {subtitles:RawSubtitle[];errors:string[];stableErrors?:boolean;nextRetryAt?:number;providers?:Array<{name:string;status:'ready'|'loading'|'error';latencyMs?:number;rows?:number;problem?:string}>}
 /** Each adapter enters the same ranking/verification pipeline; credentials never enter a result URL. */
 type SearchPart={name:string;subtitles:RawSubtitle[];error:string|null;latencyMs:number};
 type SearchState=SearchBatch<SearchPart>;
@@ -515,7 +515,7 @@ export class ProviderHub {
   const enough=(parts:SearchPart[])=>parts.reduce((n,p)=>n+p.subtitles.filter(s=>!others.has(s.lang)).length,0)>=Math.max(1,c.maxResults??8)*3;
   const results=c.playbackDeadlineAt ? await state.ready(enough,Math.min(playbackSearchDeadline(c.playbackDeadlineAt),c.searchDeadlineAt??Infinity)) : c.searchDeadlineAt!==undefined?await state.ready(()=>false,c.searchDeadlineAt):await state.pending;
   const loading=jobs.map(([name])=>name).filter(name=>!results.some(r=>r.name===name));
-  const providers:NonNullable<ProviderResult['providers']>=results.map(r=>({name:r.name,status:(r.error?'error':'ready') as 'error'|'ready'|'loading',latencyMs:r.latencyMs}));
+  const providers:NonNullable<ProviderResult['providers']>=results.map(r=>({name:r.name,status:(r.error?'error':'ready') as 'error'|'ready'|'loading',latencyMs:r.latencyMs,rows:r.subtitles.length,...(r.error?{problem:r.error}:{})}));
   providers.push(...loading.map(name=>({name,status:'loading' as const,latencyMs:undefined})));
 
   const errors=[...results.flatMap(x=>x.error?[x.error]:[]),...loading.map(name=>name+' search still loading')],warnings=new Map<string,ProviderError>(),subtitles:RawSubtitle[]=[];
