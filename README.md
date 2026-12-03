@@ -1,4 +1,17 @@
-# SubSyncer
+<p align="center">
+  <img src="assets/branding/subsyncer-icon-256.png" alt="" width="104" height="104">
+</p>
+
+<h1 align="center">SubSyncer</h1>
+
+<p align="center"><b>Subtitles that fit the video you play.</b></p>
+
+<p align="center"><b>English</b> · <a href="README.ar.md">العربية</a></p>
+
+<p align="center">
+  <img src="docs/images/setup.jpg" alt="Setup page: connect your subtitle sources" width="49%">
+  <img src="docs/images/browse.jpg" alt="Browse page: find a title and choose the subtitle version that fits your video" width="49%">
+</p>
 
 A subtitle addon for Stremio, Nuvio and other apps that use Stremio addons. It searches many subtitle sources, ranks the results for the file you play and checks and repairs their timing. AI translation with your own key is optional. Setup and results are available in English and Arabic.
 
@@ -106,4 +119,4 @@ Install links contain your settings and keys. Keep them private. Keep `.env` and
 
 ## License
 
-MIT. See [LICENSE](LICENSE) and the license files under `assets/providers`, `src/video-sync` and `src/ai/terms` for bundled third-party parts.
+MIT. See [LICENSE](LICENSE) and the license files under `assets/providers`, `assets/vad`, `src/video-sync` and `src/ai/terms` for bundled third-party parts.
