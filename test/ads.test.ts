@@ -450,3 +450,50 @@ describe('credit filter review 2026-11-19',()=>{
     ]));
   });
 });
+
+describe('ads and credits in every language (2026-12-04 scan of 8,625 cached downloads)',()=>{
+  // The line sits mid-film (10:00 of a 2 h 50 m file), where only anywhere rules apply.
+  const mid=(text:string)=>`1\n00:00:40,000 --> 00:00:42,000\nStart.\n\n2\n00:10:00,000 --> 00:10:03,000\n${text}\n\n3\n02:50:00,000 --> 02:50:02,000\nEnd.\n`;
+  const gone=[
+    '== https://subscene.com ==','Subtitrari-noi Team/www.subtitrari-noi.ro','(subtitrări-noi.ro Team)','Legende conosco!\nunited4ever.tv',
+    'youtube.com/lorezika','http://','© NightBaronTeam.com 2020','Sitio oficial de películas de YIFY:','Trang web phim YIFY chính thức:',
+    'For best IPTV provider, please visit: WWW.IPTV.CAT','Thuyết minh được thực hiện bởi XEM14.NET.',
+    'Siga-nos no twitter:\n@thetuunz // @Maubri84','E SIGA-NOS NOS TWITTERS:','Suivez-nous sur Instagram',
+    'منتديات الإقلاع','منتديات ستار تايمز\u200e','"فريق "منتديات ستار تايمز للترجمة','عمل حصري لمنتديات مسومس',
+    'هذه الحلقات مقدّمة لجميع أصدقائنا من كلّ المنتديات','# تابعوا تغطيتنا للمسلسل في منتديات إنترميلان العربية - قسـم الفـن#',
+    '// تفضّلوا بـ زيارة تغطية المسلسل في منتديات إنترميلان العربية','للمزيد من الأعمال تابعوا قناة التليغرام',
+    'لمزيد من الأنميات زورونا على','تابعونا عبر مواقع التواصل الاجتماعي إنستغرام & تويتر','استخدم روبوت التليجرام الخاص بنا',
+    '.لتوضيح سبب عدم وضوح الترجمة زوروا مدونتي','celestial-dragons.com :لا تنسوا زيارتنا على موقعنا','« زیرنویس پارسی اختصاصی مارول ریپورتر »',
+    'Tradução: Mário Menezes','TRADUÇÃO: IvanHalen','Tradução e Revisão: PT-Subs','Legenda - pia','Legendas: João Felipe da Costa',
+    '(Legenda: dannyfields da internet brasileira)','LEGENDADO por stén, sincronia por MorettoJR','Tradução by: StorcKK, Nonexd, avviillaa, NickRock, nentendo!!',
+    'Traducción: Bárbara Morelos-Zaragoza B.','Subtítulos por aRGENTeaM','Subtitulado por Deluxe','Traducido por: Nazaret Setiabudi',
+    'Sous-titres : Kevin Stocker','Sous-titrage: difuze','Traduction, adaptation :','Çeviri: Cem İltir / twitter: @cemiltir','Çeviri ve alt yazı: Orhan Cevher',
+    'Prevod: GLODA','Prevod by Skajler','Prijevod titlova: Tomislav Fogec','Subtitrare: Retail','Vertaling: Femke Meijer','Υποτιτλισμός: Αγγελική Πανοτάρα',
+    'Phụ đề thực hiện bởi RoPhim','Phụ đề Tiếng Việt được thực hiện bởi Blog Đào Lê Minh',
+    'Legenda:\nThe_Tozz | Lola','Tradução:\nNameless, rcientista, tellos0',
+    'hussamroshan@gmail.com : حسام روشن','fuisaru @ HotMail.CoM','npdv.indoheroes[at]yahoo.com',
+  ];
+  it.each(gone)('removes %j mid-film',text=>{
+    const out=stripAds(mid(text));
+    expect(out.removed).toBe(1);
+    expect(out.content).not.toContain('00:10:00,000');
+  });
+  const kept=[
+    'Yeah, it\'s phatballllz@hotmail.com.','It\'s our website. Nickkurtdale.com.','Sí, veo tu instagram.','Oh, no, we\'re the singing telegram',
+    'من المنتديات؟','‫في المنتديات الإلكترونية.','‫تابعونا في "يوم من أيام الأسبوع','لكني أتحقق من TikTok وInstagram.',
+    'Dịch vụ miễn phí của\nhệ thống hành tinh thứ 8612 đã kết thúc.','Traducción de la carta, por favor.','Subtítulos por favor',
+    'His exploits are legendary.','Siga-me até o carro.','‫يتحدث مثل التلغرام‬','على موقع tattlecrime.Com.','"Tomo del artesano legendario".',
+  ];
+  it.each(kept)('keeps dialogue %j',text=>{
+    expect(stripAds(mid(text)).content).toContain(text.split('\n')[0]);
+  });
+  it('keeps the dialogue line under a foreign label that is not a name list',()=>{
+    const out=stripAds(mid('Legenda:\n- Onde você estava ontem à noite?')).content;
+    expect(out).not.toContain('Legenda:');expect(out).toContain('Onde você estava');
+  });
+  it('removes a bare foreign label only near the edges',()=>{
+    const edge=`1\n00:00:02,000 --> 00:00:04,000\nTradução\n\n2\n00:00:40,000 --> 00:00:42,000\nOlá.\n\n3\n02:50:00,000 --> 02:50:02,000\nFim.\n`;
+    expect(stripAds(edge).content).not.toContain('Tradução');
+    expect(stripAds(mid('Tradução')).content).toContain('Tradução');
+  });
+});

@@ -65,6 +65,7 @@ const SITE_AD_LINES = [
   /^help\s+other\s+users\s+to\s+choose\s+the\s+best\s+subtitles\b/i,
   /^please\s+rate\s+this\s+subtitle\s+at\b/i,
   /^watch\s+online\s+movies\s+and\s+series\s+for\s+free\b/i,
+  ...SITE_LINES_20261204(),
 ];
 /** Credit lines no character says, removed wherever they are (seen mid-file in 2,413 cached Arabic files, 2026-10-31):
  *  rip/sync/quote credits, team pages, handles, rights notices and decorated sign-offs. Text after plainText(). */
@@ -98,6 +99,67 @@ const MIN_QABL_HEADING = /^(?!.*(?:^|\s)(?:لم|لا|لن|ما)\s)(?:تمت?\s+)
 const CREDIT_SIGNATURE_WORDS = { test: (plain: string) => /بواسطة|من\s+قبل\s*[:：]/.test(plain) || /من\s+قبل/.test(plain) && MIN_QABL_HEADING.test(plain) };
 const RELEASE_TIMING_CREDIT = /^syn(?:c|ch)(?:ed|roni[sz]ed)\s+for\s+(?:(?:the|a)\s+)?(?:[\w.-]+\s+){0,4}version\s*[:：-]/i;
 
+/** Site, provider and channel promotions in every language that got through a scan of 8,625 cached downloads
+ *  (2026-12-04): subtitle sites, social links, IPTV and download-site banners, forum and Telegram pages. Text after
+ *  plainText(); removed wherever they are. */
+function SITE_LINES_20261204():RegExp[] {
+  const social=String.raw`(?:تلي?[جغق]رام|تيلي?[جغق]رام|انستغرام|انستقرام|انستجرام|انستا|تويتر|فيس\s?بوك|الفيس|يوتيوب|تيك\s?توك|ديسكورد)`;
+  return [
+    // A subtitle or release site named with its domain ("== https://subscene.com ==", "Subtitrari-noi Team/www.subtitrari-noi.ro").
+    /\b(?:subscene|subdl|yifysubtitles|yts-subs|subsource|subf2m|subtitr[aă]ri-noi|subdivx|argenteam|legendas\.tv|legendei|napiprojekt|titlovi|subs4free|subs4series|subtitulamos|tusubtitulo|subtitlecat|isubtitles|moviesubtitles|subtitlist|subscenter|ktuvit|wizdom|feliratok|titulky|undertexter|greeksubtitles|planetdp|turkcealtyazi|united4ever|rophim|phimmoi|xem\d*)\s*\.\s*(?:com|net|org|ro|info|tv|eu|se|gr|to|cc|io|me|vn|xyz)\b/i,
+    /\bsubtitr[aă]ri-noi\b|^legende\s+conosco\b/i,
+    // A line that is only a social, video or donation page link ("youtube.com/lorezika"); story screen text is a sentence.
+    /^[-=~.:\s>|*«»]*(?:https?:\/\/)?(?:www\.)?(?:youtube\.com|youtu\.be|facebook\.com|fb\.com|fb\.me|instagram\.com|twitter\.com|x\.com|tiktok\.com|t\.me|telegram\.me|vk\.com|patreon\.com|ko-fi\.com|discord\.gg|discord\.com\/invite|boosty\.to|buymeacoffee\.com)\/\S+[-=~.:\s<|*«»]*$/i,
+    // What is left of a cut link ("http://" on its own line).
+    /^(?:https?:\/\/|www\.)\s*$/i,
+    /^©\s*[\w-]+\.(?:com|net|org|tv|info)\b/i,
+    // YIFY's banner in other languages ("Sitio oficial de películas de YIFY:", "Trang web phim YIFY chính thức:").
+    /(?:sitio\s+oficial|site\s+oficial|site\s+officiel|offizielle\s+(?:web)?seite|sito\s+ufficiale|oficjalna\s+strona|trang\s+web)[^\n]{0,40}\byify\b|\byify\b[^\n]{0,40}(?:oficial|officiel|offiziell|ufficiale|chính\s+thức)/i,
+    /\biptv\b[^\n]{0,60}(?:www\.|https?:\/\/|\b[\w-]+\.(?:com|net|cat|bz|tv|me|io)\b)|(?:best|top|cheap(?:est)?)\s+iptv\s+(?:provider|service|subscription)/i,
+    // Vietnamese voice-over and translation-service banners.
+    /thuyết\s+minh\s+(?:được\s+)?thực\s+hiện\s+bởi|nhu\s+cầu\s+dịch\s+thuật|vui\s+lòng\s+liên\s+hệ[^\n]{0,80}(?:@|\+\d)/i,
+    // "Follow us on Twitter" in other languages.
+    /^(?:e\s+|y\s+|et\s+|und\s+)?(?:siga-?nos|sigam-?nos|s[ií]ganos|s[ií]guenos|suivez-?nous|folgt\s+uns|folge\s+uns|seguici|seguiteci|obserwuj(?:cie)?\s+nas|bizi\s+takip\s+edin|takip\s+edin|подписывайтесь|следите\s+за\s+нами|volg\s+ons|følg\s+os|följ\s+oss|theo\s+dõi\s+chúng\s+tôi|ikuti\s+kami)\b[^\n]{0,40}(?:twitter|facebook|instagram|telegram|youtube|tiktok|discord|vk\b|x\b|sitio|site|página|pagina|page|seite|canal|channel|kanal|канал|телеграм|ВК)/i,
+    // Arabic forum pages ("منتديات الإقلاع", "فريق منتديات ستار تايمز للترجمة", "عمل حصري لمنتديات مسومس").
+    /^(?:فريق\s+)?منتديات\s+[\p{L}\s]{2,30}?(?:\s+لل?ترجم[ةه])?$/u,
+    /^["“«]?\s*(?:فريق\s+)?["“«]?\s*منتديات\s+[\p{L}\s]{2,30}?\s+لل?ترجم[ةه]\s*["”»]?$/u,
+    /منتديات\s+[^\n]{2,40}\s+-?\s*قس[ـ]*م\s|(?:تابعوا|تفضلوا\s+ب?\s*زيار[ةه])\s+تغطي(?:ت|ة|ه)|حصري\s+ل\s*(?:منتديات|موقع)|مقدم[ةه]\s+لجميع\s+اصدقائنا(?:\s+من\s+كل\s+المنتديات)?/,
+    // Telegram, Instagram and blog promos ("للمزيد من الأعمال تابعوا قناة التليغرام", "تابعونا عبر مواقع التواصل").
+    // Speech says "تابعوني على تيك توك" too: only a channel or "social media" makes it the translator's promo.
+    new RegExp(String.raw`(?:تابعو(?:نا|ا)|زورو(?:نا|ا))\s+(?:(?:عبر|على|في)\s+)?(?:مواقع\s+التواصل|قنا(?:ة|ه|تنا)\s+(?:ال)?${social})`),
+    /^(?:لل|ل)مزيد\s+من\s+(?:ال)?(?:اعمال|حلقات|افلام|مسلسلات|انميات|انمي|ترجمات)\s+(?:تابعو(?:نا|ا)|زورو(?:نا|ا))/,
+    new RegExp(String.raw`(?:روبوت|بوت)\s+(?:ال)?${social}\s+(?:ال)?خاص\s+بنا|زورو(?:ا|نا)\s+مدونت(?:ي|نا)|لا\s+تنسوا\s+زيارتنا`),
+    // Persian subtitle-site and channel banners ("« زیرنویس پارسی اختصاصی مارول ریپورتر »").
+    /زیرنویس\s+(?:فارسی|پارسی)\s+(?:اختصاصی|از|توسط)|زیرنویس\s+اختصاصی|(?:ترجمه|زیرنویس)\s+(?:و\s+(?:زیرنویس|ترجمه)\s+)?توسط\s*[:：]?|کانال\s+تلگرام|(?:سایت|کانال)\s+ما\s+(?:را\s+)?(?:دنبال|عضو)/,
+  ];
+}
+/** Credit words in other languages (pt, es, fr, de, it, pl, tr, ru, nl, nordic, cs/sk, hu, el, ro, sr/hr, bg/uk, he,
+ *  fa, zh, ko, vi, id/ms), from the same 2026-12-04 scan. */
+const FOREIGN_CREDIT_WORD=String.raw`(?:legendas?|legendado|legendagem|tradu[cç][aã]o(?:\s+e\s+(?:revis[aã]o|adapta[cç][aã]o|sincronia|legendas?))?|traducci[oó]n(?:\s+y\s+(?:subt[ií]tulos|adaptaci[oó]n|sincronizaci[oó]n))?|subt[ií]tulos|subtitulado|subtitulaci[oó]n|sous-titres|sous-titrage|traduction(?:\s*,\s*adaptation)?|untertitel|[üu]bersetzung|napisy|t[łl]umaczenie|przek[łl]ad|[çc]eviri(?:\s+ve\s+alt\s*yaz[ıi])?|alt\s*yaz[ıi]|terc[üu]me|перевод|субтитры|sottotitoli|traduzione|ondertiteling|vertaling|undertekster|[öo]vers[äa]ttning|k[äa][äa]nn[öo]s|tekstitys|titulky|p[řr]eklad|feliratok?|ford[ií]t[aá]s|υποτιτλισμ[οό]ς|μετ[αά]φραση|subtitrare|traducerea|traducere|prijevod(?:\s+titlova)?|prevod|превод|переклад|תרגום|כתוביות|زیرنویس|字幕|翻[译譯]|자막|번역|phụ\s+đề|biên\s+dịch|terjemahan|alih\s+bahasa|sarikata)`;
+/** Past forms that take "by" ("Traducido por", "Übersetzt von", "Prevod by"). */
+const FOREIGN_CREDIT_VERB=String.raw`(?:legendad[oa]|traduzid[oa]|traducid[oa](?:\s+y\s+sincronizad[oa])?|subtitulad[oa]|tradu(?:it|ite)|sous-titr[ée]e?|[üu]bersetzt|untertitelt|tradott[oa]|przet[łl]umaczy[łl]\w*|[çc]eviren|переведено|перевел[аи]?|vertaald|[öo]versatt|oversat|p[řr]elo[žz]il[aio]?|preveo|prevela|prevod|ford[ií]totta)`;
+const FOREIGN_BY=String.raw`(?:por|pelo|pela|par|von|by|a\s+cura\s+di|door|bởi|oleh|توسط)`;
+const FOREIGN_NAME=String.raw`[\p{L}\p{M}\p{N}_.@&'’()\-]+(?:[ \t]*[,/&|][ \t]*|[ \t]+)?(?:[\p{L}\p{M}\p{N}_.@&'’()\-:]+(?:[ \t]*[,/&|][ \t]*|[ \t]+)?){0,7}`;
+/** A label in another language whose names follow on the next line ("Legenda:", "Tradução e Revisão:"). */
+const FOREIGN_LABEL=new RegExp(String.raw`^(?:${FOREIGN_CREDIT_WORD}|${FOREIGN_CREDIT_VERB})(?:\s+${FOREIGN_BY})?\s*[:：]$`,'iu');
+function CREDIT_LINES_20261204():RegExp[] {
+  return [
+    // "Tradução: Mário Menezes", "Çeviri: Cem İltir / twitter: @cemiltir", "Legenda - pia", "Tradução by: A, B, C!!"
+    new RegExp(String.raw`^(?:${FOREIGN_CREDIT_WORD}|${FOREIGN_CREDIT_VERB})(?:\s+${FOREIGN_BY})?\s*[:：–-]\s*${FOREIGN_NAME}[,!]*$`,'iu'),
+    // "Subtítulos por aRGENTeaM", "Prevod by Skajler", "LEGENDADO por stén, sincronia por MorettoJR"; a sentence stays.
+    new RegExp(String.raw`^(?:${FOREIGN_CREDIT_WORD}|${FOREIGN_CREDIT_VERB})\s+${FOREIGN_BY}\s*[:：]?\s*(?!(?:favor|ejemplo|exemplo|exemple|beispiel|esempio|que|qu[eé]|mi|me|you)\b)${FOREIGN_NAME}[,!]*$`,'iu'),
+    FOREIGN_LABEL,
+    // "(Legenda: dannyfields da internet brasileira)", "[Tradução: X]"
+    new RegExp(String.raw`^[([]\s*(?:${FOREIGN_CREDIT_WORD}|${FOREIGN_CREDIT_VERB})(?:\s+${FOREIGN_BY})?\s*[:：]\s*[^()[\]\n]{2,60}[)\]]$`,'iu'),
+    /^phụ\s+đề(?:\s+tiếng\s+việt)?\s+(?:được\s+)?(?:thực\s+hiện|dịch)\s+bởi\s+\S/i,
+    /^legendas?\s+brasileiras?$|^legenda\s+pelo\s+acesso\b/i,
+    // A line of two or more handles ("@thetuunz // @Maubri84").
+    /^(?:@[A-Za-z0-9_.]{3,30}[ \t]*(?:\/\/|[/|,&]|and|e|y|et|und)?[ \t]*){2,}$/,
+    // An e-mail address of a free provider, with a name after it ("hussamroshan@gmail.com : حسام روشن",
+    // "fuisaru @ HotMail.CoM", "npdv.indoheroes[at]yahoo.com").
+    /^[^\s@]*[\w.+-]+\s*(?:@|\[at\])\s*(?:gmail|hotmail|yahoo|outlook|live|ymail|aol|icloud)\s*\.\s*(?:com|net|fr|co\.uk)\s*(?:[:：(|-][^.?!؟\n]{0,40})?$/i,
+  ];
+}
 /** Addresses that are screen text in a story, not a release's signature: government, school and army sites and a few
  *  household names. A lookahead placed after a whole-line address pattern has seen "www" (so speech never scans it). */
 const STORY_SITE=String.raw`(?![^\n]*\.(?:gov|mil|edu|int)(?:\.[a-z]{2})?\b)(?![^\n]*\b(?:google|wikipedia|amazon|apple|microsoft|youtube|nasa|fbi|cia|whitehouse|bbc|cnn|nytimes)\.(?:com|org|gov|co)\b)`;
@@ -113,6 +175,7 @@ const EXPLICIT_CREDIT_LINES = [
   /^ترجمة\s*[:：]\s*[\p{L}\p{M}\p{N}_.@-]+(?:\s+[\p{L}\p{M}\p{N}_.@-]+){0,4}$/u,
   /^رجاء\s+دعمي\s+عل[ىي]\s+اليوتيوب\s+لاجل\s+استمراري\s+في\s+الترجمة(?:\s|$)/,
   ...CREDIT_LINES_20261111(),
+  ...CREDIT_LINES_20261204(),
 ];
 /** Credit shapes that still got through in a scan of 3,600 cached downloads (2026-11-11). Each is a whole line
  *  in a shape dialogue does not take ("Let's sync up.", "a Twitter panty-flasher" and "ترجمة" in speech stay). */
@@ -464,7 +527,12 @@ const EDGE_CREDIT_LINES = [
   /^@\s*[A-Za-z][\w .]{1,30}@?$|^@[ء-ي]{3,20}$/,
   /^ترجمه\s+[ء-ي]+(?:\s+[ء-ي]+){1,2}$/,
   ...EDGE_LINES_20261202,
+  new RegExp(String.raw`^(?:${FOREIGN_CREDIT_WORD}|${FOREIGN_CREDIT_VERB})(?:\s+${FOREIGN_BY})?$`,'iu'),
 ];
+/** A line of names: short, at most a few words each, no sentence punctuation ("Nameless, rcientista, tellos0"). */
+function foreignNames(plain:string):boolean {
+  return plain.length<=80&&!/[.?!؟…¿¡]\s*$|^[-–—]/.test(plain)&&plain.split(/\s*(?:[,/&|]|\s-\s)\s*/).every(part=>part.length>0&&part.split(/\s+/).length<=3);
+}
 function explicitCreditLine(plain:string):boolean {
   if(plain.length>300)return false;
   // Official cards quote the whole line ("تمت الترجمة بواسطة كابتيفيت ارابيا"); trailing decoration goes too.
@@ -714,11 +782,17 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
       }
     }
     const hasSocialCredit=creditEdge&&credits&&b.text.split('\n').some(line=>SOCIAL_CREDIT.test(plainText(line).replace(/^[-–—]\s*/,'')));
-    let anywhereCredit=false,dropped=0,headingDropped=false;
+    let anywhereCredit=false,dropped=0,headingDropped=false,foreignHeading=false;
     let lines=b.text.split('\n').filter(line=>{
       const plain=plainText(line);
+      // The names under a label in another language ("Legenda:" / "The_Tozz | Lola"), anywhere in the file.
+      if(foreignHeading){
+        foreignHeading=false;
+        if(credits&&plain&&foreignNames(plain)){log(line,'foreign_names');dropped++;return false;}
+      }
       if(credits&&explicitCreditLine(plain)){
         log(line,'explicit');
+        foreignHeading=FOREIGN_LABEL.test(plain.replace(/^[-–—:：.،؛!\s=*×~"“«»]+/,'').replace(/[\s"”»«=~*-]+$/,''));
         dropped++;headingDropped=/(?:[:：]|بواسطة|من\s+قبل|\bby)\s*[=*~-]*$/i.test(plain);return false;
       }
       if(credits&&CREDIT_ANYWHERE_LINES.some(pattern=>pattern.test(plain))){log(line,'anywhere');anywhereCredit=true;dropped++;return false;}
