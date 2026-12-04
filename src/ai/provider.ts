@@ -4,6 +4,7 @@ import type { Term } from './terms/genre-terms.js';
 import { geminiKeys, geminiModelChain } from '../ai-models.js';
 import type { AIConfig } from './types.js';
 import type { AICue } from './subtitles.js';
+import { adMemory } from '../shift/ad-memory.js';
 
 export const AI_PROMPT_VERSION = 'subsyncer-dialogue-only-json-v6-cast';
 export class AIProviderError extends Error {
@@ -35,6 +36,14 @@ export function sdhOnlyCue(text: string): boolean {
   const rest = text.replace(/<[^<>]*>|\{[^{}]*\}/g, ' ').replace(/\[[^\[\]\n]*\]|\([^()\n]*\)|[♪♫#*]/g, ' ')
     .replace(/^\s*[-–—]?\s*[\p{Lu}\d .'-]{2,30}:\s*$/gmu, ' ').replace(/[-–—.,!?…\s]/g, '');
   return rest === '' && /[\[\]()♪♫]/.test(text);
+}
+/**
+ * A cue the model may answer as an ad or subtitle credit (skip "ad"): short (12 words at most) and not a question.
+ * A longer line or a question is dialogue; an "ad" answer for it goes back for repair instead of losing a spoken line.
+ */
+export function aiAdCandidate(text: string): boolean {
+  const plain = plainText(text).replace(/\s+/g, ' ').trim();
+  return !!plain && plain.split(' ').length <= 12 && !/[?؟]\s*["'”»]?\s*$/.test(plain);
 }
 export interface AIProviderOptions {
   fetch?: typeof fetch;
@@ -163,7 +172,7 @@ export function dropCopiedSpeakers(source: string, translated: string): string {
   if (!labels.size) return translated;
   return translated.split('\n').map(line => line.replace(/^(\s*(?:<[^<>]*>)*\s*(?:[-–]\s*)?)([^:\n]{2,25}):[ \t]+(?=\S)/, (all, lead: string, label: string) => labels.has(label.trim()) ? lead : all)).join('\n');
 }
-function validateOutput(text: string, cues: AICue[]): string[] {
+function validateOutput(text: string, cues: AICue[], ads?: Set<number>): string[] {
   let parsed: any;
   try { parsed = JSON.parse(text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')); }
   catch { throw new AIProviderError('AI returned malformed translation JSON'); }
@@ -180,7 +189,8 @@ function validateOutput(text: string, cues: AICue[]): string[] {
     // A model may keep an arrow from the source line ("Go left --> right"); '-->' would break the cue timing line,
     // and refusing it made every retry of that batch fail the same way (and bill again). Swap it for a plain arrow.
     const translated = dropCopiedSpeakers(cues.find(cue => cue.id === row.id)!.text, row.text.replace(/\r\n?/g, '\n').replace(/-->/g, '→').trim()).trim();
-    const skipped = row.skip === 'sdh';
+    const ad = row.skip === 'ad' && aiAdCandidate(cues.find(cue => cue.id === row.id)!.text);
+    const skipped = row.skip === 'sdh' || ad;
     if ((row.skip !== undefined && !skipped) || (skipped && translated !== '') || (!translated && !skipped)) {
       invalidOmissions.push(row.id);
       if (!translated) blank.push(row.id);
@@ -188,6 +198,7 @@ function validateOutput(text: string, cues: AICue[]): string[] {
     }
     if (translated.includes('-->') || translated.includes('\u0000') || /\n[ \t]*\n/.test(translated) || Buffer.byteLength(translated) > 24_000) { badRows++; seen.delete(row.id); continue; }
     translations.set(row.id, translated);
+    if (ad) ads?.add(row.id);
   }
   const missing = cues.filter(cue => !seen.has(cue.id)).map(cue => cue.id);
   if (!translations.size && !invalidOmissions.length) throw new AIProviderError(badRows ? 'AI returned invalid or duplicate cue IDs' : 'AI omitted subtitle cues');
@@ -294,12 +305,13 @@ ${arabicPunctuation}- Leave dialogue already in the target language unchanged.
 - Translate spoken dialogue only. Remove existing SDH annotations, sound descriptions, music labels and speaker-name labels; do not translate or add them.
 - For mixed cues, translate all spoken dialogue and omit only the annotations. Preserve meaningful dialogue in parentheses, spoken names, numeric dialogue and sung lyrics; do not mistake them for annotations.
 - If a cue contains only non-dialogue SDH/accessibility annotations, return its ID with text "" and skip "sdh". Never skip actual dialogue or use skip for uncertain, difficult or untranslated dialogue.
+- If a cue is not part of the film but an ad or credit added by whoever made or shared the subtitle file (a website or download site, social handle, email, Telegram or forum promo, "subtitles by", "translated by", "synced by", a release group or fansub team name), return its ID with text "" and skip "ad". Never use "ad" for anything said or shown in the film itself, including names, sound descriptions or the film's own titles and credits.
 - Context cues are reference only. Translate only the entries in cues.
 
 Output rules:
 - Return only a valid JSON object containing "translations", an array of objects with "id" and "text".
-- Return exactly one result for every supplied cue ID, preserving IDs and input order. Dialogue requires nonempty text. Only SDH-only cues may have empty text, and they must explicitly include "skip":"sdh".
-- Do not return a glossary or any other fields except the optional "skip":"sdh" marker on empty SDH-only results.
+- Return exactly one result for every supplied cue ID, preserving IDs and input order. Dialogue requires nonempty text. Only SDH-only cues and ad/credit cues may have empty text, and they must explicitly include "skip":"sdh" or "skip":"ad".
+- Do not return a glossary or any other fields except the optional "skip" marker on empty SDH-only or ad results.
 - Do not include timestamps, explanations, notes, markdown, additional cues, or numbering within translated text.
 - Preserve line breaks inside JSON strings using escaped \\n.`;
   const context=boundedContext(options.context);
@@ -315,7 +327,7 @@ Output rules:
   const headers: Record<string, string> = gemini ? { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey } : { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}`, 'X-Title': 'SubSyncer' };
   const bodyFor = (model: string) => gemini ? {
     systemInstruction: { parts: [{ text: prompt }] }, contents: [{ role: 'user', parts: [{ text: input }] }],
-    generationConfig: { temperature: 0.1, maxOutputTokens: MAX_OUTPUT_TOKENS, ...(geminiThinkingConfig(model) ? { thinkingConfig: geminiThinkingConfig(model) } : {}), responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { translations: { type: 'ARRAY', items: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, text: { type: 'STRING' }, skip: { type: 'STRING', enum: ['sdh'] } }, required: ['id', 'text'] } } }, required: ['translations'] } },
+    generationConfig: { temperature: 0.1, maxOutputTokens: MAX_OUTPUT_TOKENS, ...(geminiThinkingConfig(model) ? { thinkingConfig: geminiThinkingConfig(model) } : {}), responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { translations: { type: 'ARRAY', items: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, text: { type: 'STRING' }, skip: { type: 'STRING', enum: ['sdh', 'ad'] } }, required: ['id', 'text'] } } }, required: ['translations'] } },
   } : { model: config.model, temperature: 0.1, max_tokens: maxTokens ?? openRouterMaxTokens(cues), reasoning: { enabled: false }, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: prompt }, { role: 'user', content: input }] };
   const keys = gemini ? geminiKeys(config.apiKeys ?? [config.apiKey]) : [config.apiKey];
   // Refused keys are skipped for the rest of the job; a model is used up for the day once every usable key hit its daily quota.
@@ -370,7 +382,7 @@ Output rules:
     let dailyLimit = false;
     let retryDelay = Math.min(1000 * 2 ** attempt, 5000);
     try {
-      const repairPrompt = prompt + '\nRepair the requested cue IDs from their original source text. Your previous response left them out, repeated them, used empty text without a valid SDH omission marker, or an invalid skip field. Translate every spoken line into the target language. For a cue containing ONLY accessibility annotations, return {"id":ID,"text":"","skip":"sdh"}. For dialogue, return {"id":ID,"text":"translated dialogue"} without any skip field. Never omit dialogue to fix a formatting error. sourceContext is reference only; return results only for cues.';
+      const repairPrompt = prompt + '\nRepair the requested cue IDs from their original source text. Your previous response left them out, repeated them, used empty text without a valid SDH omission marker, or an invalid skip field. Translate every spoken line into the target language. For a cue containing ONLY accessibility annotations, return {"id":ID,"text":"","skip":"sdh"}; for a cue that is only an ad or subtitle credit, {"id":ID,"text":"","skip":"ad"}. For dialogue, return {"id":ID,"text":"translated dialogue"} without any skip field. Never omit dialogue to fix a formatting error. sourceContext is reference only; return results only for cues.';
       const leftoverPrompt = prompt + `\nYour previous response left the requested cue IDs untranslated, still in the source language. Translate each of them fully into ${config.targetLanguage} now. Keep only proper names, brands and acronyms as they are. sourceContext is reference only; return results only for cues.`;
       const repairInput = JSON.stringify({ context, sourceContext: cues.map(({id,text})=>({id,text})), cues: cueInput(activeCues), ...(repairingQuality ? { fix: activeCues.map(cue => ({ id: cue.id, previous: accepted.get(cue.id) ?? '', problem: (qualityIssues.get(cue.id) ?? []).join('; ') })) } : {}) });
       const qualityPrompt = prompt + `\nYour previous translation of the requested cue IDs has a problem, named for each cue in fix (its previous text and the problem). Translate each of these cues again from its source text and fix that problem; keep what was already right. sourceContext is reference only; return results only for cues.`;
@@ -422,7 +434,13 @@ Output rules:
       const text = await boundedBody(response);
       let data: unknown;
       try { data = JSON.parse(text); } catch { throw new AIProviderError('AI provider returned invalid JSON'); }
-      const translated = validateOutput(outputText(data, config.provider), activeCues);
+      const ads = new Set<number>();
+      const translated = validateOutput(outputText(data, config.provider), activeCues, ads);
+      // Lines the model called ads teach the shared ad memory (shift/ad-memory.ts); quality repairs never blank a line.
+      if (ads.size && !repairingQuality) {
+        for (const cue of activeCues) if (ads.has(cue.id)) adMemory().aiAd(cue.text);
+        console.log(JSON.stringify({ event: 'ai_ad_lines', target: config.targetLanguage, cues: ads.size }));
+      }
       // A leftover repair may improve a line but never blank it: a spoken line kept in the source language beats a lost one.
       let improved = 0;
       activeCues.forEach((cue,index)=>{

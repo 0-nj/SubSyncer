@@ -19,11 +19,13 @@ export const MIN_TITLES=5;
 const RARE_SHARE=0.03;
 /** Titles a line keeps as evidence (more is not needed to pass MIN_TITLES). */
 const KEEP_TITLES=12;
-const MAX_LINES=150_000,MAX_TITLES=60_000,MAX_SUSPECTS=300;
+const MAX_LINES=150_000,MAX_TITLES=60_000,MAX_SUSPECTS=300,MAX_AI_ADS=20_000;
 const SKETCH_ROWS=4,SKETCH_WIDTH=1<<16;
 const SAVE_MS=60_000;
 
 interface LineEntry {t:string[];at:number}
+/** A line the AI translator answered as an ad or credit: how many times, and when last. */
+interface AIAdEntry {n:number;at:number}
 export interface AdSuspect {text:string;score:number;reasons:string[];count:number;lastAt:number;removed:boolean}
 
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex').slice(0,12);
@@ -57,6 +59,7 @@ export class AdMemory {
   private titles=new Map<string,number>();
   private sketch=new Uint16Array(SKETCH_ROWS*SKETCH_WIDTH);
   private suspects=new Map<string,AdSuspect>();
+  private aiAds=new Map<string,AIAdEntry>();
   private dirty=false;private timer?:NodeJS.Timeout;
   constructor(private dir?:string){if(dir)this.load();}
 
@@ -102,6 +105,29 @@ export class AdMemory {
     const n=this.titles.size,seen=entry.t.length;
     return wordsOf(normaliseLine(line)).some(w=>{const c=this.wordTitles(w);return c<=Math.max(seen*2,seen+3)&&c<=n*RARE_SHARE;});
   }
+  /**
+   * The AI translator (an install's own key, already reading the whole file) answered this cue as an ad or credit
+   * (skip "ad", see ai/provider.ts). Saved by line text for every later file. Sound tags and recaps never count.
+   */
+  aiAd(text:string):void {
+    for(const raw of text.split('\n')){
+      const line=normaliseLine(raw);
+      if(line.length<3||line.length>160||!/\p{L}/u.test(line)||isSoundOrRecap(line))continue;
+      const e=this.aiAds.get(line);
+      if(e){e.n++;e.at=Date.now();this.aiAds.delete(line);this.aiAds.set(line,e);}
+      else{
+        if(this.aiAds.size>=MAX_AI_ADS){const oldest=this.aiAds.keys().next().value;if(oldest!==undefined)this.aiAds.delete(oldest);}
+        this.aiAds.set(line,{n:1,at:Date.now()});
+      }
+    }
+    this.touch();
+  }
+  /** The AI translator called this line an ad or credit before. */
+  aiFlagged(line:string):boolean {const key=normaliseLine(line);return this.aiAds.has(key)&&!isSoundOrRecap(key);}
+  /** AI-flagged lines, most flagged first (admin view). */
+  aiList(limit=200):Array<{text:string;count:number;lastAt:number}> {
+    return [...this.aiAds].sort((a,b)=>b[1].n-a[1].n||b[1].at-a[1].at).slice(0,limit).map(([text,e])=>({text,count:e.n,lastAt:e.at}));
+  }
   /** Lines that scored close to the line, for the admin to look at; removed ones are kept too, to spot mistakes. */
   suspect(text:string,score:number,reasons:string[],removed:boolean):void {
     const key=normaliseLine(text).slice(0,160);if(!key)return;
@@ -114,7 +140,7 @@ export class AdMemory {
     this.touch();
   }
   suspectList():AdSuspect[] {return [...this.suspects.values()].sort((a,b)=>b.count-a.count||b.lastAt-a.lastAt);}
-  stats() {return {titles:this.titles.size,lines:this.lines.size,learned:[...this.lines.keys()].filter(l=>this.learned(l)).length};}
+  stats() {return {titles:this.titles.size,lines:this.lines.size,learned:[...this.lines.keys()].filter(l=>this.learned(l)).length,aiFlagged:this.aiAds.size};}
   /** Lines judged learned right now, most titles first (admin view). */
   learnedList(limit=200):Array<{text:string;titles:number}> {
     return [...this.lines].filter(([,e])=>e.t.length>=MIN_TITLES).sort((a,b)=>b[1].t.length-a[1].t.length)
@@ -130,7 +156,7 @@ export class AdMemory {
     try{
       mkdirSync(this.dir,{recursive:true});
       const file=join(this.dir,'state.json'),tmp=file+'.tmp';
-      writeFileSync(tmp,JSON.stringify({v:1,titles:[...this.titles],lines:[...this.lines],suspects:[...this.suspects],
+      writeFileSync(tmp,JSON.stringify({v:1,titles:[...this.titles],lines:[...this.lines],suspects:[...this.suspects],aiAds:[...this.aiAds],
         sketch:Buffer.from(this.sketch.buffer,this.sketch.byteOffset,this.sketch.byteLength).toString('base64')}));
       renameSync(tmp,file);this.dirty=false;
     }catch(error){console.warn(JSON.stringify({event:'ad_memory_save_failed',error:String(error).slice(0,200)}));}
@@ -139,7 +165,7 @@ export class AdMemory {
     const file=join(this.dir!,'state.json');if(!existsSync(file))return;
     try{
       const s=JSON.parse(readFileSync(file,'utf8'));if(s.v!==1)return;
-      this.titles=new Map(s.titles);this.lines=new Map(s.lines);this.suspects=new Map(s.suspects);
+      this.titles=new Map(s.titles);this.lines=new Map(s.lines);this.suspects=new Map(s.suspects);this.aiAds=new Map(Array.isArray(s.aiAds)?s.aiAds:[]);
       const b=Buffer.from(s.sketch,'base64');if(b.length===this.sketch.byteLength)this.sketch=new Uint16Array(b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength));
     }catch(error){console.warn(JSON.stringify({event:'ad_memory_load_failed',error:String(error).slice(0,200)}));}
   }

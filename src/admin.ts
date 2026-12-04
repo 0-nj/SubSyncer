@@ -46,7 +46,7 @@ export class AdminHTTP {
   const reports=feedback.map(({id,value:r})=>({id,userId:adminUserId(r.owner||''),subtitleId:r.subtitleId,title:artifacts.find(a=>a.id===r.subtitleId)?.title||r.subtitleId,kind:r.kind,message:this.redact(r.message,secrets),createdAt:r.createdAt,status:r.status||'open'})).sort((a,b)=>b.createdAt-a.createdAt);
   return {version:JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version,settings,selfHostServices:SELF_HOST_SERVICES,
    summary:{registered:users.length,active24h:users.filter(u=>u.lastActiveAt>=Date.now()-86400000).length,aiSubtitles:artifacts.length,syncedSubtitles:shared.length,successfulSyncs:syncs.filter(s=>s.status==='completed').length,openReports:reports.filter(r=>r.status==='open').length,pendingUploads:artifacts.filter(a=>!a.public&&a.mediaId).length,runningJobs:jobs.filter(j=>j.status==='running'||j.status==='queued').length,cacheBytes:artifacts.reduce((n,a)=>n+a.bytes,0)+shared.reduce((n,a)=>n+a.bytes,0)},
-   ads:{...adMemory().stats(),suspects:adMemory().suspectList(),learned:adMemory().learnedList()},
+   ads:{...adMemory().stats(),suspects:adMemory().suspectList(),learned:adMemory().learnedList(),ai:adMemory().aiList()},
    users,artifacts,shared,reports,requests:this.deps.requests?.adminList()??[],activity:[...jobs,...syncs].sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)),events};
  }
  private deleteSharedSync(id:string){

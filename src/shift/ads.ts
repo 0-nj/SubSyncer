@@ -769,6 +769,8 @@ export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:stri
   const otherWords=plain.split(/\s+/).filter(w=>!/[.@©]|^www|^https?:/i.test(w)&&/\p{L}{2}/u.test(w)).length;
   if(SCORE_LINK.test(plain))add(spoken||otherWords>=4||/\.\s*$/.test(plain)?1:2,'link');
   const learned=adMemory().learned(line);if(learned)add(2,'learned');
+  // An AI translator answered this line as an ad before: as strong as learned, still needs one more sign alone.
+  if(adMemory().aiFlagged(line))add(2,'ai');
   if(ctx.edge)add(1,'edge');
   if(SCORE_DECORATION.test(line.replace(/\{[^{}]*\}|<[^<>]+>/g,''))||SCORE_COLOUR.test(line)&&words<=4&&!/[.,?!؟،…:：]/.test(plain.replace(/[:：]\s*$/,'')))add(1,'style');
   if(SCORE_NAMES.test(plain))add(1,'names');
