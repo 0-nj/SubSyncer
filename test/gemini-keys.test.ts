@@ -88,7 +88,7 @@ describe('Gemini Auto model',()=>{
   expect(new Set(fetcher.mock.calls.map(modelOf))).toEqual(new Set(['gemini-3.8-flash']));
   const both=vi.fn<typeof fetch>(async()=>daily());
   await expect(translateBatch(cues,auto,{fetch:both,retries:0})).rejects.toBeInstanceOf(AIProviderError);
-  expect(both.mock.calls.map(modelOf).every(m=>m!=='auto')).toBe(true);expect(both).toHaveBeenCalledTimes(6);
+  expect(both.mock.calls.map(modelOf).every(m=>m!=='auto')).toBe(true);expect(both).toHaveBeenCalledTimes(9);
  });
  it('offers Auto first, hides retired models, and still accepts them for saved installs',async()=>{
   expect(GEMINI_FREE_MODELS.map(m=>m.id)).toEqual(['auto','gemini-3.8-flash','gemini-3.5-flash-lite']);

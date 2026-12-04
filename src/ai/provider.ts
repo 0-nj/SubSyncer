@@ -1,7 +1,7 @@
 import { arabicDialect } from '../arabic-dialects.js';
 import { arabicProblems } from './arabic-qa.js';
 import type { Term } from './terms/genre-terms.js';
-import { geminiKeys, geminiModelChain } from '../ai-models.js';
+import { geminiKeys, geminiModelChain, markGeminiModelGone } from '../ai-models.js';
 import type { AIConfig } from './types.js';
 import type { AICue } from './subtitles.js';
 import { adMemory } from '../shift/ad-memory.js';
@@ -520,6 +520,8 @@ Output rules:
         moveTo(nextModel()); attempt = -1; continue;
       }
       // A model this key may not use (or that does not exist): `auto` tries the next one.
+      // An Auto fallback model Google no longer serves is skipped by later jobs too (markGeminiModelGone).
+      if (error instanceof AIProviderError && error.kind === 'model' && config.model === 'auto') markGeminiModelGone(model);
       if (error instanceof AIProviderError && error.kind === 'model' && nextModel() >= 0) { moveTo(nextModel()); attempt = -1; continue; }
       // An overloaded model (503) is busy for every key: with Auto, after one retry go to the next model and start
       // there for a few minutes. Cycling all keys first kept users waiting minutes (median 2 min, 2026-11-12).
@@ -540,6 +542,8 @@ Output rules:
         let failure = error instanceof AIProviderError ? error : timedOut ? new AITimeoutError() : new AIProviderError('AI provider connection failed');
         // A key refused after another key only answered busy: the provider is busy, the job's keys are not all bad.
         if (keyRefused && transient && goodKey() >= 0) failure = transient;
+        // Auto's last-resort model refused as unknown after the others were busy: the busy answer is the real reason.
+        if (error instanceof AIProviderError && error.kind === 'model' && transient && config.model === 'auto') failure = transient;
         // Busy (503, per-minute 429, or a daily quota while another model still has one): wait it out while the job has
         // time, starting the next round on the next model of the chain, instead of failing the whole job.
         const busy = (failure.status === 429 || (failure.status !== undefined && failure.status >= 500)) && !models.every(exhausted);

@@ -4,7 +4,7 @@ const MODEL_OPTION_LIMIT=60,modelCatalogs={},catalogAttempts=new Set(),providerM
 const modelCatalogKey=(provider=$('ai-provider').value)=>provider+':'+setupMode;
 let modelLoading=false,modelError=false,modelIndex=-1;
 let keyProvider=$('ai-provider').value;
-// Gemini starts on Auto: 3.8 Flash, then 3.5 Flash-Lite when its daily quota runs out.
+// Gemini starts on Auto: 3.8 Flash, then 3.5 Flash-Lite when its daily quota runs out, then 3.1 Flash-Lite.
 if(keyProvider==='gemini'&&!$('ai-model').value.trim())$('ai-model').value='auto';
 const providerKeys={gemini:[],openrouter:''};
 function rememberProviderKeys(){if(keyProvider==='gemini')providerKeys.gemini=[$('ai-key').value.trim(),...[...$('gemini-extra-keys').querySelectorAll('input')].map(n=>n.value.trim())];else providerKeys.openrouter=$('ai-key').value.trim();}

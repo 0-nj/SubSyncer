@@ -68,13 +68,16 @@ describe('2.2 the Auto chain is a ring and "daily limit" means every model', () 
     const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(busy()).mockResolvedValueOnce(busy()).mockResolvedValueOnce(success())
       .mockResolvedValueOnce(daily()).mockResolvedValueOnce(success());
     expect(await translateBatch(cues, auto, { fetch: fetcher, sleep: async () => {} })).toEqual(['مرحبا']);
-    // the next batch starts at Flash-Lite (3.8 Flash is marked slow); its daily quota sends it back to 3.8 Flash
+    // the next batch starts at Flash-Lite (3.8 Flash is marked slow); its daily quota moves on round the ring
+    // (3.1 Flash-Lite), and only after that one's quota too back to 3.8 Flash
+    fetcher.mockReset();
+    fetcher.mockResolvedValueOnce(daily()).mockResolvedValueOnce(daily()).mockResolvedValueOnce(success());
     expect(await translateBatch(cues, auto, { fetch: fetcher, retries: 0, sleep: async () => {} })).toEqual(['مرحبا']);
-    expect(fetcher.mock.calls.map(modelOf)).toEqual(['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+    expect(fetcher.mock.calls.map(modelOf)).toEqual(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash']);
     clock.mockRestore();
   });
   it('reports a per-minute problem, not the daily limit, while another model still has quota', async () => {
-    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('{}', { status: 503 })).mockResolvedValueOnce(daily());
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('{}', { status: 503 })).mockResolvedValueOnce(daily()).mockResolvedValueOnce(daily());
     await expect(translateBatch(cues, auto, { fetch: fetcher, retries: 0, sleep: async () => {} })).rejects.toMatchObject({ status: 429, daily: false });
     const all = vi.fn<typeof fetch>(async () => daily());
     await expect(translateBatch(cues, auto, { fetch: all, retries: 0 })).rejects.toMatchObject({ status: 429, daily: true });

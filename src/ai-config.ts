@@ -57,7 +57,7 @@ export async function validateAIProvider(c: AIConfig, fetcher: typeof fetch = fe
     if (c.provider === 'gemini') {
       if (!isFreeGeminiModel(c.model)) throw Error();
       let verified = false;
-      // `auto` passes when either of its models is reachable.
+      // `auto` passes when any of its models is reachable.
       check: for (const model of geminiModelChain(c.model)) for (const key of c.apiKeys ?? [c.apiKey]) {
         try {
           const r = await fetcher('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model.replace(/^models\//, '')), {

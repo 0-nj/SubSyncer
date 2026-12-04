@@ -53,6 +53,15 @@ export function misplacedSections(timeline:number[],reference:number[]):Array<{s
 export class SourceMismatchError extends Error {
  constructor(readonly fileYear?:number){super(fileYear?`The video file looks like a different film (${fileYear})`:'No subtitle matches this video (different film or cut)');}
 }
+/** No subtitle in another language exists yet (often a new episode): nothing to translate from. */
+export const NO_SOURCE_MESSAGE='No external subtitle found to translate yet. Try again in a few hours, or upload a subtitle.';
+/** Also matches the older wording saved on unfinished jobs. */
+export const isNoSourceMessage=(message:string|undefined)=>/^No (usable source|external subtitle found)/.test(message??'');
+/** The no-source answer as one full-length cue, so the player shows why instead of an empty track. */
+export function noSourceSubtitle(locale:string|undefined):string {
+ const text=locale==='ar'?'لم يتم العثور على ترجمة خارجية لترجمتها بعد.\nحاول مرة أخرى بعد بضع ساعات.':'No external subtitle found to translate yet.\nTry again in a few hours.';
+ return '1\n00:00:00,000 --> 04:00:00,000\n'+text+'\n';
+}
 /** One full-length cue explaining why there is no translation, in the install's result language. */
 export function mismatchSubtitle(locale:string|undefined,fileYear?:number):string {
  const text=locale==='ar'

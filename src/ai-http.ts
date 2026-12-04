@@ -14,7 +14,7 @@ import {timingFailure,TimingError} from './video-sync/diagnostics.js';
 import {findVideoFiles} from './video-sync/sources.js';
 import {VideoReader,videoHash} from './video-sync/range.js';
 import {hasVideoConnection,videoFingerprint,VideoTimingService} from './video-sync/service.js';
-import {checkAISource,mismatchSubtitle,SourceMismatchError} from './ai/source-timing.js';
+import {checkAISource,isNoSourceMessage,mismatchSubtitle,noSourceSubtitle,SourceMismatchError} from './ai/source-timing.js';
 import {problemOf,nextPacificMidnight,providerProblemSubtitle,type ProviderProblem} from './ai/provider-problem.js';
 import {filenameYearConflict} from './video-year.js';
 import type {RequestExtras} from './types.js';
@@ -135,6 +135,8 @@ const EMBEDDED_PREFIX_CUES = 200;
 const RETRY_BASE_MS = 15000, RETRY_MAX_MS = 3600000;
 const MAX_JOBS = 4000, MAX_JOB_BYTES = 32_000_000;
 const EMBEDDED_TEXT_MAX_ENTRIES = 20000;
+/** How long a title with no external subtitle stays without the AI row. */
+const NO_SOURCE_HIDE_MS=3*60*60*1000;
 export class RetryLaterError extends Error {
   constructor(readonly retryAt: number) { super('This translation failed recently. Retry after the wait shown.'); this.name = 'RetryLaterError'; }
 }
@@ -216,6 +218,9 @@ export class AISubtitleHTTP {
   private tvdbInstance?: TVDBMetadata;
   private tvdb(): TVDBMetadata { return this.tvdbInstance ??= new TVDBMetadata(); }
   private jobs = new Map<string, Job>();
+  /** "mediaId|target language" whose search found no external subtitle (nor readable video text): the AI row is not
+   *  offered again until then, instead of failing every viewer who picks it. Kept in memory only. */
+  private noSource = new Map<string, number>();
   /** An install's own key that the provider refused (rejected, no credit, unknown model): new jobs on the same key
    *  and model fail at once with the same explanation instead of calling the provider again for every title. */
   private keyGates = new Map<string, {problem:ProviderProblem;until:number;error:string}>();
@@ -551,12 +556,17 @@ export class AISubtitleHTTP {
       try{return await this.useEmbedded(job,'no_external');}
       catch(embeddedError){console.warn(JSON.stringify({event:'ai_embedded_unavailable',mediaId:target.media.id,reason:'no_external',...timingFailure(embeddedError)}));
         // No external source and a video whose text cannot be read: automatic restarts would only repeat both.
-        if(embeddedError instanceof TimingError&&!embeddedError.retryable&&(error instanceof SourceMismatchError||(error instanceof Error&&/^No usable source/.test(error.message))))Object.assign(error,{sourceExhausted:true});
+        const noSource=error instanceof Error&&isNoSourceMessage(error.message);
+        if(noSource){this.noSource.set(target.media.id+'|'+(job.config.ai?.targetLanguage??''),Date.now()+NO_SOURCE_HIDE_MS);while(this.noSource.size>5000)this.noSource.delete(this.noSource.keys().next().value!);}
+        if(embeddedError instanceof TimingError&&!embeddedError.retryable&&(error instanceof SourceMismatchError||noSource))Object.assign(error,{sourceExhausted:true});
         throw error;}
     }
   }
   offerExternalPreferred(owner:string,config:Config,hint:RequestExtras,media:EmbeddedMedia):RawSubtitle[]{
     if(!config.ai||!config.publicUrl||!hasVideoConnection(config)||(!config.playbackVideo&&!hint.filename&&(!hint.videoHash||!/^([a-f0-9]{16})$/i.test(hint.videoHash))))return[];
+    const hidden=media.id+'|'+config.ai.targetLanguage;
+    if((this.noSource.get(hidden)??0)>Date.now())return[];
+    this.noSource.delete(hidden);
     const release=hint.filename||media.title||media.id,sid=media.id.split(':'),metadata:AIMetadata={mediaId:media.id,mediaType:media.type==='series'?'series':'movie',title:media.title||release,release,source:digest('external-preferred:'+JSON.stringify(hint)),...(sid.length===3?{season:Number(sid[1]),episode:Number(sid[2])}:{})};
     const id=this.ticket(owner,config,metadata,async()=>this.loadPreferredSource(this.jobs.get(id)!), 'external-preferred:'+media.id+':'+JSON.stringify(hint)+':'+(media.originalLanguage??'')),job=this.jobs.get(id)!;
     // Retain the persisted field name so older unfinished tickets remain readable.
@@ -711,7 +721,7 @@ export class AISubtitleHTTP {
       }
       if(gateKey&&hold&&!job.cancelled){job.retryAt=Math.max(job.retryAt??0,Date.now()+hold);this.keyGates.set(gateKey,{problem:job.problem!,until:job.retryAt,error:(err as Error).message});
         while(this.keyGates.size>5000)this.keyGates.delete(this.keyGates.keys().next().value!);}
-      job.error = refused ? 'The subtitle site refused the download; pick another subtitle.' : err instanceof AIProviderError||err instanceof SourceMismatchError ? err.message : err instanceof WorkDeadlineError ? 'Translation waited too long in the queue. Retry to resume saved progress.' : err instanceof Error && err.message==='Work queue full' ? 'Translation queue is full. Retry shortly.' : err instanceof Error && /Daily AI|revoked|No usable (embedded|source)|too much dialogue/.test(err.message) ? err.message : 'Translation failed. Check the source, provider key, model and quota, then retry.';
+      job.error = refused ? 'The subtitle site refused the download; pick another subtitle.' : err instanceof AIProviderError||err instanceof SourceMismatchError ? err.message : err instanceof WorkDeadlineError ? 'Translation waited too long in the queue. Retry to resume saved progress.' : err instanceof Error && err.message==='Work queue full' ? 'Translation queue is full. Retry shortly.' : err instanceof Error && /Daily AI|revoked|No usable (embedded|source)|No external subtitle found|too much dialogue/.test(err.message) ? err.message : 'Translation failed. Check the source, provider key, model and quota, then retry.';
       // The viewer gets a generic line for unexpected errors; the log keeps what actually broke (keys and links masked).
       const cause=job.error.startsWith('Translation failed.')?failureCause(err):undefined;
       console.warn(JSON.stringify({ event: 'ai_translation_failed', provider: job.config.ai?.provider, model: job.config.ai?.model, error: job.error, ...(cause?{cause}:{}), ...(job.problem?{problem:job.problem}:{}), failures: job.failures, elapsedMs: Date.now() - started }));
@@ -778,6 +788,7 @@ export class AISubtitleHTTP {
             if(job.mismatchYear!==undefined)this.send(req,res,200,mismatchSubtitle(job.config.resultLocale,job.mismatchYear||undefined),'application/x-subrip');
             // the key's own problem (quota, busy servers, no credit, rejected) as the subtitle, not an empty track
             else if(job.problem)this.send(req,res,200,providerProblemSubtitle(job.config.resultLocale,job.problem,job.config.ai?.provider,job.retryAt),'application/x-subrip');
+            else if(isNoSourceMessage(job.error))this.send(req,res,200,noSourceSubtitle(job.config.resultLocale),'application/x-subrip');
             else if(error instanceof RetryLaterError){res.setHeader('Retry-After',String(Math.max(1,Math.ceil((error.retryAt-Date.now())/1000))));this.send(req,res,429,{err:job.error??error.message,retryAt:new Date(error.retryAt).toISOString()});}
             else this.send(req, res, 502, { err: job.error ?? 'Translation unavailable' });
           }

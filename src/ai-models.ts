@@ -41,9 +41,16 @@ export function createOpenRouterCatalog(fetcher: typeof fetch = fetch, now = Dat
   };
 }
 
-/** `auto`: Gemini 3.8 Flash, then 3.5 Flash-Lite once 3.8 Flash's free daily quota is used up. */
-export const GEMINI_AUTO_CHAIN = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
-export const geminiModelChain = (model: string): string[] => model === 'auto' ? GEMINI_AUTO_CHAIN : [model];
+/**
+ * `auto`: Gemini 3.8 Flash, then 3.5 Flash-Lite once 3.8 Flash's free daily quota is used up (or it stays busy), then
+ * the older 3.1 Flash-Lite as a last resort with its own free quota: on 2026-11-23..25 both newer models answered
+ * busy (503) for three days and failed about 220 Auto translations.
+ */
+export const GEMINI_AUTO_CHAIN = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+/** Auto models Google answered as unknown or not allowed: skipped by Auto for a day (until the next restart at most). */
+const goneUntil = new Map<string, number>();
+export function markGeminiModelGone(model: string, now = Date.now()): void { if (GEMINI_AUTO_CHAIN.includes(model) && model !== GEMINI_AUTO_CHAIN[0]) goneUntil.set(model, now + 86_400_000); }
+export const geminiModelChain = (model: string, now = Date.now()): string[] => model === 'auto' ? GEMINI_AUTO_CHAIN.filter(m => (goneUntil.get(m) ?? 0) <= now) : [model];
 /** Gemini models offered in setup, every mode (free tier, Google AI Studio limits 2026-10-21). */
 export const GEMINI_FREE_MODELS: OpenRouterModel[] = [
   ['auto', 'Auto (recommended)'],

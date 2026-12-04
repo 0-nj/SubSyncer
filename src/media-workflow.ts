@@ -1,5 +1,5 @@
 import { ORACLE_LANGUAGES } from './ai/oracle.js';
-import {checkAISource,SourceMismatchError} from './ai/source-timing.js';
+import {checkAISource,SourceMismatchError,NO_SOURCE_MESSAGE} from './ai/source-timing.js';
 import {readJsonBody} from './request-body.js';
 import {ACTIVITY_PAGE_LIMIT,effectiveDailyLimit,queueLimit} from './runtime-settings.js';
 import {beforeDeadline} from './search-readiness.js';
@@ -204,7 +204,7 @@ export class MediaWorkflow {
    if(unaligned)return unaligned;
   }
   if(mismatched)throw new SourceMismatchError();
-  throw Error('No usable source subtitle found to translate yet. Upload a matching subtitle, or retry later.');
+  throw Error(NO_SOURCE_MESSAGE);
  }
  private async subtitleInput(owner:string,config:Config,body:any){return (await this.subtitleSource(owner,config,body)).content;}
  /** The subtitle to sync and whether it may be shared: our own human provider rows and library files are.
