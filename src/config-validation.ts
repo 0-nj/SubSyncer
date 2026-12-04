@@ -1,7 +1,7 @@
 /** Preferences do not change provider credentials or connection validation. */
 export function connectionSettings(config:object):string {
  const values=config as Record<string,unknown>;
- const preferences=new Set(['filterHearingImpaired','convertAss','dualLanguage','aiArabicDialect','dualLayout','hideProviderAi','streamWrapper','maxResults','preferSynced','resultFormat','resultLocale','arabicPunctuation','arabicDiacritics','arabicNumerals','fixOcr','fixUppercase','demoteForced','verify','autoShift','removeHearingImpaired','removeCredits','relabel','dropMismatches','fixOverlaps']);
+ const preferences=new Set(['filterHearingImpaired','convertAss','dualLanguage','secondaryLanguage','aiArabicDialect','dualLayout','hideProviderAi','streamWrapper','maxResults','preferSynced','resultFormat','resultLocale','arabicPunctuation','arabicDiacritics','arabicNumerals','fixOcr','fixUppercase','demoteForced','verify','autoShift','removeHearingImpaired','removeCredits','relabel','dropMismatches','fixOverlaps']);
  return JSON.stringify(Object.fromEntries(Object.keys(config).filter(key=>{
   const value=values[key];return !preferences.has(key)&&value!==undefined&&value!==''&&!(Array.isArray(value)&&value.length===0);
  }).sort().map(key=>[key,values[key]])));

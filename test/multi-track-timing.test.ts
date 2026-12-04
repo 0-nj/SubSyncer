@@ -35,13 +35,13 @@ it('confirms the real Sympathizer subtitle against the better embedded track wit
 it('uses the better embedded track in the normal addon pipeline',async()=>{
  const url='https://subs.example/candidate.srt';
  const result=await runPipeline([{id:'one',url,lang:'ar',source:'SubSource'}],{}, {...config,resultFormat:'{sync}'}, {timingReference:reference,localSubtitles:new Map([[url,body]])});
- expect(result.subtitles).toHaveLength(1);expect(result.subtitles[0]!.label).toBe('✍🏻 🟢 in sync');
+ expect(result.subtitles).toHaveLength(1);expect(result.subtitles[0]!.label).toBe('🟢 in sync');
 });
 
 it('preserves separate partial and unknown labels in both languages',()=>{
  const partial=candidate();
  expect(timingDescription(partial)).toBe('partial match');
- expect(formatResultLabel(partial,0,1,'ar','{sync}')).toBe('✍🏻 🟡 تطابق جزئي');
+ expect(formatResultLabel(partial,0,1,'ar','{sync}')).toBe('🟡 تطابق جزئي');
  expect(formatResultLabel(partial,0,1,'en','{sync}')).not.toContain('unconfirmed');
  expect(timingDescription(candidate({ok:true,status:200}))).toBe('timing unconfirmed');
  const medium={...check(single),agreement:.62,runnerUp:.25};

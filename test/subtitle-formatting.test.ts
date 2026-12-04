@@ -64,10 +64,10 @@ it('enables punctuation for new and existing installs and validates custom field
 });
 it('formats measured percentages and does not invent sync confidence from scores',()=>{
  const c=candidate();
- expect(buildRowLabel(c,0,8,'en','{rank}. {filename} | {sync} | {percent}')).toBe('✍🏻 1. Movie.2160p.WEB-DL.srt | 🟢 in sync | 80%');
- expect(buildRowLabel({...c,score:9999,verification:{...c.verification!,timingAnchored:false}},0,8,'en','{sync} {percent}')).toBe('✍🏻 🟡 timing unconfirmed ?%');
- expect(buildRowLabel({...c,verification:{...c.verification!,runnerUp:.7}},0,8,'en','{percent}')).toBe('✍🏻 ?%');
- expect(buildRowLabel(c,0,8,'ar','{sync} {percent}')).toBe('✍🏻 🟢 توقيت مؤكد ٨٠%');
+ expect(buildRowLabel(c,0,8,'en','{rank}. {filename} | {sync} | {percent}')).toBe('1. Movie.2160p.WEB-DL.srt | 🟢 in sync | 80%');
+ expect(buildRowLabel({...c,score:9999,verification:{...c.verification!,timingAnchored:false}},0,8,'en','{sync} {percent}')).toBe('🟡 timing unconfirmed ?%');
+ expect(buildRowLabel({...c,verification:{...c.verification!,runnerUp:.7}},0,8,'en','{percent}')).toBe('?%');
+ expect(buildRowLabel(c,0,8,'ar','{sync} {percent}')).toBe('🟢 توقيت مؤكد ٨٠%');
 });
 it('ranks a measured sync above matching resolution, preserving exact-file priority',()=>{
  const synced=candidate('synced'),unconfirmed={...candidate('unconfirmed'),score:150,verification:undefined};
@@ -101,7 +101,7 @@ it('inspects beyond the first display page to discover a better timed release',a
 it('keeps mandatory formatting and unique IDs when custom descriptions omit rank',async()=>{
  const config={...loadConfig({PUBLIC_MODE:'true',PUBLIC_URL:'https://subs.example'}),verify:false,resultFormat:'{sync}'};
  const result=await runPipeline(['one','two'].map(id=>candidate(id).raw),{},config);
- expect(result.subtitles.map(row=>row.label)).toEqual(['✍🏻 🟡 timing unconfirmed · video details missing','✍🏻 🟡 timing unconfirmed · video details missing']);
+ expect(result.subtitles.map(row=>row.label)).toEqual(['🟡 timing unconfirmed · video details missing','🟡 timing unconfirmed · video details missing']);
  expect(new Set(result.subtitles.map(row=>row.id)).size).toBe(2);
  // Arabic is served as written: cleanup and digits, no punctuation moves (no `r`).
  expect(result.subtitles.every(row=>/\/h?u?o?v?dna\//.test(row.url))).toBe(true);
@@ -123,11 +123,11 @@ it.each([' · ', ' | ', ' . '])('omits empty quality fields and their separators
 });
 it('cleans leading, consecutive and trailing empty formatter sections',()=>{
  const c={...candidate(),releaseText:'Movie'};
- expect(buildRowLabel(c,0,1,'en','{quality} · {quality} · {source} · {quality} · {sync} · {quality}')).toBe('✍🏻 unknown release · 🟢 in sync');
+ expect(buildRowLabel(c,0,1,'en','{quality} · {quality} · {source} · {quality} · {sync} · {quality}')).toBe('unknown release · 🟢 in sync');
 });
 it('keeps punctuation inside field values and timing decimals intact',()=>{
  const c={...candidate(),raw:{...candidate().raw,source:'subdl',title:'Movie . Part II | Notes · 2025',displayFilename:'Movie..2025.1080p.srt'},releaseText:'Movie',reasons:['timing corrected'],verification:{...candidate().verification!,offset:2.5,maxMovement:2.5}};
- expect(buildRowLabel(c,0,10,'en','{rank}. {title} · {quality} · {filename} · {sync}')).toBe('✍🏻 01. Movie . Part II | Notes · 2025 · Movie..2025.1080p.srt · 🟢 sync fixed');
+ expect(buildRowLabel(c,0,10,'en','{rank}. {title} · {quality} · {filename} · {sync}')).toBe('01. Movie . Part II | Notes · 2025 · Movie..2025.1080p.srt · 🟢 sync fixed');
 });
 it('omits unknown percentage sections in Arabic presets without orphan labels',()=>{
  const c={...candidate(),releaseText:'Movie',verification:undefined};
@@ -137,5 +137,5 @@ it('omits unknown percentage sections in Arabic presets without orphan labels',(
   expect(label).not.toContain('?%');
   expect(label).not.toContain('تطابق التوقيت');
  }
- expect(buildRowLabel(c,0,1,'en','{percent}')).toBe('✍🏻 ?%');
+ expect(buildRowLabel(c,0,1,'en','{percent}')).toBe('?%');
 });

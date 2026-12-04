@@ -192,11 +192,13 @@ function localize(text:string,locale:string):string {
  return text.replace(/([+-]?\d+\.\d+)s\b/g,'$1 ث').replace(/\d/g,n=>'٠١٢٣٤٥٦٧٨٩'[Number(n)]!);
 }
 
-/** Mark origin only when a custom formatter hides the provider. Shared by setup previews. */
+/** Mark machine translations (🤖) only when a custom formatter hides the provider; human rows are never marked,
+ *  so a template without emojis stays exactly as written. Shared by setup previews. */
 export function decorateFormatterOrigin(format:string,label:string,language:string,ai:boolean,hasSource=true):string {
+ if(!ai)return label;
  if((format.includes('{source}')&&hasSource)||/\b(?:subdl|subsource|opensubtitles|wyzie|openrouter|gemini|subtitlecat)\b/i.test(format))return label;
- if(/[🤖✍]/u.test(label))return label;
- const marker=ai?'🤖':'✍🏻';
+ if(/🤖/u.test(label))return label;
+ const marker='🤖';
  if(format.includes('{language}')&&label.includes(language))return label.replace(language,language+' ('+marker+')');
  if(/العربية|Arabic/.test(format))return label.replace(/العربية|Arabic/,word=>word+' ('+marker+')');
  return marker+' '+label;

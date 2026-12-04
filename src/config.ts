@@ -94,6 +94,8 @@ export interface Config {
   removeHearingImpaired: boolean;
   /** Send styled (ASS/SSA) subtitles to players as SRT (setup option, off by default). */
   convertAss?: boolean;
+  /** Second subtitle language: its own result list (up to maxResults) after the primary language's; no AI or dual for it. */
+  secondaryLanguage?: string;
   /** Language being learned: adds a dual result (this language on top, the install's language below). */
   dualLanguage?: string;
   /** 'top' (default): learning language at the top of the screen; 'stacked': above the main line, bottom block. */

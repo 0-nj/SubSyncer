@@ -12,7 +12,7 @@ export interface SupportSettings {
  sources:string[];addons:string[];
  sync:string[];streamAddons:string[];streamWrapper:boolean;
  ai:{enabled:boolean;provider?:string;model?:string;dialect?:string};
- dual?:string;digits?:string;options:string[];homeServer:boolean;
+ secondaryLanguage?:string;dual?:string;digits?:string;options:string[];homeServer:boolean;
 }
 const host=(url:string)=>{try{return new URL(url).hostname.slice(0,80);}catch{return 'invalid link';}};
 const set=(v:unknown)=>typeof v==='string'?v.trim().length>0:Array.isArray(v)?v.length>0:false;
@@ -28,6 +28,6 @@ export function supportSettings(c:UserConfig):SupportSettings {
   sync:([['TorBox',c.torboxApiKey],['Premiumize',c.premiumizeApiKey],['Real-Debrid',c.realdebridApiKey],['AllDebrid',c.alldebridApiKey]] as const).filter(([,v])=>set(v)).map(([n])=>n),
   streamAddons:(c.streamAddons??[]).map(host).slice(0,8),streamWrapper:c.streamWrapper===true,
   ai:c.aiEnabled?{enabled:true,provider:c.aiProvider,model:typeof c.aiModel==='string'?c.aiModel.slice(0,80):undefined,...(c.aiArabicDialect?{dialect:c.aiArabicDialect}:{})}:{enabled:false},
-  ...(c.dualLanguage?{dual:c.dualLanguage}:{}),...(c.digits?{digits:c.digits}:{}),options,homeServer:homeServer(),
+  ...(c.secondaryLanguage?{secondaryLanguage:c.secondaryLanguage}:{}),...(c.dualLanguage?{dual:c.dualLanguage}:{}),...(c.digits?{digits:c.digits}:{}),options,homeServer:homeServer(),
  };
 }

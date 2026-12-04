@@ -43,11 +43,11 @@ describe('filename match percentage',()=>{
  });
  it('preserves measured percentages for synced or safely correctable timing',()=>{
   for(const verification of [measured,{...measured,offset:2,maxMovement:2}]){
-   expect(buildRowLabel({...row,verification},0,1,'en','{percent}')).toBe('✍🏻 80%');
+   expect(buildRowLabel({...row,verification},0,1,'en','{percent}')).toBe('80%');
   }
  });
  it('supports zero similarity and keeps unknown fields empty without a filename',()=>{
-  expect(buildRowLabel({...row,filenameMatch:0},0,1,'en','{percent}')).toBe('✍🏻 0% filename match');
+  expect(buildRowLabel({...row,filenameMatch:0},0,1,'en','{percent}')).toBe('0% filename match');
   expect(buildRowLabel({...row,filenameMatch:undefined},0,1,'en','{source} · {percent}')).toBe('SubDL');
  });
  it('renders all presets and previews without calling filename similarity timing agreement',()=>{

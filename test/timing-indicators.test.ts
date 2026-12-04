@@ -14,7 +14,7 @@ it.each(['en','ar'] as const)('renders green, yellow and red status indicators i
  }
  expect(timingDescription(candidate)).toBe('in sync');expect(timingReady(partial.verification,true)).toBe(false);
  expect(timingReady(mismatch.verification,true)).toBe(false);
- expect(formatResultLabel(unknown,0,1,locale,'{title}')).toBe('✍🏻 sync fixed');
+ expect(formatResultLabel(unknown,0,1,locale,'{title}')).toBe('sync fixed');
 });
 it('uses origin markers in compact offers and retains providers in source formats',()=>{
  for(const provider of ['gemini','openrouter'])for(const locale of ['en','ar'] as const){

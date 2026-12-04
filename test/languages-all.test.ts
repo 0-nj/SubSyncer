@@ -96,7 +96,7 @@ describe('setup choices', () => {
     const c: any = { raw: { id: 'x', lang: 'fr', url: '', title: 'Film', source: 'SubDL' }, parsed: { parser: 'none', confidence: 0, sdh: true, dub: false }, releaseText: 'Film', score: 0, reasons: [], verification: { ok: true, status: 200, timingAnchored: true, timingSource: 'release', withinSecond: true, agreement: .9, offset: 0, rate: 1, maxMovement: 0 } };
     const fr = buildRowLabel(c, 0, 2, 'fr');
     expect(fr).toContain('timing non confirmé'); expect(fr).not.toContain('unconfirmed');
-    expect(formatResultLabel(c, 0, 2, 'fr', '{rank}. {language} · {sync}')).toContain('1. français (✍🏻) · 🟡 timing non confirmé');
+    expect(formatResultLabel(c, 0, 2, 'fr', '{rank}. {language} · {sync}')).toContain('1. français · 🟡 timing non confirmé');
     expect(formatResultLabel(c, 0, 2, 'de', '{language}', false)).toBe('Französisch');
     expect(buildRowLabel(c, 0, 2, 'en')).toContain('timing unconfirmed');
     const preview = previewResultFormat('{rank}. {language} · {sync} · {percent}', 'tr', 'tr');

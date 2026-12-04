@@ -9,12 +9,12 @@ it('does not trust status words in labels and preserves custom IDs and Arabic nu
  const result=orderSubtitleResults(rows,new Set(['b']),'ar');expect(result[0]?.id).toBe('١. confirmed');expect(result[1]?.id).toBe('٢. sync fixed');expect(result[2]?.id).toBe('custom ID');
 });
 it('counts supplemental AI inside the total and always lists it after human subtitles',()=>{
- const regular=Array.from({length:12},(_,i)=>({id:`✍🏻 ${String(i+1).padStart(2,'0')}. AI title`,url:`r${i}`,lang:'ara'}));
+ const regular=Array.from({length:12},(_,i)=>({id:`🤖 ${String(i+1).padStart(2,'0')}. AI title`,url:`r${i}`,lang:'ara'}));
  const ai=Array.from({length:3},(_,i)=>({id:`${i+13}. translation`,url:`ai${i}`,lang:'ara'}));
  const result=orderSubtitleResults([...regular,...ai],new Set(['r10','ai2']),'en',false,{maxResults:8,aiUrls:new Set(ai.map(r=>r.url))});
  expect(result).toHaveLength(8);expect(result.filter(r=>r.url.startsWith('r'))).toHaveLength(6);
  expect(result.map(r=>r.url)).toEqual(['r10','r0','r1','r2','r3','r4','ai2','ai0']);
- expect(result[0]?.id).toBe('✍🏻 1. AI title');
+ expect(result[0]?.id).toBe('🤖 1. AI title');
 });
 it('caps the complete list and removes duplicate merged URLs',()=>{
  const rows=[{id:'1. a',url:'a',lang:'ar'},{id:'2. duplicate',url:'a',lang:'ara'},{id:'3. b',url:'b',lang:'ara'},{id:'4. c',url:'c',lang:'en'},{id:'5. d',url:'d',lang:'eng'}];

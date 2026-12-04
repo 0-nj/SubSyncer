@@ -40,7 +40,7 @@ it('labels strong embedded onset agreement with rejected boundaries as partial w
  const c:Candidate={raw:{id:'one',lang:'ar',url:''},parsed:{parser:'none',confidence:0,sdh:false,dub:false},releaseText:'Episode.2160p.WEB-DL',score:1,reasons:['timing mismatch'],verification:{ok:true,status:200,timingAnchored:true,timingSource:'embedded' as const,differentCut:false,groupConsistent:false,agreement:.835,runnerUp:.442,groupCoverage:.768,offset:-.5,rate:1,maxMovement:.5}};
  expect(buildRowLabel(c,0,1)).toContain('partial match');
  expect(buildRowLabel(c,0,1,'ar')).toContain('تطابق جزئي');
- expect(formatResultLabel(c,0,1,'en','{sync}')).toBe('✍🏻 🟡 partial match');
+ expect(formatResultLabel(c,0,1,'en','{sync}')).toBe('🟡 partial match');
  expect(timingReady(c.verification,true)).toBe(false);
  expect(buildRowLabel({...c,verification:{...c.verification!,differentCut:true}},0,1)).toContain('timing mismatch · different cut');
  expect(buildRowLabel({...c,verification:{...c.verification!,agreement:.4}},0,1)).not.toContain('partial match');

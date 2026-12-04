@@ -167,6 +167,7 @@ function cacheFingerprint(c: Config): string {
     c.autoShift ? 1 : 0,
     c.removeHearingImpaired ? 1 : 0,
     c.convertAss ? 1 : 0,
+    c.secondaryLanguage ?? '',
     c.dualLanguage ?? '', c.dualLayout ?? '',
     c.removeCredits === false ? 0 : 1,
     c.fixUppercase ? 1 : 0,
@@ -987,7 +988,9 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           // and a fixed AI source language, and searchLanguage() reuses it for those instead of costing more daily searches.
           // Dual subtitles: the learning language rides on the same paid-source request.
           const dualLanguage=playbackConfig.dualLanguage&&canonicalLanguage(playbackConfig.dualLanguage)!==targetLanguage&&playbackConfig.publicUrl&&(parsed.type==='movie'||parsed.type==='series')?playbackConfig.dualLanguage:undefined;
-          const queryLangs=providerLanguages([...playbackConfig.langPref,'en',...(playbackConfig.ai&&playbackConfig.ai.sourceLanguage!=='auto'?[playbackConfig.ai.sourceLanguage]:[]),...(dualLanguage?[dualLanguage]:[])]);
+          // Secondary language: its own list, searched on the same paid-source request.
+          const secondaryLanguage=playbackConfig.secondaryLanguage&&canonicalLanguage(playbackConfig.secondaryLanguage)!==targetLanguage?playbackConfig.secondaryLanguage:undefined;
+          const queryLangs=providerLanguages([...playbackConfig.langPref,...(secondaryLanguage?[secondaryLanguage]:[]),'en',...(playbackConfig.ai&&playbackConfig.ai.sourceLanguage!=='auto'?[playbackConfig.ai.sourceLanguage]:[]),...(dualLanguage?[dualLanguage]:[])]);
           const searchLanguage=(language:string)=>{
             let pending=languageSearches.get(language);if(pending)return pending;
             const searchDeadlineAt=Math.min(primaryDeadline-4000,Date.now()+6000);
@@ -1000,6 +1003,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             languageSearches.set(language,pending);return pending;
           };
           const dualCandidatesPromise=dualLanguage?searchLanguage(dualLanguage):undefined;
+          const secondaryCandidatesPromise=secondaryLanguage?searchLanguage(secondaryLanguage):undefined;
           const englishCandidatesPromise=playbackConfig.verify&&playbackConfig.autoShift&&!cachedEnglish&&(parsed.extras.videoHash||parsed.extras.filename)?searchLanguage('en'):undefined;
           const aiSourcesPromise=(async()=>{
             if(!playbackConfig.ai||!playbackConfig.publicUrl)return null;
@@ -1242,7 +1246,14 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             const checked=await runPipeline(human,parsed.extras,{...playbackConfig,ai:undefined,preferSynced:false,langPref:expandLangs([dualLanguage]),dropOtherLangs:true,subtitlecat:false,maxResults:1,verifyLimit:3,verifyScanLimit:6,relabel:false,resultRankTotal:1},{...identity,localSubtitles,readLocal});
             return checked.subtitles[0];
           }).catch(()=>undefined):Promise.resolve(undefined);
-          const result = await runPipeline(subs, parsed.extras, {...playbackConfig,resultRankTotal:playbackConfig.maxResults}, {...identity,localSubtitles,prefetched:await prefetched,onAutomaticSync,onPreparedSubtitle,onSelection,deferTiming:!!userRoute&&playbackConfig.autoShift&&(hasVideoConnection(playbackConfig)||!!englishReference)&&!!(parsed.extras.videoHash||parsed.extras.filename||playbackConfig.playbackVideo)})
+          const deferTiming=!!userRoute&&playbackConfig.autoShift&&(hasVideoConnection(playbackConfig)||!!englishReference)&&!!(parsed.extras.videoHash||parsed.extras.filename||playbackConfig.playbackVideo);
+          // The secondary language's own list (up to Maximum results), checked against the same video; never AI.
+          const secondaryPromise=secondaryLanguage&&secondaryCandidatesPromise?secondaryCandidatesPromise.then(candidates=>{
+            const rows=candidates.filter(s=>!(playbackConfig.hideProviderAi&&providerSaysAi(s)));
+            if(!rows.length)return undefined;
+            return runPipeline(rows,parsed.extras,{...playbackConfig,ai:undefined,dualLanguage:undefined,secondaryLanguage:undefined,preferSynced:false,langPref:expandLangs([secondaryLanguage]),dropOtherLangs:true,subtitlecat:false,verifyLimit:Math.min(playbackConfig.verifyLimit,8),verifyScanLimit:Math.min(playbackConfig.verifyScanLimit??48,16),resultRankTotal:playbackConfig.maxResults},{...identity,localSubtitles,readLocal,onPreparedSubtitle,onSelection,deferTiming});
+          }).catch(()=>undefined):Promise.resolve(undefined);
+          const result = await runPipeline(subs, parsed.extras, {...playbackConfig,resultRankTotal:playbackConfig.maxResults}, {...identity,localSubtitles,prefetched:await prefetched,onAutomaticSync,onPreparedSubtitle,onSelection,deferTiming})
             .catch(error=>{console.warn(JSON.stringify({event:'pipeline_failed',mediaId:directId,error:error instanceof Error?error.name:'error'}));return fallbackPipeline(subs,parsed.extras,playbackConfig,identity);});
 
           // Cache the complete list so ranked installs share the same search.
@@ -1327,6 +1338,21 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
               readyBody=JSON.stringify({subtitles});partialBodies.set(key,readyBody);
             }
             console.log(JSON.stringify({event:'dual_subtitles',mediaId:directId,language:dualLanguage,offered:subtitles[0]?.id.startsWith('dual:')===true,learningFound:!!learning,mainFound:!!main}));
+          }
+          let secondaryCount=0;
+          if(secondaryLanguage){
+            const second=await beforeDeadline(secondaryPromise,primaryDeadline-300,()=>undefined);
+            if(second?.subtitles.length){
+              const secondReady=new Set(second.readyUrls??[]),secondTiers=new Map(Object.entries(second.timingTiers??{}));
+              const rows=orderSubtitleResults(second.subtitles.filter(row=>!subtitles.some(main=>main.url===row.url)),secondReady,playbackConfig.resultLocale??'en',false,{maxResults:playbackConfig.maxResults,aiUrls:new Set(),machineUrls:new Set(second.machineUrls??[]),timingTiers:secondTiers}).map(withNote);
+              for(const url of secondReady)readyUrls.add(url);
+              for(const url of second.machineUrls??[])machineUrls.add(url);
+              Object.assign(result.rowSources??={},second.rowSources??{});
+              secondaryCount=rows.length;
+              subtitles=[...subtitles,...rows];
+              readyBody=JSON.stringify({subtitles});partialBodies.set(key,readyBody);
+            }
+            console.log(JSON.stringify({event:'secondary_language',mediaId:directId,language:secondaryLanguage,found:second?.subtitles.length??0,returned:secondaryCount}));
           }
           let supportCode:string|undefined;
           try{
