@@ -322,7 +322,7 @@ async function verifyTop(
     for(const f of batch){
       if(f.result.verification.ok && f.result.timeline.length<MIN_USABLE_CUES)f.result.verification={...f.result.verification,ok:false,error:'placeholder or incomplete subtitle'};
       if(f.result.verification.ok && f.result.content){
-        let cleaned=cleanupCues(stripAds(f.result.content,{removeCredits:config.removeCredits !== false}).content,{removeHearingImpaired:config.removeHearingImpaired,fixUppercase:config.fixUppercase,fixOcr:config.fixOcr}).content;
+        let cleaned=cleanupCues(stripAds(f.result.content,{removeCredits:config.removeCredits !== false,...(extras.adLearnId&&!localSubtitles?.has(f.c.raw.url)?{learn:extras.adLearnId}:{})}).content,{removeHearingImpaired:config.removeHearingImpaired,fixUppercase:config.fixUppercase,fixOcr:config.fixOcr}).content;
         if(config.fixOverlaps)cleaned=fixOverlaps(cleaned).content;
         f.result.timeline = parseTimeline(cleaned);
         if(f.result.timeline.length===0)f.result.verification={...f.result.verification,ok:false,error:'no dialogue after cleanup'};
@@ -550,6 +550,8 @@ export function capPerLanguage<T extends { raw: { lang: string } }>(
 
 /** Requested episode identity from the Stremio id (and Cinemeta); overrides what the filename parses to. */
 export interface RequestIdentity {
+  /** The requested media id (tt1:2:3): provider downloads teach the ad memory which lines repeat across titles. */
+  mediaId?:string;
   /** The app sent no file name or fingerprint: weak ranking hints (no-details-priors.ts). Ignored once either is known. */
   noDetails?:NoDetailsPriors;
   readLocal?:(url:string,timeoutMs:number)=>Promise<string|undefined>;
@@ -652,7 +654,7 @@ export async function runPipeline(
   const inspectedContent=identity.onAutomaticSync||identity.onPreparedSubtitle||identity.onSelection?new Map<string,string>():undefined;
 
   if (config.verify && ordered.length > 0) {
-    let checked = await verifyTop(ordered, config, extras, target,identity.timingReference,identity.localSubtitles,inspectedContent,identity.externalTimingReference,identity.deferTiming===true&&!!identity.onSelection,identity.readLocal,identity.refreshTimingReference,identity.waitForTimingReference,identity.originalLanguage,identity.prefetched,identity.budgetScope);
+    let checked = await verifyTop(ordered, config, identity.mediaId?{...extras,adLearnId:identity.mediaId}:extras, target,identity.timingReference,identity.localSubtitles,inspectedContent,identity.externalTimingReference,identity.deferTiming===true&&!!identity.onSelection,identity.readLocal,identity.refreshTimingReference,identity.waitForTimingReference,identity.originalLanguage,identity.prefetched,identity.budgetScope);
     if(!identity.timingReference&&!identity.externalTimingReference&&identity.verifiedTimings)checked=checked.map(c=>{const remembered=identity.verifiedTimings?.get(c.raw.url);return c.verification?.ok&&identity.localSubtitles?.has(c.raw.url)&&remembered?{...c,verification:{...c.verification,...remembered}}:c;});
     inspections=checked;
 

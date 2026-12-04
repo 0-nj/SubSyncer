@@ -4,6 +4,7 @@
  */
 import { createHash } from 'node:crypto';
 import { isAssContent } from './timestamps.js';
+import { adMemory } from './ad-memory.js';
 
 /** First words after "by" / "ترجمة" that make a sentence, not a name ("Synced by tomorrow", "Ripped by a bear",
  *  "Subtitles by default", "ترجمة هذه الرسالة صعبة"). Text after plainText() (no diacritics, أإآ → ا). */
@@ -740,8 +741,49 @@ function countLines(text: string): number {
 
 /** Strip promotional cues from SRT/VTT and renumber; ASS is returned untouched. A partial file (an AI translation
  *  still running) has no ending yet: outro rules are skipped so its last cue is not taken for a closing credit. */
-export function stripAds(content: string, options: { removeCredits?: boolean; partial?: boolean } = {}): { content: string; removed: number } {
+/** Scored removal: signs that each prove nothing alone (a link, the edge of the file, another alphabet, styling, a
+ *  list of names, a line learned from many titles) add up; speech signs (a dialogue dash, a question) take away.
+ *  At SCORE_REMOVE a line goes; at SCORE_SUSPECT it stays and is listed for the admin (ad-memory.ts). */
+const SCORE_REMOVE=3,SCORE_SUSPECT=2;
+const SCORE_LINK=new RegExp(String.raw`(?:https?:\/\/|www\.)${STORY_SITE}|${STORY_SITE}(?<![\w.-])[\w-]{2,}\.(?:com|net|org|tv|me|io|co|info|cc|ru|ro|pl|tr|br|ir|xyz|to|link|site|online)\b(?!\.\w)|(?:^|[\s(])@[A-Za-z_][\w.]{2,}|\[at\]|©`,'i');
+/** Decoration around a line. A coloured font counts only on a short card with no sentence in it (speakers get colours too). */
+const SCORE_DECORATION=/^\s*(?:[|=*~#★☆♥•»«]\s*){2,}|(?:\s*[|=*~#★☆♥•»«]){2,}\s*$/;
+const SCORE_COLOUR=/<font[^<>]*color/i;
+const NAME=String.raw`[\p{L}\p{N}_.'’-]+(?: [\p{L}\p{N}_.'’-]+){0,2}`;
+const SCORE_NAMES=new RegExp(String.raw`^(?:[\p{L} ]{2,30}[:：]\s*)?${NAME}(?:\s*(?:\|{1,2}|\/\/)\s*${NAME})+$|^[\p{L} ]{2,30}[:：]\s*${NAME}(?:\s*[,&]\s*${NAME}){2,}$`,'u');
+const SCRIPTS:Array<[string,RegExp]>=[['arabic',/\p{Script=Arabic}/gu],['latin',/\p{Script=Latin}/gu],['cyrillic',/\p{Script=Cyrillic}/gu],['greek',/\p{Script=Greek}/gu],['hebrew',/\p{Script=Hebrew}/gu],['han',/\p{Script=Han}/gu],['hangul',/\p{Script=Hangul}/gu],['thai',/\p{Script=Thai}/gu],['kana',/[\p{Script=Hiragana}\p{Script=Katakana}]/gu]];
+function scriptCounts(text:string):Map<string,number> {const m=new Map<string,number>();for(const [name,re] of SCRIPTS){const n=text.match(re)?.length??0;if(n)m.set(name,n);}return m;}
+/** The file's own alphabet when one clearly dominates (70% of its letters). */
+function mainScript(text:string):string|undefined {
+  const counts=scriptCounts(text.replace(/\{[^{}]*\}|<[^<>]+>|-->|\d/g,'')),total=[...counts.values()].reduce((a,b)=>a+b,0);
+  const top=[...counts].sort((a,b)=>b[1]-a[1])[0];return top&&total>200&&top[1]/total>=0.7?top[0]:undefined;
+}
+interface ScoreContext {edge:boolean;script?:string}
+export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:string[];learned:boolean} {
+  const plain=plainText(line),reasons:string[]=[];let score=0;
+  if(!plain)return {score:0,reasons,learned:false};
+  const add=(n:number,why:string)=>{score+=n;reasons.push(why);};
+  const words=plain.split(/\s+/).length,spoken=words>=3&&/[.!?؟…]\s*["'”»]?\s*$/.test(plain)&&!/^[\s\S]*[|]{2}/.test(plain);
+  // "Yeah, it's x@hotmail.com." and "Our website: x.com." are said; an address in a sentence is a weaker sign.
+  // ...and so is one inside a sentence of four words or more (Netflix's "للمساعدة … زوروا FINDAHELPLINE.COM").
+  const otherWords=plain.split(/\s+/).filter(w=>!/[.@©]|^www|^https?:/i.test(w)&&/\p{L}{2}/u.test(w)).length;
+  if(SCORE_LINK.test(plain))add(spoken||otherWords>=4||/\.\s*$/.test(plain)?1:2,'link');
+  const learned=adMemory().learned(line);if(learned)add(2,'learned');
+  if(ctx.edge)add(1,'edge');
+  if(SCORE_DECORATION.test(line.replace(/\{[^{}]*\}|<[^<>]+>/g,''))||SCORE_COLOUR.test(line)&&words<=4&&!/[.,?!؟،…:：]/.test(plain.replace(/[:：]\s*$/,'')))add(1,'style');
+  if(SCORE_NAMES.test(plain))add(1,'names');
+  if(ctx.script){const counts=scriptCounts(plain),total=[...counts.values()].reduce((a,b)=>a+b,0);
+    if(total>=4&&(counts.get(ctx.script)??0)/total<0.2)add(1,'script');}
+  if(/^[-–—]/.test(plain))add(-2,'dash');
+  if(/[?؟]\s*$/.test(plain))add(-1,'question');
+  if(words>=10)add(-1,'long');
+  if(spoken)add(-1,'sentence');
+  return {score,reasons,learned};
+}
+/** learn: the media id of a provider download; its lines then teach ad-memory.ts which lines repeat across titles. */
+export function stripAds(content: string, options: { removeCredits?: boolean; partial?: boolean; learn?: string } = {}): { content: string; removed: number } {
   if (isAssContent(content)) return { content, removed: 0 };
+  const memory=adMemory(),learnAll:string[]=[],learnCandidates:string[]=[];
 
   const normalised = content.replace(/\r\n/g, '\n');
   const isVtt = /^\s*WEBVTT/.test(normalised);
@@ -756,6 +798,7 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
   // The file's first cue is a credit edge even when it starts late: a translator card right after an untranslated
   // cold open ("ترجمة شريف / @name" at 3:35, the file's first cue, 2026-12-02 scan).
   const firstCue = blocks.findIndex(b => b.start !== null);
+  const script = credits ? mainScript(normalised) : undefined;
 
   // Count affected cues, including mixed cues whose dialogue remains.
   let removed = 0;
@@ -857,6 +900,17 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
           ||/^["“«][^"“”«»]{2,40}["”»]$/.test(plain)||/\s&\s/.test(plain)&&plain.length<=60&&!/[.?!؟…،,]/.test(plain));
       });
     }
+    if(options.learn)for(const line of b.text.split('\n')){
+      const plain=plainText(line);if(!plain)continue;
+      learnAll.push(line);
+      // What a credit or ad could be: short lines in the credit windows, and lines that carry a sign anywhere.
+      if(creditEdge&&plain.split(/\s+/).length<=10||SCORE_LINK.test(plain)||SCORE_NAMES.test(plain))learnCandidates.push(line);
+    }
+    if(credits)drop('score',line=>{
+      const {score,reasons}=adScore(line,{edge:nearEdge,script});
+      if(score>=SCORE_SUSPECT)memory.suspect(line,score,reasons,score>=SCORE_REMOVE);
+      return score<SCORE_REMOVE;
+    });
     // Drop cues with no visible text: styling only, or bare dialogue dashes.
     let visible=false;
     lines=lines.filter(line=>{
@@ -882,6 +936,7 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
     return true;
   });
 
+  if (options.learn) memory.learn(options.learn, learnAll, learnCandidates);
   if (removed === 0) return { content, removed: 0 };
 
   // Renumber SRT cues so the sequence stays contiguous.

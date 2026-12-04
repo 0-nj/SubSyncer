@@ -84,6 +84,7 @@ import { WorkLimiter } from './work-limit.js';
 import { downloadFile, searchByHash, searchByImdb } from './upstream/opensubtitles.js';
 import { downloadSubdl, searchSubdl } from './upstream/subdl.js';
 import type { RequestExtras } from './types.js';
+import { adMemory, openAdMemory } from './shift/ad-memory.js';
 import { parseRelease } from './parse/release.js';
 
 /** Parse Stremio's extras segment (videoHash, videoSize, filename); every field is optional. */
@@ -201,6 +202,8 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
     if(synced){const file=syncLibrary.get(synced);if(!file)throw new ProviderError(404,'subtitle_not_found');return file.body;}
   };
 
+  // Lines learned across titles for ad removal (shift/ad-memory.ts); in memory only without a data folder.
+  if(process.env.CONFIG_DIR||process.env.AD_MEMORY_DIR)openAdMemory(process.env.AD_MEMORY_DIR??join(process.env.CONFIG_DIR!,'..','ad-memory'));
   const streamBridge=deps.streamBridge??new StreamBridge({dir:process.env.CONFIG_DIR?join(process.env.CONFIG_DIR,'..','stream-bridge'):undefined});
   // installOwner binds keyed /file tickets to the install whose credentials they spend (ProviderHub.live).
   const workflowResolve=(owner:string):Config|null=>{const saved=users?.get(owner);return saved?{...testingConfig(owner,applyUserConfig(base,saved)),installOwner:owner}:null;};
@@ -1104,7 +1107,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             subs=[...extra.flat(),...subs];
           }
 
-          let identity: RequestIdentity = {budgetScope:createHash('sha256').update(owner+'|'+directId).digest('hex'),...(noDetailsHints?{noDetails:noDetailsHints}:{})};
+          let identity: RequestIdentity = {mediaId:directId,budgetScope:createHash('sha256').update(owner+'|'+directId).digest('hex'),...(noDetailsHints?{noDetails:noDetailsHints}:{})};
           if (sid) {
             // Both read the same cached Cinemeta series entry.
             const identityDeadline=Math.min(primaryDeadline-6000,Date.now()+2000);
@@ -1451,7 +1454,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   for(const signal of ['SIGTERM','SIGINT'] as const)process.on(signal,()=>{
     if(stopping)return;stopping=true;
     console.log(JSON.stringify({event:'shutdown',signal}));
-    const exit=()=>{closeStorageIndexes();process.exit(0);};
+    const exit=()=>{closeStorageIndexes();adMemory().save();process.exit(0);};
     server.close(exit);server.closeIdleConnections();
     setTimeout(exit,8000).unref();
   });

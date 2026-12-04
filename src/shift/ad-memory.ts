@@ -1,0 +1,142 @@
+/**
+ * Learned boilerplate: lines that come back word for word in subtitles of many unrelated titles (a fansub's
+ * "Tradução: IvanHalen", a forum's "منتديات الإقلاع", a site banner) are ads or credits, not dialogue.
+ *
+ * Common speech repeats across titles too ("Thank you.", "نعم"). A line counts only when it also holds a rare word:
+ * one that shows up in about as few titles as the line itself (a name, handle or site), never one found everywhere.
+ * Episodes of one show are one title, so a character's name ("Nezuko!") never looks like a signature.
+ *
+ * What is kept: digests of titles (never ids or names), the line text (subtitle text, public), and a fixed-size
+ * count-min sketch of word counts. No install, user or file is recorded.
+ */
+import {createHash} from 'node:crypto';
+import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+
+/** Distinct titles a line must appear in before it counts as learned. */
+export const MIN_TITLES=5;
+/** A rare word appears in at most this share of all titles seen (common words appear in far more). */
+const RARE_SHARE=0.03;
+/** Titles a line keeps as evidence (more is not needed to pass MIN_TITLES). */
+const KEEP_TITLES=12;
+const MAX_LINES=150_000,MAX_TITLES=60_000,MAX_SUSPECTS=300;
+const SKETCH_ROWS=4,SKETCH_WIDTH=1<<16;
+const SAVE_MS=60_000;
+
+interface LineEntry {t:string[];at:number}
+export interface AdSuspect {text:string;score:number;reasons:string[];count:number;lastAt:number;removed:boolean}
+
+const digest=(s:string)=>createHash('sha256').update(s).digest('hex').slice(0,12);
+/** A line as it is compared: no tags, no bidi marks or diacritics, lower case, digits kept. */
+export function normaliseLine(line:string):string {
+  return line.replace(/\{[^{}]*\}|<[^<>]+>/g,'').replace(/[؜​-‏‪-‮⁠⁦-⁩﻿]/g,'')
+    .replace(/[ً-ٰٟـ]/g,'').replace(/[أإآ]/g,'ا').replace(/\s+/g,' ').trim().toLowerCase();
+}
+export function wordsOf(line:string):string[] {
+  return (line.match(/[\p{L}\p{N}_]{3,}/gu)??[]).filter(w=>!/^\d+$/.test(w));
+}
+/** The show for an episode (tt1:2:3 -> tt1, kitsu:12:748 -> kitsu:12), the film otherwise. */
+export function titleKey(mediaId:string):string {
+  const tt=/^tt\d+/.exec(mediaId);if(tt)return tt[0];
+  const prefixed=/^([a-z]+):(\d+)/i.exec(mediaId);return prefixed?prefixed[0].toLowerCase():mediaId.split(':')[0]!;
+}
+
+export class AdMemory {
+  private lines=new Map<string,LineEntry>();
+  private titles=new Map<string,number>();
+  private sketch=new Uint16Array(SKETCH_ROWS*SKETCH_WIDTH);
+  private suspects=new Map<string,AdSuspect>();
+  private dirty=false;private timer?:NodeJS.Timeout;
+  constructor(private dir?:string){if(dir)this.load();}
+
+  private slots(word:string):number[] {
+    const h=createHash('md5').update(word).digest();
+    return Array.from({length:SKETCH_ROWS},(_,r)=>r*SKETCH_WIDTH+(h.readUInt32LE(r*4)%SKETCH_WIDTH));
+  }
+  /** Titles a word appeared in (an overestimate, never less: errors only make a word look more common). */
+  wordTitles(word:string):number {return Math.min(...this.slots(word).map(i=>this.sketch[i]!));}
+  titleCount():number {return this.titles.size;}
+
+  /**
+   * Record one downloaded file. Words are counted once per title (the first file seen for it); candidate lines
+   * (the ones a credit or ad could be: short, near the edges or carrying a sign) are counted per distinct title.
+   */
+  learn(mediaId:string,allLines:readonly string[],candidates:readonly string[]):void {
+    const title=digest(titleKey(mediaId)),now=Date.now();
+    if(!this.titles.has(title)){
+      const words=new Set<string>();for(const line of allLines)for(const w of wordsOf(normaliseLine(line)))words.add(w);
+      for(const w of words)for(const i of this.slots(w))if(this.sketch[i]!<65535)this.sketch[i]!++;
+      if(this.titles.size>=MAX_TITLES){const oldest=this.titles.keys().next().value;if(oldest)this.titles.delete(oldest);}
+    }
+    this.titles.delete(title);this.titles.set(title,now);
+    for(const line of new Set(candidates.map(normaliseLine))){
+      if(line.length<3||line.length>160||!/\p{L}/u.test(line))continue;
+      const entry=this.lines.get(line);
+      if(entry){if(!entry.t.includes(title)&&entry.t.length<KEEP_TITLES)entry.t.push(title);entry.at=now;}
+      else this.lines.set(line,{t:[title],at:now});
+    }
+    if(this.lines.size>MAX_LINES)this.prune();
+    this.touch();
+  }
+  /** Lines seen in one title only go first, oldest first. */
+  private prune():void {
+    const single=[...this.lines].filter(([,e])=>e.t.length<2).sort((a,b)=>a[1].at-b[1].at);
+    for(const [line] of single.slice(0,Math.max(this.lines.size-MAX_LINES*0.8,0)))this.lines.delete(line);
+    if(this.lines.size>MAX_LINES)for(const [line] of [...this.lines].sort((a,b)=>a[1].at-b[1].at).slice(0,this.lines.size-MAX_LINES))this.lines.delete(line);
+  }
+  /** A line seen in MIN_TITLES unrelated titles that holds a word about as rare as the line itself. */
+  learned(line:string):boolean {
+    const entry=this.lines.get(normaliseLine(line));
+    if(!entry||entry.t.length<MIN_TITLES)return false;
+    const n=this.titles.size,seen=entry.t.length;
+    return wordsOf(normaliseLine(line)).some(w=>{const c=this.wordTitles(w);return c<=Math.max(seen*2,seen+3)&&c<=n*RARE_SHARE;});
+  }
+  /** Lines that scored close to the line, for the admin to look at; removed ones are kept too, to spot mistakes. */
+  suspect(text:string,score:number,reasons:string[],removed:boolean):void {
+    const key=normaliseLine(text).slice(0,160);if(!key)return;
+    const s=this.suspects.get(key);
+    if(s){s.count++;s.lastAt=Date.now();s.score=score;s.reasons=reasons;s.removed=removed;}
+    else{
+      if(this.suspects.size>=MAX_SUSPECTS){const low=[...this.suspects].sort((a,b)=>a[1].count-b[1].count||a[1].lastAt-b[1].lastAt)[0];if(low)this.suspects.delete(low[0]);}
+      this.suspects.set(key,{text:text.replace(/\{[^{}]*\}|<[^<>]+>/g,'').trim().slice(0,160),score,reasons,count:1,lastAt:Date.now(),removed});
+    }
+    this.touch();
+  }
+  suspectList():AdSuspect[] {return [...this.suspects.values()].sort((a,b)=>b.count-a.count||b.lastAt-a.lastAt);}
+  stats() {return {titles:this.titles.size,lines:this.lines.size,learned:[...this.lines.keys()].filter(l=>this.learned(l)).length};}
+  /** Lines judged learned right now, most titles first (admin view). */
+  learnedList(limit=200):Array<{text:string;titles:number}> {
+    return [...this.lines].filter(([,e])=>e.t.length>=MIN_TITLES).sort((a,b)=>b[1].t.length-a[1].t.length)
+      .filter(([l])=>this.learned(l)).slice(0,limit).map(([text,e])=>({text,titles:e.t.length}));
+  }
+
+  private touch():void {
+    this.dirty=true;
+    if(this.dir&&!this.timer){this.timer=setTimeout(()=>{this.timer=undefined;this.save();},SAVE_MS);this.timer.unref?.();}
+  }
+  save():void {
+    if(!this.dir||!this.dirty)return;
+    try{
+      mkdirSync(this.dir,{recursive:true});
+      const file=join(this.dir,'state.json'),tmp=file+'.tmp';
+      writeFileSync(tmp,JSON.stringify({v:1,titles:[...this.titles],lines:[...this.lines],suspects:[...this.suspects],
+        sketch:Buffer.from(this.sketch.buffer,this.sketch.byteOffset,this.sketch.byteLength).toString('base64')}));
+      renameSync(tmp,file);this.dirty=false;
+    }catch(error){console.warn(JSON.stringify({event:'ad_memory_save_failed',error:String(error).slice(0,200)}));}
+  }
+  private load():void {
+    const file=join(this.dir!,'state.json');if(!existsSync(file))return;
+    try{
+      const s=JSON.parse(readFileSync(file,'utf8'));if(s.v!==1)return;
+      this.titles=new Map(s.titles);this.lines=new Map(s.lines);this.suspects=new Map(s.suspects);
+      const b=Buffer.from(s.sketch,'base64');if(b.length===this.sketch.byteLength)this.sketch=new Uint16Array(b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength));
+    }catch(error){console.warn(JSON.stringify({event:'ad_memory_load_failed',error:String(error).slice(0,200)}));}
+  }
+}
+
+let shared=new AdMemory();
+/** The process-wide memory; server start points it at the data folder. */
+export function adMemory():AdMemory {return shared;}
+export function openAdMemory(dir:string|undefined):AdMemory {shared=new AdMemory(dir);return shared;}
+/** Tests: a fresh in-memory store. */
+export function resetAdMemory():AdMemory {shared=new AdMemory();return shared;}

@@ -38,6 +38,8 @@ export interface RequestExtras {
   animeEpisode?: number;
   /** Set by us when the app named no file and the video was guessed from the TorBox account (video-sync/guess.ts). */
   videoGuess?: 'size' | 'recent' | 'only';
+  /** Set by us, never read from a request: the media id whose downloads teach the ad memory (shift/ad-memory.ts). */
+  adLearnId?: string;
 }
 
 /** Structured properties extracted from a release name. */
