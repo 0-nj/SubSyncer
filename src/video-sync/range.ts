@@ -32,6 +32,16 @@ export function isAioUsenetStream(url:URL):boolean{
 export function isAioProxyStream(url:URL):boolean{
   return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&/^\/api\/v1\/proxy\/[A-Za-z0-9._~%-]{8,}(?:\/[^/]{1,300})?$/.test(url.pathname);
 }
+/** MediaFlow Proxy or StremThru set as the AIOStreams proxy: like AIOStreams' own proxy, it downloads the file itself (the
+ *  debrid link was made for its address), so the service sees the proxy's address only. MediaFlow: `[/_token_<t>][/base]
+ *  /proxy/stream[/<file>]` (an unencrypted link names its source in `d`); StremThru: `[/base]/v0/proxy/<token>[/<file>]`. */
+export function isExternalProxyStream(url:URL):boolean{
+  if(url.protocol!=='https:'||url.username||url.password)return false;
+  const p=url.pathname;
+  if(/^\/_token_[A-Za-z0-9._~%=-]{16,}(?:\/[^/]{1,100}){0,3}\/proxy\/stream(?:\/[^/]{1,300})?$/.test(p))return true;
+  if(/^(?:\/[^/]{1,100}){0,3}\/proxy\/stream(?:\/[^/]{1,300})?$/.test(p)&&!p.startsWith('/_token_'))return url.searchParams.has('d');
+  return /^(?:\/[^/]{1,100}){0,3}\/v0\/proxy\/[A-Za-z0-9._~%-]{8,}(?:\/[^/]{1,300})?$/.test(p)&&!url.search;
+}
 export interface RangeResult { bytes:Buffer; size:number; url:string }
 // Memory only: signed URLs are hashed as keys and never written to diagnostics.
 const sharedRanges=new Map<string,{value:RangeResult;expires:number}>();
@@ -88,7 +98,7 @@ export class VideoReader {
   private chunks=new Map<string,RangeResult>();
   private chunkBytes=0;
   private pending=new Map<string,Promise<RangeResult>>();
-  constructor(private raw:string, private addonOrigins:string[]=[], private maxBytes=32*1024*1024, timeoutMs=45000,private torBoxOrigins:string[]=[],private onDiagnostic?:(event:TimingDiagnostic)=>void,private usenetOrigins:string[]=[],private homeDebrid=false) {
+  constructor(private raw:string, private addonOrigins:string[]=[], private maxBytes=32*1024*1024, timeoutMs=45000,private torBoxOrigins:string[]=[],private onDiagnostic?:(event:TimingDiagnostic)=>void,private usenetOrigins:string[]=[],private homeDebrid=false,private proxyOrigins:string[]=[]) {
     this.timer=setTimeout(()=>this.controller.abort(),timeoutMs);this.timer.unref();
   }
   close():void {clearTimeout(this.timer);this.controller.abort();this.chunks.clear();this.chunkBytes=0;}
@@ -98,7 +108,9 @@ export class VideoReader {
   private apiOrigin(url:URL):boolean {return url.protocol==='https:'&&!url.username&&!url.password&&this.torBoxOrigins.includes(url.origin)&&(this.homeDebrid||!isRefusedDebridVideo(url.href));}
   /** The install's own AIOStreams (manifest checked in sources.ts), on its Usenet stream or proxy path only. */
   private aioUsenet(url:URL):boolean {return this.usenetOrigins.includes(url.origin)&&(isAioUsenetStream(url)||isAioProxyStream(url));}
-  private videoAllowed(url:URL):boolean {return this.apiOrigin(url)||this.aioUsenet(url)||!isRestrictedDebridVideo(url.href)&&isTorBoxVideo(url);}
+  /** The MediaFlow / StremThru proxy named by the install's AIOStreams row, on its stream path only. */
+  private externalProxy(url:URL):boolean {return this.proxyOrigins.includes(url.origin)&&isExternalProxyStream(url);}
+  private videoAllowed(url:URL):boolean {return this.apiOrigin(url)||this.aioUsenet(url)||this.externalProxy(url)||!isRestrictedDebridVideo(url.href)&&isTorBoxVideo(url);}
   private allowed(url:URL):boolean {
     return this.apiOrigin(url)||!isRestrictedDebridVideo(url.href)&&(this.videoAllowed(url) || (url.protocol === 'https:' && !url.username && !url.password && this.addonOrigins.includes(url.origin)));
   }

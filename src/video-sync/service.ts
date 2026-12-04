@@ -196,8 +196,8 @@ export class VideoTimingService {
     return [];
   }
   private reader(file:VideoFile,origins:string[],id:string,stage:()=>TimingStage,deadline=Infinity,maxBytes=32*1024*1024,maxTimeoutMs=45000):VideoReader{
-    return this.options.reader?.(file.url,origins)??new VideoReader(file.url,origins,maxBytes,Math.max(1,Math.min(maxTimeoutMs,deadline-Date.now())),file.source==='torbox'||file.source==='premiumize'||file.source==='realdebrid'||file.source==='alldebrid'?[new URL(file.url).origin]:[],event=>this.report({...event,stage:stage(),mediaId:id,source:file.source}),file.source==='aiostreams-usenet'||file.source==='aiostreams-debrid'?[new URL(file.url).origin]:[],
-      (file.source==='realdebrid'||file.source==='alldebrid')&&homeServer());
+    return this.options.reader?.(file.url,origins)??new VideoReader(file.url,origins,maxBytes,Math.max(1,Math.min(maxTimeoutMs,deadline-Date.now())),file.source==='torbox'||file.source==='premiumize'||file.source==='realdebrid'||file.source==='alldebrid'?[new URL(file.url).origin]:[],event=>this.report({...event,stage:stage(),mediaId:id,source:file.source}),file.source==='aiostreams-usenet'||file.source==='aiostreams-debrid'&&!file.proxy?[new URL(file.url).origin]:[],
+      (file.source==='realdebrid'||file.source==='alldebrid')&&homeServer(),file.source==='aiostreams-debrid'&&file.proxy?[new URL(file.url).origin]:[]);
   }
   /** Shared across installations. The video hash can be forged, so one TorBox account's read never fills it alone:
    *  a reference is kept for its own connections first and shared once a second account's read of the same hash and

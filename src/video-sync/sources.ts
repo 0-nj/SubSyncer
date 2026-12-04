@@ -3,10 +3,11 @@ import type { Config } from '../config.js';
 import type { RequestExtras } from '../types.js';
 import { publicFetch } from '../public-fetch.js';
 import { isFetchableUrl } from '../net.js';
-import {isAioProxyStream,isAioUsenetStream,isPublicVideoUrl,isTorBoxVideo} from './range.js';
+import {isAioProxyStream,isAioUsenetStream,isExternalProxyStream,isPublicVideoUrl,isTorBoxVideo} from './range.js';
 import {selfHostServiceAllowed,homeServer} from '../runtime-settings.js';
 import {TimingError,timingFailure,retryAfterMs,refusalDetail,errorDetail,type TimingDiagnostic,type TimingFailure} from './diagnostics.js';
 export interface VideoFile {url:string;name:string;size:number;hash?:string;source:'torbox'|'premiumize'|'realdebrid'|'alldebrid'|'stream-addon'|'aiostreams-usenet'|'aiostreams-debrid';
+ /** An AIOStreams debrid row served through the MediaFlow or StremThru proxy set in AIOStreams (not its own proxy). */proxy?:'mediaflow'|'stremthru';
  /** A self-hosted Usenet row: its size is the NZB's, the served file is a little smaller. */nzb?:boolean;
  /** AIOStreams Usenet: its streamData.size (the same NZB-listed size as videoSize, kept for the size log). */fileSize?:number;
  /** A same-name AIOStreams Usenet repost: use it only if its served file is a little under this size (the played row's NZB size,
@@ -274,6 +275,11 @@ export function aioUsenetLink(url:string,origin:string):boolean{
 export function aioProxyLink(url:string,origin:string):boolean{
   try{const u=new URL(url);return u.origin===origin&&isAioProxyStream(u);}catch{return false;}
 }
+/** A row AIOStreams marks as proxied whose link is on a MediaFlow or StremThru proxy (AIOStreams' proxy setting): which one. */
+export function externalProxyLink(stream:any):'mediaflow'|'stremthru'|undefined{
+  if(stream?.streamData?.proxied!==true||typeof stream.url!=='string')return undefined;
+  try{const u=new URL(stream.url);if(!isExternalProxyStream(u)||isAioProxyStream(u))return undefined;return /\/v0\/proxy\//.test(u.pathname)?'stremthru':'mediaflow';}catch{return undefined;}
+}
 /** A stream picked from the SubSyncer list on the install's own AIOStreams. The player has already opened this exact link,
  *  so reading it starts nothing new; AIOStreams' answers change between queries (other NZBs, new links), so the link is
  *  not looked up again. Bytes are read only where it leads to AIOStreams' Usenet stream (or TorBox), see range.ts. */
@@ -377,11 +383,15 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
       // its link is the install's own AIOStreams proxy: AIOStreams downloads the file for the player and for this read
       // alike, so the service sees one IP address, AIOStreams'. A plain playback link is never opened: this server would be
       // a second address on the account. Services read with the install's own key (TorBox, Premiumize) keep their own path.
-      const proxied=aio&&typeof stream?.url==='string'&&aioProxyLink(stream.url,origin)&&!(stream.streamData?.service?.id==='torbox'&&config.torboxApiKey)&&!(stream.streamData?.service?.id==='premiumize'&&config.premiumizeApiKey);
+      // The same holds for MediaFlow Proxy or StremThru set as the AIOStreams proxy: AIOStreams makes the debrid link for the
+      // proxy's address, and the proxy downloads the file (read with no redirect off the proxy, see range.ts).
+      const ownKey=(stream?.streamData?.service?.id==='torbox'&&!!config.torboxApiKey)||(stream?.streamData?.service?.id==='premiumize'&&!!config.premiumizeApiKey);
+      const external=aio&&!ownKey?externalProxyLink(stream):undefined;
+      const proxied=aio&&typeof stream?.url==='string'&&!ownKey&&(aioProxyLink(stream.url,origin)||!!external);
       if(proxied&&isAioSelfHostRow(stream)&&selfHostServiceAllowed(stream.streamData.service.id)){
         debridRows++;
         const h=stream.behaviorHints??{},nzb=stream.streamData?.type==='usenet';
-        const file:VideoFile={url:stream.url,name:String(h.filename||stream.streamData?.filename||streamFilename(stream)),size:Number(h.videoSize)||aioFileSize(stream)||0,source:'aiostreams-debrid',...(nzb?{nzb:true}:{})};
+        const file:VideoFile={url:stream.url,name:String(h.filename||stream.streamData?.filename||streamFilename(stream)),size:Number(h.videoSize)||aioFileSize(stream)||0,source:'aiostreams-debrid',...(nzb?{nzb:true}:{}),...(external?{proxy:external}:{})};
         if(!(Number.isSafeInteger(file.size)&&file.size>0&&usable(file,hint))){invalidRejected++;continue;}
         if(!hint.filename||!hint.videoSize||!matchesFile(file,hint)){identityRejected++;continue;}
         debrid.push(file);continue;
