@@ -32,6 +32,17 @@ export function normaliseLine(line:string):string {
   return line.replace(/\{[^{}]*\}|<[^<>]+>/g,'').replace(/[؜​-‏‪-‮⁠⁦-⁩﻿]/g,'')
     .replace(/[ً-ٰٟـ]/g,'').replace(/[أإآ]/g,'ا').replace(/\s+/g,' ').trim().toLowerCase();
 }
+/**
+ * Sound and music descriptions ("[ضحكة مكتومة]", "(PANTING)", "♪ music fades ♪") and recap openers ("Previously on…",
+ * "في الحلقات السابقة") repeat across many unrelated films because captioners reuse them, not because they are ads.
+ * They are never learned (prod 2026-12-04: about 20 of 56 learned lines were these, 3 removed from real files).
+ */
+export function isSoundOrRecap(normalised:string):boolean {
+  const line=normalised.replace(/^[-–—\s"'«“]+|["'»”\s]+$/g,'');
+  return /^(\[[^\[\]]*\]|\([^()]*\)|[♪♫][^]*)$/u.test(line)&&!/www\.|https?:|@|\.(com|net|org|ir|ro|me|tv)\b/i.test(line)
+    &&!/\b(by|sub|subs|subtitle[sd]?|translat\w*|sync\w*|team)\b|ترجم|تعديل|توقيت|سحب|تنزيل|تحميل/iu.test(line)
+    ||/^(previously on|في الحلقات السابقة|سابقا في|anteriormente en|précédemment dans|zuvor bei|önceki bölümlerde)/iu.test(line);
+}
 export function wordsOf(line:string):string[] {
   return (line.match(/[\p{L}\p{N}_]{3,}/gu)??[]).filter(w=>!/^\d+$/.test(w));
 }
@@ -70,7 +81,7 @@ export class AdMemory {
     }
     this.titles.delete(title);this.titles.set(title,now);
     for(const line of new Set(candidates.map(normaliseLine))){
-      if(line.length<3||line.length>160||!/\p{L}/u.test(line))continue;
+      if(line.length<3||line.length>160||!/\p{L}/u.test(line)||isSoundOrRecap(line))continue;
       const entry=this.lines.get(line);
       if(entry){if(!entry.t.includes(title)&&entry.t.length<KEEP_TITLES)entry.t.push(title);entry.at=now;}
       else this.lines.set(line,{t:[title],at:now});
@@ -87,7 +98,7 @@ export class AdMemory {
   /** A line seen in MIN_TITLES unrelated titles that holds a word about as rare as the line itself. */
   learned(line:string):boolean {
     const entry=this.lines.get(normaliseLine(line));
-    if(!entry||entry.t.length<MIN_TITLES)return false;
+    if(!entry||entry.t.length<MIN_TITLES||isSoundOrRecap(normaliseLine(line)))return false;
     const n=this.titles.size,seen=entry.t.length;
     return wordsOf(normaliseLine(line)).some(w=>{const c=this.wordTitles(w);return c<=Math.max(seen*2,seen+3)&&c<=n*RARE_SHARE;});
   }

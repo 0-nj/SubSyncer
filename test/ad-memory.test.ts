@@ -102,3 +102,18 @@ describe('ad score', () => {
     expect(stripAds(film('Release group site: ourgroup.xyz')).content).toContain('ourgroup');
   });
 });
+
+describe('sound descriptions and recaps are never learned', () => {
+  let memory: AdMemory;
+  beforeEach(() => { memory = resetAdMemory(); });
+  it('skips [..], (..), ♪ lines and recap openers but still learns bracketed credits', () => {
+    const sounds = ['[ضحكة مكتومة]', '(PANTING)', '- [الهمهمات]', '[somber music playing]', '♪ music fades ♪', '"في الحلقات السابقة..."', 'Previously on Zorblax...'];
+    for (const line of sounds) teach(memory, line, 12);
+    teach(memory, 'Unrelated line', 200, 100);
+    for (const line of sounds) expect(memory.learned(line), line).toBe(false);
+    teach(memory, '[ Subtitles by Zorblaxteam ]', 6, 400);
+    teach(memory, '***MrKosVas***', 6, 600);
+    expect(memory.learned('[ Subtitles by Zorblaxteam ]')).toBe(true);
+    expect(memory.learned('***MrKosVas***')).toBe(true);
+  });
+});
