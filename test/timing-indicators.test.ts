@@ -25,7 +25,7 @@ it('uses origin markers in compact offers and retains providers in source format
    expect(label).toContain('🟡');expect(label).not.toContain('🟢');expect(label).not.toContain('· ·');
   }
  }
- expect(buildWyzieAIResultLabel(false,'en')).toContain('🟡 timing unconfirmed');
+ expect(buildWyzieAIResultLabel(false,'en')).toContain('🟡 unconfirmed');
  expect(buildWyzieAIResultLabel(true,'en','in sync')).toContain('🟢 in sync');
  expect(buildWyzieAIResultLabel(true,'ar','partial match')).toContain('🟡 تطابق جزئي');
  expect(buildWyzieAIResultLabel(true,'en','timing mismatch · different cut')).toContain('🔴 timing mismatch');

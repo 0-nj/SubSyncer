@@ -65,7 +65,7 @@ it('renders Arabic title/quality presets in Arabic while preserving original fil
  const preset=resultFormatPresets.find(p=>p.id==='arabic-title')!;
  expect(preset.locale).toBe('ar');
  const preview=preset.format.replace(/\{(\w+)\}/g,(_,field:string)=>sample.fields[field]!);
- expect(preview).toContain('فيلم توضيحي');expect(preview).toContain('ويب ديل');expect(preview).toContain('2160p');expect(preview).toContain('تمت المزامنة');expect(preview).toContain('٨٠%');expect(preview.replace(/\b\d{3,4}p\b/g,'')).not.toMatch(/[A-Za-z]/);
+ expect(preview).toContain('فيلم توضيحي');expect(preview).toContain('ويب ديل');expect(preview).toContain('2160p');expect(preview).toContain('تمت المزامنة');expect(preview).not.toContain('٨٠%');expect(preview.replace(/\b\d{3,4}p\b/g,'')).not.toMatch(/[A-Za-z]/);
  const c={raw:{id:'one',lang:'ar',url:'',fileName:'Original.2160p.WEB-DL.srt'},parsed:{parser:'none' as const,confidence:0,sdh:false,dub:false},score:0,reasons:[],releaseText:''};
  expect(formatResultLabel(c,0,1,'ar','{filename}')).toBe('Original.2160p.WEB-DL.srt');
 });

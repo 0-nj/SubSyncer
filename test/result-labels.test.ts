@@ -8,13 +8,13 @@ import {timingReady} from '../src/label/timing.js';
 it('uses Arabic descriptions without release titles, IDs, Latin quality labels or parentheses',async()=>{
  const c={...loadConfig({PUBLIC_MODE:'true',LANG_PREF:'ar'}),verify:false,resultLocale:'ar' as const,resultRankTotal:10};
  const result=await runPipeline([{id:'opensubtitles-v3:12345',url:'https://cdn.example/a.srt',lang:'ara',releaseName:'Blue.Film.2026.1080p.WEB-DL'}],{},c);
- const label=result.subtitles[0]!.label!;expect(label).toContain('٠١. العربية');expect(label).toContain('توقيت غير مؤكد');expect(label).not.toContain('ويب ديل');expect(label).not.toContain('فل اتش دي');expect(label).not.toMatch(/[A-Za-z()]/);
+ const label=result.subtitles[0]!.label!;expect(label).toContain('٠١. العربية');expect(label).toContain('🟡 غير مؤكد');expect(label).not.toContain('ويب ديل');expect(label).not.toContain('فل اتش دي');expect(label).not.toMatch(/[A-Za-z()]/);
  const ai=buildAIResultLabel('openrouter','Blue.Film.1080p.WEB-DL','ar',8,10);expect(ai).toContain('٠٩. العربية');expect(ai).toContain('ترجمة آلية');expect(ai).toContain('OpenRouter');expect(ai.replace('OpenRouter','')).not.toMatch(/[A-Za-z()]/);expect([ai,label].sort()).toEqual([label,ai]);
 });
 it('retains the English movie title while removing opaque provider and IMDb IDs',async()=>{
  const c={...loadConfig({PUBLIC_MODE:'true',LANG_PREF:'ar'}),verify:false,resultLocale:'en' as const};
  const result=await runPipeline([{id:'subsource:12345',url:'https://cdn.example/a.srt',lang:'ara',title:'tt123',releaseName:'1080p.WEB-DL'}],{},c,{mediaTitle:'Blue Film'});
- const label=result.subtitles[0]!.label!;expect(label).toContain('Blue Film');expect(label).not.toContain('tt123');expect(label).not.toContain('subsource:12345');expect(label).toContain('timing unconfirmed');
+ const label=result.subtitles[0]!.label!;expect(label).toContain('Blue Film');expect(label).not.toContain('tt123');expect(label).not.toContain('subsource:12345');expect(label).toContain('🟡 unconfirmed');
 });
 
 it('uses only processing and anchored timing in Arabic client labels',async()=>{
@@ -22,7 +22,7 @@ it('uses only processing and anchored timing in Arabic client labels',async()=>{
  const candidate={raw:{id:'one',lang:'ara',url:'https://cdn.example/a.srt'},releaseText:'Show.S01E01.1080p.WEB-DL',parsed:{parser:'none' as const,confidence:0,sdh:false,dub:false,source:'web-dl',resolution:'1080p'},score:1,reasons:['episode match'],verification:{ok:true,status:200,agreement:.9,timingAnchored:true,timingSource:'embedded' as const,rate:1,offset:2.8}};
  expect(buildRowLabel(candidate,0,1,'ar')).toContain('توقيت مؤكد +٢.٨');
  expect(buildRowLabel(candidate,0,1,'ar')).not.toMatch(/تطابق الحلقة|ويب ديل|فل اتش دي/);
- expect(buildRowLabel({...candidate,verification:{...candidate.verification,timingAnchored:false}},0,1,'ar')).toContain('توقيت غير مؤكد');
+ expect(buildRowLabel({...candidate,verification:{...candidate.verification,timingAnchored:false}},0,1,'ar')).toContain('🟡 غير مؤكد');
  expect(buildRowLabel({...candidate,reasons:['timing corrected'],verification:{...candidate.verification,rate:25/24}},0,1,'ar')).toContain('تم إصلاح الانحراف');
 });
 it('distinguishes absent details, deferred checks and cut mismatches in both languages',()=>{

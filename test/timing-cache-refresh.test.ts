@@ -32,7 +32,7 @@ it('refreshes an unconfirmed list immediately when background video confirmation
  const url='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/subtitles/movie/tt43/videoHash='+hint.videoHash+'.json';
  const fetchRows=async()=>{const response=await fetch(url);expect(response.status).toBe(200);return await response.json() as {subtitles:Array<{id:string}>};};
  try {
-  const first=await fetchRows();expect(first.subtitles).toHaveLength(1);expect(first.subtitles[0]!.id).toContain('timing unconfirmed');
+  const first=await fetchRows();expect(first.subtitles).toHaveLength(1);expect(first.subtitles[0]!.id).toContain('🟡 unconfirmed');
   ready=true;
   const confirmed=await fetchRows();expect(confirmed.subtitles).toHaveLength(1);expect(confirmed.subtitles[0]!.id).toContain('in sync');
   expect(vi.mocked(fetchForRequest)).toHaveBeenCalledTimes(4);expect(prepare).toHaveBeenCalledTimes(1);
@@ -58,7 +58,7 @@ it('expires the unconfirmed list promptly after a temporary timing failure',asyn
  const server=createServer(createApp(base,{providers,ai}));await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
  const url='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/subtitles/movie/tt44/videoHash='+hint.videoHash+'.json';
  try{
-  const first=await fetch(url).then(r=>r.json()) as {subtitles:Array<{id:string}>};expect(first.subtitles[0]!.id).toContain('timing unconfirmed');
+  const first=await fetch(url).then(r=>r.json()) as {subtitles:Array<{id:string}>};expect(first.subtitles[0]!.id).toContain('🟡 unconfirmed');
   await new Promise(r=>setTimeout(r,50));
   const second=await fetch(url).then(r=>r.json()) as {subtitles:Array<{id:string}>};expect(second.subtitles[0]!.id).toContain('in sync');expect(prepare).toHaveBeenCalledTimes(2);
  }finally{vi.restoreAllMocks();await new Promise<void>(r=>server.close(()=>r()));}

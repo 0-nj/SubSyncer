@@ -251,3 +251,63 @@ export function validAioTemplate(template: string): boolean {
   }
   return true;
 }
+
+/** Old-style fields a simple format may use ({rank} {language} …). */
+export const SIMPLE_FIELDS = ['rank', 'language', 'title', 'filename', 'source', 'quality', 'sync', 'percent'] as const;
+export type FormatProblem = { code: 'empty' | 'tooLong' | 'lineBreak' | 'extraClose' | 'unclosed' | 'unknownVariable' | 'unknownTool' | 'unknownSection' | 'unknownField' | 'noField'; detail?: string };
+/** What is wrong with a custom result format, or undefined when setup can save it. Self-contained (lists passed in):
+ *  the setup page embeds this same function, so the page and the server give the same answer. */
+export function formatProblem(format: string, variables: readonly string[], tools: readonly string[], fields: readonly string[]): FormatProblem | undefined {
+  const f = format.trim();
+  if (!f) return { code: 'empty' };
+  const aio = /\{\s*(?:subtitle|tools)\.|\{\?|::/.test(f), max = aio ? 1000 : 300;
+  if (f.length > max) return { code: 'tooLong', detail: String(max) };
+  if (aio ? /[\u0000-\u0008\u000b-\u001f\u007f]/.test(f) : /[\u0000-\u001f\u007f]/.test(f)) return { code: 'lineBreak' };
+  let depth = 0;
+  for (const ch of f) { if (ch === '{') depth++; else if (ch === '}' && --depth < 0) return { code: 'extraClose' }; }
+  if (depth !== 0) return { code: 'unclosed' };
+  if (aio) {
+    for (const m of f.matchAll(/\{\s*([a-z]+)\.(\w*)/gi)) {
+      const section = m[1]!.toLowerCase(), name = m[2]!;
+      if (section === 'tools') { if (!tools.includes(name)) return { code: 'unknownTool', detail: name }; }
+      else if (section !== 'subtitle') return { code: 'unknownSection', detail: m[1]! };
+      else if (!variables.some(v => v.toLowerCase() === name.toLowerCase())) return { code: 'unknownVariable', detail: name };
+    }
+    return undefined;
+  }
+  for (const m of f.matchAll(/\{([^{}]*)\}/g)) if (!fields.includes(m[1]!)) return { code: 'unknownField', detail: m[1]! };
+  if (!fields.some(k => f.includes('{' + k + '}'))) return { code: 'noField' };
+  return undefined;
+}
+/** The setup messages for each problem; %s is the problem's detail. */
+export const FORMAT_PROBLEM_TEXT: Record<'en' | 'ar', Record<FormatProblem['code'], string>> = {
+  en: {
+    empty: 'The custom format is empty. Write a format, or pick another Result format.',
+    tooLong: 'The format is too long: at most %s characters.',
+    lineBreak: 'Remove the line break or special character. For a new line use {tools.newLine}.',
+    extraClose: 'There is a } without a matching {.',
+    unclosed: 'A { is not closed: add the missing }.',
+    unknownVariable: 'Unknown variable "subtitle.%s". Check its spelling in the formatter guide.',
+    unknownTool: 'Unknown tool "tools.%s". Tools: newLine, removeLine, hideResult.',
+    unknownSection: 'Unknown "%s.". Values start with subtitle. or tools.',
+    unknownField: 'Unknown field "{%s}". Use a field from the formatter guide, e.g. {subtitle.filename}.',
+    noField: 'Add at least one field, e.g. {subtitle.filename}. Plain text alone shows the same line for every subtitle.',
+  },
+  ar: {
+    empty: 'التنسيق المخصص فارغ. اكتب تنسيقًا أو اختر تنسيق نتائج آخر.',
+    tooLong: 'التنسيق طويل جدًا: %s حرف كحد أقصى.',
+    lineBreak: 'احذف فاصل السطر أو الرمز الخاص. لسطر جديد استخدم {tools.newLine}.',
+    extraClose: 'يوجد } بلا { مقابلة.',
+    unclosed: 'يوجد { غير مغلق: أضف } الناقص.',
+    unknownVariable: 'متغير غير معروف "subtitle.%s". تحقق من كتابته في دليل المنسّق.',
+    unknownTool: 'أداة غير معروفة "tools.%s". الأدوات: newLine و removeLine و hideResult.',
+    unknownSection: '"%s." غير معروف. تبدأ القيم بـ subtitle. أو tools.',
+    unknownField: 'حقل غير معروف "{%s}". استخدم حقلًا من دليل المنسّق، مثل {subtitle.filename}.',
+    noField: 'أضف حقلًا واحدًا على الأقل، مثل {subtitle.filename}. النص وحده يُظهر السطر نفسه لكل ترجمة.',
+  },
+};
+/** The English message for a format setup cannot save (server-side check), or undefined. */
+export function formatProblemMessage(format: string): string | undefined {
+  const p = formatProblem(format, SUBTITLE_VARIABLES, FORMAT_TOOLS, SIMPLE_FIELDS);
+  return p && FORMAT_PROBLEM_TEXT.en[p.code].replace('%s', p.detail ?? '');
+}

@@ -10,9 +10,7 @@ export const resultFormatPresets=[
  {id:'arabic-source',en:'Arabic: source, quality and timing',ar:'المصدر والجودة والتوقيت',locale:'ar',format:'{rank}. {source} · {quality} · {sync} · {percent}'},
  {id:'filename',locale:'en',en:'Filename and timing',ar:'اسم الملف والتوقيت',format:'{rank}. {filename} · {sync} · {percent}'},
  {id:'title',locale:'en',en:'Title, quality and timing',ar:'العنوان والجودة والتوقيت',format:'{rank}. {title} · {quality} · {sync} · {percent}'},
- {id:'sync',locale:'en',en:'Timing first',ar:'التوقيت أولًا',format:'{rank}. {sync} · {percent} · {filename}'},
  {id:'arabic-title',en:'Arabic: title, quality and timing',ar:'العنوان والجودة والتوقيت',locale:'ar',format:'{rank}. {title} · {quality} · {sync} · {percent}'},
- {id:'arabic-sync',en:'Arabic: timing first',ar:'التوقيت أولًا',locale:'ar',format:'{rank}. {sync} · {percent} · {title}'},
  {id:'arabic-filename',en:'Arabic: filename and timing',ar:'اسم الملف والتوقيت',locale:'ar',format:'{rank}. {filename} · {sync} · {percent}'},
  {id:'default',en:'Full description',ar:'الوصف الكامل',format:''},
 ];

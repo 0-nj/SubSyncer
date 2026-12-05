@@ -36,36 +36,38 @@ describe('filename match percentage',()=>{
  ])('labels filename similarity when timing cannot be confirmed or safely repaired',verification=>{
   const c={...row,verification};
   const label=buildRowLabel(c,0,1,'en','{sync} · {percent}');
-  expect(label).toContain('85% filename match');expect(label).not.toContain('🟢');
-  expect(buildRowLabel(c,0,1,'en')).toContain('85% filename match');
-  expect(buildRowLabel(c,0,1,'ar','{sync} · تطابق التوقيت {percent}')).toContain('٨٥% تطابق اسم الملف');
+  expect(label).toContain('🟢 85% match');expect(label.split(' · ')[0]).not.toContain('🟢');
+  expect(buildRowLabel(c,0,1,'en')).toContain('🟢 85% match');
+  expect(buildRowLabel(c,0,1,'ar','{sync} · تطابق التوقيت {percent}')).toContain('🟢 ٨٥% تطابق');
   expect(buildRowLabel(c,0,1,'ar','{sync} · تطابق التوقيت {percent}')).not.toContain('تطابق التوقيت ٨٥%');
  });
  it('preserves measured percentages for synced or safely correctable timing',()=>{
   for(const verification of [measured,{...measured,offset:2,maxMovement:2}]){
-   expect(buildRowLabel({...row,verification},0,1,'en','{percent}')).toBe('80%');
+   // Presets show no timing percent (2026-12-05); custom templates still read it from {subtitle.percent}.
+   expect(buildRowLabel({...row,verification},0,1,'en','{percent}')).toBe('');
+   expect(buildRowLabel({...row,verification},0,1,'en','{subtitle.percent}%')).toBe('80%');
   }
  });
  it('supports zero similarity and keeps unknown fields empty without a filename',()=>{
-  expect(buildRowLabel({...row,filenameMatch:0},0,1,'en','{percent}')).toBe('0% filename match');
+  expect(buildRowLabel({...row,filenameMatch:0},0,1,'en','{percent}')).toBe('🔴 0% match');
   expect(buildRowLabel({...row,filenameMatch:undefined},0,1,'en','{source} · {percent}')).toBe('SubDL');
  });
  it('renders all presets and previews without calling filename similarity timing agreement',()=>{
   for(const preset of resultFormatPresets.filter(p=>p.format)){
    const label=buildRowLabel(row,0,1,preset.locale==='ar'?'ar':'en',preset.format);
-   expect(label).toContain(preset.locale==='ar'?'٨٥% تطابق اسم الملف':'85% filename match');
+   expect(label).toContain(preset.locale==='ar'?'🟢 ٨٥% تطابق':'🟢 85% match');
    expect(label).not.toContain('تطابق التوقيت');
   }
-  expect(resultFormatExamples().en?.[1]?.fields.percent).toBe('92% filename match');
-  expect(resultFormatExamples().ar?.[1]?.fields.percent).toBe('٩٢% تطابق اسم الملف');
+  expect(resultFormatExamples().en?.[1]?.fields.percent).toBe('🟢 92% match');
+  expect(resultFormatExamples().ar?.[1]?.fields.percent).toBe('🟢 ٩٢% تطابق');
  });
  it('uses request and original subtitle filenames through the actual result pipeline',async()=>{
   const config={...loadConfig({PUBLIC_MODE:'true'}),verify:false,autoShift:false,resultLocale:'en' as const,resultFormat:'{source} · {sync} · {percent}',dropMismatches:false,langPref:['ar']};
   const subs=[row.raw];
   const result=await runPipeline(subs,{filename:video},config);
-  expect(result.subtitles[0]?.label).toContain('100% filename match');
+  expect(result.subtitles[0]?.label).toContain('🟢 100% match');
   expect(result.subtitles[0]).toHaveProperty('releaseName',row.raw.fileName);
-  expect(result.subtitles[0]?.label).toContain('timing unconfirmed');
+  expect(result.subtitles[0]?.label).toContain('🟡 unconfirmed');
   expect(result.stats.timingReady).toBe(0);
   const unknown=await runPipeline(subs,{},config);
   expect(unknown.subtitles[0]?.label).not.toContain('%');

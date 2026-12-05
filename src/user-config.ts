@@ -18,7 +18,7 @@ import { arabicDialect } from './arabic-dialects.js';
 import { isFetchableUrl } from './net.js';
 import { withIncludedAddons } from './included-sources.js';
 import { resultFormatPresets } from './label/formats.js';
-import { isAioTemplate, validAioTemplate } from './label/aio-format.js';
+import { formatProblemMessage, isAioTemplate, validAioTemplate } from './label/aio-format.js';
 
 export const RESULT_LIMITS = [2, 4, 6, 8, 10] as const;
 export const DEFAULT_RESULT_LIMIT = 6;
@@ -91,13 +91,13 @@ export function validateUserConfig(raw:unknown): UserConfig {
  else if(typeof r.resultFormat==='string'&&isAioTemplate(r.resultFormat)){
   // AIOStreams-style template: up to 1,000 characters, known variables only, braces that close.
   const format=r.resultFormat.trim();
-  if(!validAioTemplate(format))throw Error('Use a valid formatter template (subtitle.* variables, at most 1,000 characters)');
+  if(!validAioTemplate(format))throw Error(formatProblemMessage(format)??'Use a valid formatter template (subtitle.* variables, at most 1,000 characters)');
   c.resultFormat=format;
  }
  else if(r.resultFormat!==undefined){
   if(typeof r.resultFormat!=='string'||r.resultFormat.length>300||/[\r\n\x00-\x1f\x7f]/.test(r.resultFormat))throw Error('Use a result format of at most 300 characters on one line');
   const format=r.resultFormat.trim();
-  if(format && (/[{}]/.test(format.replace(/\{(?:rank|language|title|filename|source|quality|sync|percent)\}/g,'')) || !/\{(?:rank|language|title|filename|source|quality|sync|percent)\}/.test(format)))throw Error('Use supported result format fields');
+  if(format && (/[{}]/.test(format.replace(/\{(?:rank|language|title|filename|source|quality|sync|percent)\}/g,'')) || !/\{(?:rank|language|title|filename|source|quality|sync|percent)\}/.test(format)))throw Error(formatProblemMessage(format)??'Use supported result format fields');
   if(format)c.resultFormat=format;
  }
  if(r.preferSynced!==undefined&&typeof r.preferSynced!=='boolean')throw Error('Invalid synced subtitles setting');

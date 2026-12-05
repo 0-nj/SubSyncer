@@ -7,9 +7,9 @@ const row:Candidate={raw:{id:'one',lang:'ar',url:'https://subs.example/a.srt',so
 const compact='{language} · {sync} · {percent}';
 
 it('marks only AI origin next to the language; human rows keep the template as written',()=>{
- expect(buildRowLabel(row,0,1,'en',compact)).toBe('Arabic · 🟢 sync fixed · 80%');
+ expect(buildRowLabel(row,0,1,'en',compact)).toBe('Arabic · 🟢 sync fixed');
  for(const extra of [{machineTranslated:true},{sharedAi:true,aiProvider:'openrouter'},{wyzieAiCached:true}]){
-  expect(buildRowLabel({...row,raw:{...row.raw,...extra}},0,1,'en',compact)).toBe('Arabic (🤖) · 🟢 sync fixed · 80%');
+  expect(buildRowLabel({...row,raw:{...row.raw,...extra}},0,1,'en',compact)).toBe('Arabic (🤖) · 🟢 sync fixed');
  }
  expect(buildRowLabel({...row,raw:{...row.raw,upstream:'wyzie-subdl'}},0,1,'en',compact)).not.toMatch(/🤖|✍/u);
 });
@@ -25,7 +25,7 @@ it('supports the literal Arabic compact preset and keeps provider formats free o
 it('marks Gemini and OpenRouter offers as AI in compact formats and keeps them unconfirmed',()=>{
  for(const provider of ['gemini','openrouter']){
   const compactLabel=buildAIResultLabel(provider,'Movie','en',0,1,[],compact);
-  expect(compactLabel).toBe('Arabic (🤖) · 🟡 timing unconfirmed');
+  expect(compactLabel).toBe('Arabic (🤖) · 🟡 unconfirmed');
   expect(buildAIResultLabel(provider,'Movie','en',0,1,[],'{source} · {sync}')).not.toContain('🤖');
  }
 });

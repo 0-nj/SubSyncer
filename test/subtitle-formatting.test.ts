@@ -64,10 +64,10 @@ it('enables punctuation for new and existing installs and validates custom field
 });
 it('formats measured percentages and does not invent sync confidence from scores',()=>{
  const c=candidate();
- expect(buildRowLabel(c,0,8,'en','{rank}. {filename} | {sync} | {percent}')).toBe('1. Movie.2160p.WEB-DL.srt | 🟢 in sync | 80%');
- expect(buildRowLabel({...c,score:9999,verification:{...c.verification!,timingAnchored:false}},0,8,'en','{sync} {percent}')).toBe('🟡 timing unconfirmed ?%');
+ expect(buildRowLabel(c,0,8,'en','{rank}. {filename} | {sync} | {percent}')).toBe('1. Movie.2160p.WEB-DL.srt | 🟢 in sync');
+ expect(buildRowLabel({...c,score:9999,verification:{...c.verification!,timingAnchored:false}},0,8,'en','{sync} {percent}')).toBe('🟡 unconfirmed ?%');
  expect(buildRowLabel({...c,verification:{...c.verification!,runnerUp:.7}},0,8,'en','{percent}')).toBe('?%');
- expect(buildRowLabel(c,0,8,'ar','{sync} {percent}')).toBe('🟢 توقيت مؤكد ٨٠%');
+ expect(buildRowLabel(c,0,8,'ar','{sync} {percent}')).toBe('🟢 توقيت مؤكد');
 });
 it('ranks a measured sync above matching resolution, preserving exact-file priority',()=>{
  const synced=candidate('synced'),unconfirmed={...candidate('unconfirmed'),score:150,verification:undefined};
@@ -96,12 +96,12 @@ it('inspects beyond the first display page to discover a better timed release',a
  const result=await runPipeline(rows,{},config,{timingReference:{timeline:times} as any});
  expect(result.stats.inspected).toBe(9);
  expect(result.subtitles[0]!.label).toContain('2160p');
- expect(result.subtitles[0]!.label).toContain('100%');
+ expect(result.subtitles[0]!.label).toContain('🟢 in sync');expect(result.subtitles[0]!.label).not.toContain('100%');
 });
 it('keeps mandatory formatting and unique IDs when custom descriptions omit rank',async()=>{
  const config={...loadConfig({PUBLIC_MODE:'true',PUBLIC_URL:'https://subs.example'}),verify:false,resultFormat:'{sync}'};
  const result=await runPipeline(['one','two'].map(id=>candidate(id).raw),{},config);
- expect(result.subtitles.map(row=>row.label)).toEqual(['🟡 timing unconfirmed · video details missing','🟡 timing unconfirmed · video details missing']);
+ expect(result.subtitles.map(row=>row.label)).toEqual(['🟡 unconfirmed · video details missing','🟡 unconfirmed · video details missing']);
  expect(new Set(result.subtitles.map(row=>row.id)).size).toBe(2);
  // Arabic is served as written: cleanup and digits, no punctuation moves (no `r`).
  expect(result.subtitles.every(row=>/\/h?u?o?v?dna\//.test(row.url))).toBe(true);
@@ -118,8 +118,8 @@ it('never moves punctuation, for human files or translations',async()=>{
 it.each([' · ', ' | ', ' . '])('omits empty quality fields and their separators (%s)',separator=>{
  const c={...candidate(),raw:{...candidate().raw,source:'subdl'},releaseText:'Movie'};
  const format=['{rank}. {source}','{quality}','{sync}','{percent}'].join(separator);
- expect(buildRowLabel(c,0,10,'en',format)).toBe('01. subdl'+separator+'🟢 in sync'+separator+'80%');
- expect(buildRowLabel({...c,verification:undefined},0,10,'en',format)).toBe('01. subdl'+separator+'🟡 timing unconfirmed');
+ expect(buildRowLabel(c,0,10,'en',format)).toBe('01. subdl'+separator+'🟢 in sync');
+ expect(buildRowLabel({...c,verification:undefined},0,10,'en',format)).toBe('01. subdl'+separator+'🟡 unconfirmed');
 });
 it('cleans leading, consecutive and trailing empty formatter sections',()=>{
  const c={...candidate(),releaseText:'Movie'};

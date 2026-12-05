@@ -38,7 +38,7 @@ describe('AIOStreams-style result formatter', () => {
     expect(validAioTemplate('{subtitle.language')).toBe(false);
     expect(validAioTemplate('{stream.title}')).toBe(false);
     expect(validateUserConfig({ resultFormat: '{subtitle.languageEmoji} {subtitle.language} · {subtitle.percent::exists["{subtitle.percent}%"||"?"]}' }).resultFormat).toContain('subtitle.languageEmoji');
-    expect(() => validateUserConfig({ resultFormat: '{subtitle.nope}' })).toThrow('valid formatter template');
+    expect(() => validateUserConfig({ resultFormat: '{subtitle.nope}' })).toThrow('Unknown variable "subtitle.nope"');
   });
   it('formats a real row, and old templates still work', () => {
     const c: Candidate = { raw: { id: 'x', lang: 'fr', url: '', fileName: 'Movie.2024.1080p.WEB-DL.srt', source: 'SubDL' }, parsed: { sdh: false, dub: false, parser: 'none', confidence: 0 }, releaseText: 'Movie.2024.1080p.WEB-DL', score: 0, reasons: [] };

@@ -24,8 +24,8 @@ it.each(['en','ar'] as const)('does not confirm or correct agreeing release-matc
  ],extras,{...config,resultLocale},{timingStatus:'timeout'});
  expect(result.subtitles.length).toBeGreaterThan(0);expect(result.stats.timingReady).toBe(0);
  for(const row of result.subtitles){
-  expect(row.label).toContain(resultLocale==='ar'?'توقيت غير مؤكد':'timing unconfirmed');
-  expect(row.label).not.toContain('🟢');
+  expect(row.label).toContain(resultLocale==='ar'?'🟡 غير مؤكد':'🟡 unconfirmed');
+  expect(row.label).not.toMatch(/🟢 (?:in sync|sync fixed|drift fixed|timing match)/);
   const shift=parseShiftPath(new URL(row.url).pathname);
   if(shift){expect(shift.offset).toBe(0);expect(shift.rate).toBe(1);}
  }
@@ -37,7 +37,7 @@ it.each(['release','identity',undefined] as const)('rejects stale confidence and
  expect(timingReady(verification,true)).toBe(false);expect(partialTiming(verification)).toBe(false);expect(timingPercent(verification)).toBe('?%');
  for(const locale of ['en','ar'] as const){
   expect(formatResultLabel(candidate,0,1,locale,'{sync}')).toContain('🟡');
-  expect(buildRowLabel(candidate,0,1,locale)).not.toContain('🟢');
+  expect(buildRowLabel(candidate,0,1,locale)).not.toMatch(/🟢 (?:in sync|sync fixed|drift fixed|timing match)/);
  }
 });
 

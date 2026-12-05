@@ -48,7 +48,7 @@ for(const offset of [0,3])it(`shows only measured ${offset?'correctable':'in-syn
 it('retains unconfirmed results when no trusted timing reference exists',async()=>{
  const result=await runPipeline(rows,{}, {...config,preferSynced:true},{localSubtitles:new Map(rows.map(row=>[row.url,body(0,row.id==='good'?'حوار عربي':'نص آخر')])),deferTiming:true,onSelection:()=>undefined});
  expect(result.subtitles).toHaveLength(2);expect(result.readyUrls).toHaveLength(0);
- expect(result.subtitles.every(row=>row.label?.startsWith('🟡 timing unconfirmed'))).toBe(true);
+ expect(result.subtitles.every(row=>row.label?.startsWith('🟡 unconfirmed'))).toBe(true);
 });
 
 it('offers 4, 6 and 8 total results with a default of 6 and normalizes retired choices',()=>{

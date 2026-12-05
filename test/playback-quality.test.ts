@@ -58,7 +58,7 @@ describe('usable subtitle results', () => {
     expect(arabicTracks[0]!.label).toMatch(/^١\./);
     expect(arabicTracks[0]!.label).not.toContain('ويب ديل');
     expect(arabicTracks[0]!.id).toBe(arabicTracks[0]!.label);
-    expect(arabicTracks[0]!.id).toContain('توقيت غير مؤكد');
+    expect(arabicTracks[0]!.id).toContain('🟡 غير مؤكد');
   });
   it('returns a standard language code without detailed labels when details are disabled', async () => {
     mockNetwork( async () => new Response(srt()));

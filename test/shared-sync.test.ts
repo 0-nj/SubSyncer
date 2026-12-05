@@ -40,7 +40,7 @@ it('ranks exact-video SubSyncer Sync with ordinary subtitles and preserves verif
  const library=new SharedSyncLibrary();share(library,input);const shared=library.shared(config(),{id:input.mediaId,type:'series'},input.videoHash);
  const network=vi.fn(async()=>{throw Error('No remote download needed');});mockNetwork(network);
  const result=await runPipeline([...shared.subtitles,{id:'native',lang:'ara',url:'https://cdn.example/native.srt',releaseName:input.release}],{videoHash:input.videoHash},{...config(),verify:false,maxResults:1,resultLocale:'en'},{localSubtitles:shared.localSubtitles,season:1,episode:1});
- expect(result.subtitles).toHaveLength(1);expect(result.subtitles[0]!.label).toContain('SubSyncer Sync');expect(result.subtitles[0]!.label).toContain('sync fixed');expect(result.subtitles[0]!.label).toContain('100%');expect(network).not.toHaveBeenCalled();
+ expect(result.subtitles).toHaveLength(1);expect(result.subtitles[0]!.label).toContain('SubSyncer Sync');expect(result.subtitles[0]!.label).toContain('sync fixed');expect(result.subtitles[0]!.label).not.toContain('%');expect(network).not.toHaveBeenCalled();
 });
 it('keeps separate hashes at the same resolution and accepts SD and unknown quality',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'subsyncer-hash-slots-'));dirs.push(dir);const library=new SharedSyncLibrary(dir);

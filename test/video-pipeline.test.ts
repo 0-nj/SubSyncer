@@ -74,7 +74,7 @@ it('repairs the dense SubtitleCat release using real embedded intervals and repo
  mockNetwork(async()=>new Response(content));
  const result=await runPipeline([{id:'subtitle-cat',lang:'ara',url:'https://cdn.example/dense.srt',source:'SubtitleCat'}],{}, {...config(),resultLocale:'en',resultFormat:'{source} · {sync} · {percent}'},{timingReference:{...reference,timeline:fixture.reference.map(c=>c.start),cues:fixture.reference}});
  expect(result.subtitles).toHaveLength(1);
- expect(result.subtitles[0]!.label).toContain('sync fixed · 100%');
+ expect(result.subtitles[0]!.label).toContain('🟢 sync fixed');expect(result.subtitles[0]!.label).not.toContain('100%');
  expect(parseShiftPath(new URL(result.subtitles[0]!.url).pathname)?.offset).toBeCloseTo(-5.44,1);
 });
 

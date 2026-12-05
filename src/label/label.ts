@@ -74,7 +74,17 @@ function timingDisplay(description:string,locale:string,guess=false):string {
  // Timed from a TorBox file guessed for an app that named none: orange, and says so.
  if(green&&guess)return '🟠 '+localize(description,locale)+(locale==='ar'?' (ملف TorBox مُخمَّن)':' ('+phrase('TorBox file guessed',locale)+')');
  const indicator=description.startsWith('timing mismatch')?'🔴':green?'🟢':'🟡';
- return indicator+' '+localize(description,locale);
+ // Shown as plain "unconfirmed" (2026-12-05); the description itself keeps its full name.
+ return indicator+' '+localize(description.replace(/^timing unconfirmed/,'unconfirmed'),locale);
+}
+/** Filename match colour: 0–35 red, 36–60 yellow, 61–79 orange, 80–100 green. */
+export function matchDot(n:number):string{return n<=35?'🔴':n<=60?'🟡':n<80?'🟠':'🟢';}
+/** "🟢 92% match" for rows timed by filename only; undefined when timing was measured (presets show no timing percent). */
+function filenameMatchText(c:Candidate,locale:string):string|undefined{
+ const percent=resultPercent(c);if(!percent.filename)return undefined;
+ const n=Number(/^(\d{1,3})%/.exec(percent.text)?.[1]);if(!Number.isFinite(n))return undefined;
+ const text=locale==='en'?n+'% match':locale==='ar'?localize(n+'% ',locale)+'تطابق':localize(n+'% filename match',locale);
+ return matchDot(n)+' '+text;
 }
 
 /** Row text, e.g. `English · Erai-raws · exact file match` or `English · SDH · +2.5s`. */
@@ -147,7 +157,7 @@ function resultPercent(c:Candidate):{text:string;filename:boolean} {
 }
 export function buildRowLabel(c:Candidate,index:number,total:number,locale:string='en',format?:string):string {
   const percent=resultPercent(c);
-  if(c.raw.wyzieAiCached===true&&!format)return buildWyzieAIResultLabel(true,locale,timingDescription(c),index,total)+(percent.text==='?%'?'':' · '+localize(percent.text+(percent.filename?'':' timing match'),locale));
+  if(c.raw.wyzieAiCached===true&&!format)return buildWyzieAIResultLabel(true,locale,timingDescription(c),index,total)+((m=>m?' · '+m:'')(filenameMatchText(c,locale)));
   if(format)return formatResultLabel(c,index,total,locale,format);
   const notes:string[]=[];
   const provider=c.raw.sharedAi===true&&['gemini','openrouter'].includes(String(c.raw.aiProvider))?String(c.raw.aiProvider):undefined;
@@ -159,14 +169,14 @@ export function buildRowLabel(c:Candidate,index:number,total:number,locale:strin
   else notes.push(timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true));
   if(c.reasons.includes('timing corrected')&&timingReady(c.verification,true)&&c.verification?.offset!==undefined&&Math.abs(c.verification.offset)>=.1)notes.push(`${c.verification.offset>0?'+':''}${c.verification.offset.toFixed(1)}s`);
   if(c.verification?.timingSource==='embedded'&&(c.reasons.includes('timing corrected')||timingNote(c)==='in sync'))notes.push(c.verification.speechTiming===true?'synced by audio':'video timing reference');
-  if(percent.text!=='?%')notes.push(percent.text+(percent.filename?'':' timing match'));
-  if(c.raw.sharedSync===true)return [rankPrefix(index,total,locale)+' SubSyncer Sync',...(c.raw.syncResolution==='unknown'?[locale==='ar'?'غير معروف':phrase('Unknown',locale)]:qualityParts(c.releaseText,c.parsed.source,c.parsed.resolution).map(q=>locale==='ar'?arabicQuality(q):q)),...notes.map(note=>localize(note,locale))].join(' · ');
-  if(provider){const release=String(c.raw.releaseName||c.raw.title||c.releaseText||'unknown release');return [rankPrefix(index,total,locale)+' SubSyncer AI',locale==='ar'?'ترجمة آلية':provider==='gemini'?'Gemini':'OpenRouter',locale==='ar'?undefined:release==='unknown release'?localize(release,locale):release,...notes.map(note=>localize(note,locale))].filter(Boolean).join(' · ');}
+  const match=filenameMatchText(c,locale);
+  if(c.raw.sharedSync===true)return [rankPrefix(index,total,locale)+' SubSyncer Sync',...(c.raw.syncResolution==='unknown'?[locale==='ar'?'غير معروف':phrase('Unknown',locale)]:qualityParts(c.releaseText,c.parsed.source,c.parsed.resolution).map(q=>locale==='ar'?arabicQuality(q):q)),...notes.map(note=>localize(note,locale)),...(match?[match]:[])].join(' · ');
+  if(provider){const release=String(c.raw.releaseName||c.raw.title||c.releaseText||'unknown release');return [rankPrefix(index,total,locale)+' SubSyncer AI',locale==='ar'?'ترجمة آلية':provider==='gemini'?'Gemini':'OpenRouter',locale==='ar'?undefined:release==='unknown release'?localize(release,locale):release,...notes.map(note=>localize(note,locale)),match].filter(Boolean).join(' · ');}
   const quality=qualityParts(c.releaseText,c.parsed.source,c.parsed.resolution);
-  if(locale==='ar')return [rankPrefix(index,total,locale)+' '+displayLanguage(c.raw.lang,'ar'),...notes.map(note=>localize(note,locale))].join(' · ');
+  if(locale==='ar')return [rankPrefix(index,total,locale)+' '+displayLanguage(c.raw.lang,'ar'),...notes.map(note=>localize(note,locale)),...(match?[match]:[])].join(' · ');
   const names=[c.raw.title,c.releaseText!==c.raw.id?c.parsed.title:undefined,c.raw.releaseName];
   const title=names.find(n=>typeof n==='string'&&n.trim()&&!/^(tt\d+(?::\d+:\d+)?|[\w-]+:\d+|[a-f0-9]{20,64})$/i.test(n.trim()))||localize('unknown release',locale);
-  return [rankPrefix(index,total,locale)+' '+title,...quality,...notes.map(note=>localize(note,locale))].join(' . ');
+  return [rankPrefix(index,total,locale)+' '+title,...quality,...notes.map(note=>localize(note,locale)),...(match?[match]:[])].join(' . ');
 }
 
 /** One phrase in the description language; English when the language has none. */
@@ -213,7 +223,7 @@ function formatterData(c:Candidate,fields:Record<string,string>,percent:{text:st
  return {rank:fields.rank,total:fields.total,language:fields.language,languageCode:canonicalLanguage(c.raw.lang),languageEmoji:languageFlag(c.raw.lang),
   title:c.raw.title||c.parsed.title?fields.title:undefined,filename:fields.filename||undefined,source,provider:source,
   quality:fields.quality||undefined,resolution:c.parsed.resolution||undefined,sync:fields.sync,synced:timingReady(c.verification,true),
-  percent:!percent.filename&&Number.isFinite(number)?number:undefined,percentText:percent.text==='?%'?undefined:fields.percent,
+  percent:!percent.filename&&Number.isFinite(number)?number:undefined,percentText:percent.text==='?%'?undefined:fields.percentText,
   filenameMatch:nameMatch,ai:c.raw.machineTranslated===true||c.raw.sharedAi===true||c.raw.wyzieAiCached===true||c.raw.providerAi===true,
   hearingImpaired:c.parsed.sdh===true||c.raw.hearingImpaired===true,hashMatch:c.raw.moviehash===true||typeof c.raw.moviehash==='string',audioSync:c.verification?.speechTiming===true&&timingReady(c.verification,true)};
 }
@@ -232,7 +242,9 @@ function resultFields(c:Candidate,index:number,total:number,locale:string):Recor
   source:String(c.raw.upstream||c.raw.source||localize('unknown release',locale)),
   quality:c.raw.sharedSync===true&&c.raw.syncResolution==='unknown'?(locale==='ar'?'غير معروف':phrase('Unknown',locale)):qualityParts(c.releaseText,c.parsed.source,c.parsed.resolution).map(value=>locale==='ar'?arabicQuality(value):value).join(' '),
   sync:timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true),
-  percent:localize(percent.text,locale),
+  // Presets' {percent}: filename match only ("🟢 92% match"); timing percent only through custom {subtitle.percent}/{subtitle.percentText}.
+  percent:filenameMatchText(c,locale)??(percent.text==='?%'?localize('?%',locale):''),
+  percentText:percent.filename?(filenameMatchText(c,locale)?.replace(/^\S+ /,'')??localize('?%',locale)):localize(percent.text==='?%'?'?%':percent.text+' timing match',locale),
  };
 }
 export function formatResultLabel(c:Candidate,index:number,total:number,locale:string,format:string,includeOrigin=true):string {
