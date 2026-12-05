@@ -68,6 +68,25 @@ export function sameName(a:string,b:string):boolean{
   const words=(s:string)=>s.replace(VIDEO_EXTENSION,'').replace(/[\s._]+/g,' ').trim();
   return words(x)===words(y);
 }
+/** The AIOStreams Usenet row last matched to a played file, per AIOStreams link, title and file name. AIOStreams' answers
+ *  differ between queries (other indexers, the library row present one time and missing the next: 1 of 3 identical
+ *  requests, 2026-12-05), so a row once found keeps the file findable for a few hours. */
+const PLAYED_MS=6*3600_000,MAX_PLAYED=2000;
+const playedRows=new Map<string,{file:VideoFile;library:boolean;expires:number}>();
+const playedKey=(manifest:string,type:string,id:string,filename:string)=>hash(JSON.stringify(['aio-played-v1',manifest,type,id,basename(filename).replace(VIDEO_EXTENSION,'').replace(/[\s._]+/g,' ').trim()]));
+function rememberPlayed(key:string,file:VideoFile,library:boolean):void{
+ const old=playedRows.get(key);
+ // A library row is the file actually played; a plain same-name row never replaces it.
+ if(old&&old.library&&!library&&old.expires>Date.now())return;
+ playedRows.delete(key);playedRows.set(key,{file,library,expires:Date.now()+PLAYED_MS});
+ while(playedRows.size>MAX_PLAYED)playedRows.delete(playedRows.keys().next().value!);
+}
+function recalledPlayed(key:string):{file:VideoFile;library:boolean}|undefined{
+ const row=playedRows.get(key);if(!row)return;
+ if(row.expires<=Date.now()){playedRows.delete(key);return;}
+ return row;
+}
+export function clearPlayedRows():void{playedRows.clear();}
 /** Some HTTP addons put the exact basename in display metadata instead of behaviorHints. */
 function streamFilename(stream:any):string {
  try{const path=decodeURIComponent(new URL(stream.url).pathname.split('/').at(-1)||'');if(/\.(mkv|mp4|m4v|webm)$/i.test(path))return path;}catch{}
@@ -418,7 +437,13 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
       found.push(file);
     }
     // A file just played is in the AIOStreams library: that row is the one, even when other NZBs share its name.
-    const pick=inLibrary.length===1?inLibrary[0]:!inLibrary.length&&usenet.length===1?usenet[0]:undefined;
+    // This answer may lack it (AIOStreams answers differ between queries): the row matched earlier for this file stands in,
+    // and a remembered library row is preferred over a plain same-name row, which may be another post of the release.
+    const playedAt=aio&&hint.filename?playedKey(manifest,type,id,hint.filename):undefined,recalled=playedAt?recalledPlayed(playedAt):undefined;
+    const fresh=inLibrary.length===1?inLibrary[0]:!inLibrary.length&&usenet.length===1?usenet[0]:undefined;
+    const pick=inLibrary.length===1?inLibrary[0]:recalled?.library?recalled.file:fresh??(!usenet.length&&!inLibrary.length?recalled?.file:undefined);
+    if(playedAt&&fresh)rememberPlayed(playedAt,fresh,inLibrary.length===1);
+    if(pick&&pick!==fresh)options.onDiagnostic?.({event:'video_timing_discovery',stage:'discovery',source:'aiostreams-usenet',operation:recalled?.library?'remembered_library_row':'remembered_row',candidates:1});
     if(pick)found.push(pick);else usenetAmbiguous=usenet.length+inLibrary.length;
     // Same name and size from several torrents is one file: open one row only (each playback link adds its torrent).
     if(debrid.length&&!pick)found.push(debrid[0]!);
