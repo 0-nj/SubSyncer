@@ -176,14 +176,26 @@ describe('audio sync in the timing service',()=>{
   const listen=vi.fn(async(_r:unknown,_u:string,_s:number,_d:number,options:{points?:number[]})=>options.points?extra:speech),s=service(listen,join(state,'cache-dense'));
   expect(await s.reference(config(),hint,'series','tt1:1:3')).toBeNull();
   await vi.waitFor(async()=>expect(await s.reference(config(),hint,'series','tt1:1:3')).toMatchObject({method:'audio'}));
-  expect(s.densifyAudio(config(),hint,'tt1:1:3')).toBe(true);
+  expect(s.densifyAudio(config(),hint,'series','tt1:1:3')).toBe(true);
   await vi.waitFor(async()=>expect((await s.reference(config(),hint,'series','tt1:1:3'))?.speech).toMatchObject({dense:true}));
   const ref=(await s.reference(config(),hint,'series','tt1:1:3'))!;
   expect(listen).toHaveBeenCalledTimes(2);
   expect(listen.mock.calls[1]![4]).toMatchObject({points:expect.arrayContaining([.06,.94]),maxWindowSeconds:20});
   expect(ref.speech!.windows).toHaveLength(5);expect(ref.speech!.onsets).toHaveLength(36);expect(ref.timeline).toEqual(ref.speech!.onsets);
   // Once per video: a dense timing is never read again.
-  expect(s.densifyAudio(config(),hint,'tt1:1:3')).toBe(false);
+  expect(s.densifyAudio(config(),hint,'series','tt1:1:3')).toBe(false);
+ });
+ it('after a restart, finds the file again for the extra windows',async()=>{
+  process.env.AUDIO_SYNC='true';
+  const extra={windows:[[250,270]] as Array<[number,number]>,onsets:[251,255,260],duration:900};
+  const listen=vi.fn(async(_r:unknown,_u:string,_s:number,_d:number,options:{points?:number[]})=>options.points?extra:speech),dir=join(state,'cache-restart');
+  const first=service(listen,dir);
+  expect(await first.reference(config(),hint,'series','tt1:1:4')).toBeNull();
+  await vi.waitFor(async()=>expect(await first.reference(config(),hint,'series','tt1:1:4')).toMatchObject({method:'audio'}));
+  const restarted=service(listen,dir);
+  expect(restarted.densifyAudio(config(),hint,'series','tt1:1:4')).toBe(true);
+  await vi.waitFor(async()=>expect((await restarted.reference(config(),hint,'series','tt1:1:4'))?.speech).toMatchObject({dense:true}));
+  expect((await restarted.reference(config(),hint,'series','tt1:1:4'))!.speech!.onsets).toHaveLength(33);
  });
  it('does not listen when audio sync is off',async()=>{
   const listen=vi.fn(async()=>speech),s=service(listen,join(state,'cache-off'));

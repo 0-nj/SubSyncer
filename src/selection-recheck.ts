@@ -166,7 +166,7 @@ export class SelectionRecheck {
       }
      }
     }
-    if(needsMore&&result.timingStatus!=='confirmed'&&result.timingStatus!=='corrected')this.timing.densifyAudio(config,prepared.extras,row.mediaId);
+    if(needsMore&&result.timingStatus!=='confirmed'&&result.timingStatus!=='corrected')this.timing.densifyAudio(config,prepared.extras,row.type,row.mediaId);
    }
    return {body:JSON.stringify(result),ttlMs:reference||english?3600000:1000};
   },{deadline:selectionDeadline}));
