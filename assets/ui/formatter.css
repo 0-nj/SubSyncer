@@ -15,7 +15,4 @@
 .fmt-label{display:block;margin-bottom:6px;font-weight:600}
 .fmt-result pre{margin:0;font:inherit;font-weight:600;white-space:pre-wrap;word-break:break-word}
 .fmt-result em{color:var(--muted)}
-.fmt-list{margin:0;padding:20px 24px 20px 44px;border-radius:20px;background:var(--panel);line-height:1.7}
-:root[dir=rtl] .fmt-list{padding:20px 44px 20px 24px}
-.fmt-list code{padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--ink) 8%,transparent);font-size:13.5px}
 @media (max-width:600px){.fmt-table td,.fmt-table th{padding:12px 14px}.fmt-table td:first-child{min-width:170px}}
