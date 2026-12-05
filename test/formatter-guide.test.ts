@@ -33,7 +33,9 @@ describe('formatter guide', () => {
     expect(text).toContain('subtitle.filenameMatch');
     expect(text).toContain('{tools.hideResult}');
     expect(formatterGuidePage()).toContain('data-locale="ar"');
-    expect(formatterGuidePage()).not.toContain('aiostreams.org');
+    expect(formatterGuidePage()).not.toMatch(/aiostreams/i);
+    expect(formatterGuideText()).not.toMatch(/aiostreams/i);
+    expect(formatterGuideText().indexOf('Instructions for the AI')).toBeLessThan(formatterGuideText().indexOf('## Syntax'));
   });
   it('serves the page and the plain text', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'subsyncer-fmt-')); dirs.push(dir);
