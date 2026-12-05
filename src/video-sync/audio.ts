@@ -9,6 +9,9 @@ import {detectSpeech,pcmFromS16,SPEECH_RATE} from './speech.js';
 export const AUDIO_WINDOW_SECONDS=30;
 /** First pass, then, when it heard too few voices (music, fights, silence), windows in between. */
 export const AUDIO_FIRST_POINTS=[.1,.26,.42,.58,.74,.9],AUDIO_MORE_POINTS=[.18,.34,.5,.66,.82];
+/** Extra windows between the first two passes, read once when the voices hint at step-wise drift (verify/speech-timing.ts):
+ *  85 voices could not tell The Rainmaker S01E10's ad-break steps from chance, 152 could. */
+export const AUDIO_DENSE_POINTS=[.06,.14,.22,.3,.38,.46,.54,.62,.7,.78,.86,.94],AUDIO_DENSE_SECONDS=20;
 /** A big file whose 30-second windows do not fit the byte budget gets shorter windows, but none shorter than this. */
 export const AUDIO_MIN_WINDOW_SECONDS=10;
 /** Windows read at the same time. */
@@ -21,6 +24,7 @@ export interface SpeechReference {
  /** Audio actually heard, as [start, end] in seconds of the video. */windows:Array<[number,number]>;
  /** Seconds of the video where a voice starts after a pause, sorted. */onsets:number[];
  duration:number;
+ /** The extra windows (AUDIO_DENSE_POINTS) were read: no more are asked for. */dense?:boolean;
  /** Windows started and windows that gave audio, for the log (a failed read is skipped silently). */tried?:number;heardWindows?:number;
 }
 export interface AudioOptions {
@@ -28,6 +32,8 @@ export interface AudioOptions {
  budgetBytes?:number;onBudget?:(estimatedBytes:number,durationSeconds:number)=>void;
  chunkBytes?:number;signal?:AbortSignal;
  /** Called once with windows started, windows heard and voices found. */onWindows?:(tried:number,heard:number,voices:number)=>void;
+ /** Only these points of the video, windows at most this long (the extra pass); otherwise the first and second passes. */
+ points?:number[];maxWindowSeconds?:number;
 }
 /** Bytes `windows` audio windows need at this file's average bitrate (audio is interleaved with the video). */
 export function estimateAudioBytes(size:number,durationSeconds:number,windows:number,seconds=AUDIO_WINDOW_SECONDS):number{
@@ -77,8 +83,8 @@ export async function sampleSpeech(reader:Pick<VideoReader,'read'|'remainingByte
   const stream=streams.find((s:any)=>s?.disposition?.default===1)??streams[0];
   if(!Number.isSafeInteger(stream?.index))return null;
   // A high-bitrate file (a remux): shorter windows rather than none.
-  const firstSeconds=windowSecondsFor(size,duration,AUDIO_FIRST_POINTS.length,options.budgetBytes);
-  if(!firstSeconds){options.onBudget?.(estimateAudioBytes(size,duration,AUDIO_FIRST_POINTS.length,AUDIO_MIN_WINDOW_SECONDS),duration);return null;}
+  const firstPoints=options.points??AUDIO_FIRST_POINTS,firstSeconds=windowSecondsFor(size,duration,firstPoints.length,options.budgetBytes);
+  if(!firstSeconds){options.onBudget?.(estimateAudioBytes(size,duration,firstPoints.length,AUDIO_MIN_WINDOW_SECONDS),duration);return null;}
   const windows:Array<[number,number]>=[],onsets:number[]=[];let tried=0;
   const listen=async(points:number[],seconds:number)=>{
    // A few windows at once: the reads, not the speech model, take the time (one by one, a remux took 160 s).
@@ -99,9 +105,12 @@ export async function sampleSpeech(reader:Pick<VideoReader,'read'|'remainingByte
    };
    await Promise.all(Array.from({length:Math.min(AUDIO_PARALLEL,points.length)},worker));
   };
-  await listen(AUDIO_FIRST_POINTS,firstSeconds);
-  const moreSeconds=windowSecondsFor(size,duration,AUDIO_MORE_POINTS.length,reader.remainingBytes);
-  if(onsets.length<ENOUGH_ONSETS&&moreSeconds)await listen(AUDIO_MORE_POINTS,moreSeconds);
+  if(options.points)await listen(options.points,Math.min(options.maxWindowSeconds??AUDIO_WINDOW_SECONDS,firstSeconds));
+  else{
+   await listen(AUDIO_FIRST_POINTS,firstSeconds);
+   const moreSeconds=windowSecondsFor(size,duration,AUDIO_MORE_POINTS.length,reader.remainingBytes);
+   if(onsets.length<ENOUGH_ONSETS&&moreSeconds)await listen(AUDIO_MORE_POINTS,moreSeconds);
+  }
   windows.sort((a,b)=>a[0]-b[0]);onsets.sort((a,b)=>a-b);
   options.onWindows?.(tried,windows.length,onsets.length);
   return windows.length>=3&&onsets.length>=12?{windows,onsets,duration,tried,heardWindows:windows.length}:null;

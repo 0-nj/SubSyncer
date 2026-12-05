@@ -15,7 +15,7 @@ import {beforeDeadline} from '../search-readiness.js';
 import {videoTimingDeadline} from '../playback-budget.js';
 import {guessTorBoxFile,type GuessOptions} from './guess.js';
 import {audioSync,audioMaxMb,audioDailyGb,audioOnly,homeServer} from '../runtime-settings.js';
-import {sampleSpeech,type SpeechReference} from './audio.js';
+import {sampleSpeech,AUDIO_DENSE_POINTS,AUDIO_DENSE_SECONDS,type SpeechReference} from './audio.js';
 /** `language` (normalized, e.g. en/ar) and `sdh` rank how far a track's timing is trusted; older cached references lack them. */
 export interface VideoTimingTrack {timeline:number[];cues?:CueInterval[];language?:string;sdh?:boolean}
 /** `trusted` only for TorBox-read references; only those may become shared (after a second account agrees) or publish shared syncs.
@@ -100,6 +100,8 @@ export class VideoTimingService {
   private audio:Array<()=>Promise<void>>=[];
   private audioKeys=new Set<string>();
   private audioFailures=new Map<string,number>();
+  /** The file each audio timing was read from, so the extra windows (densifyAudio) read the same file. */
+  private audioSources=new Map<string,{file:VideoFile;origins:string[];expires:number}>();
   private audioRunning=false;
   private audioDay={day:'',bytes:0};
   /** Bytes read today from untrusted sources, per connection scope. */
@@ -470,6 +472,7 @@ export class VideoTimingService {
     if(this.audioDay.bytes>=AUDIO_SYNC.dailyBytes()){skip('read_budget');return false;}
     if(this.audio.length>=AUDIO_SYNC.queue){skip('queue_full');return false;}
     this.audioKeys.add(key);
+    this.rememberAudioSource(key,file,origins);
     this.audio.push(async()=>{
       const started=Date.now(),deadline=started+AUDIO_SYNC.deadlineMs;
       const left=Math.max(1,Math.min(AUDIO_SYNC.maxBytes(),AUDIO_SYNC.dailyBytes()-this.audioDay.bytes));
@@ -489,6 +492,49 @@ export class VideoTimingService {
         const code=(error as {code?:string}).code;
         this.report({event:'video_timing_failure',stage:'audio',mediaId:id,source:file.source,...(code==='hash_mismatch'||code==='no_usable_tracks'||code==='read_budget'?{code,retryable:false}:timingFailure(error)),bytes:estimate??reader.bytesRead,elapsedMs:Date.now()-started,background:true,...windows});
       }finally{reader.close();this.audioDay.bytes+=reader.bytesRead;this.audioKeys.delete(key);}
+    });
+    void this.drainAudio();
+    return true;
+  }
+  private rememberAudioSource(key:string,file:VideoFile,origins:string[]){
+    this.audioSources.delete(key);this.audioSources.set(key,{file,origins,expires:Date.now()+24*3600_000});
+    while(this.audioSources.size>500)this.audioSources.delete(this.audioSources.keys().next().value!);
+  }
+  /** Extra audio windows (AUDIO_DENSE_POINTS) for a video whose voices hint at step-wise drift but are too few to prove it
+   *  (verify/speech-timing.ts): read once, from the file the first windows came from, and added to the same audio timing. */
+  densifyAudio(config:Config,hint:RequestExtras,id:string):boolean{
+    if(!audioSync()||!hint.videoHash)return false;
+    const key=this.scopedKey(config,hint),slot=this.audioKey(config,hint),current=this.shared.get(slot),source=this.audioSources.get(key);
+    if(current?.method!=='audio'||!current.speech||(current.speech as SpeechReference).dense||this.audioKeys.has(key)||!source||source.expires<=Date.now())return false;
+    const file=source.file,skip=(code:TimingFailure['code'])=>this.report({event:'video_timing_failure',stage:'audio',operation:'dense',mediaId:id,source:file.source,code,retryable:false,background:true});
+    const day=new Date().toISOString().slice(0,10);if(this.audioDay.day!==day)this.audioDay={day,bytes:0};
+    if(this.audioDay.bytes>=AUDIO_SYNC.dailyBytes()){skip('read_budget');return false;}
+    if(this.audio.length>=AUDIO_SYNC.queue){skip('queue_full');return false;}
+    this.audioKeys.add(key);
+    this.audio.push(async()=>{
+      const started=Date.now(),deadline=started+AUDIO_SYNC.deadlineMs;
+      const left=Math.max(1,Math.min(AUDIO_SYNC.maxBytes(),AUDIO_SYNC.dailyBytes()-this.audioDay.bytes));
+      const reader=this.reader(file,source.origins,id,()=>'audio',deadline,left,AUDIO_SYNC.deadlineMs);
+      let windows:{tried:number;heard:number;voices:number}|undefined,extra:SpeechReference|null=null;
+      try{
+        const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
+        if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase())throw Object.assign(new Error('hash mismatch'),{code:'hash_mismatch'});
+        extra=await (this.options.speech??sampleSpeech)(reader,head.url,head.size,deadline,{points:AUDIO_DENSE_POINTS,maxWindowSeconds:AUDIO_DENSE_SECONDS,budgetBytes:reader.remainingBytes,chunkBytes:AUDIO_SYNC.chunkBytes,onWindows:(tried,heard,voices)=>{windows={tried,heard,voices};}});
+        if(extra)this.report({event:'video_timing_ready',stage:'audio',operation:'dense',mediaId:id,source:file.source,cues:extra.onsets.length,bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true,...windows});
+        else skip('no_usable_tracks');
+      }catch(error){
+        const code=(error as {code?:string}).code;
+        this.report({event:'video_timing_failure',stage:'audio',operation:'dense',mediaId:id,source:file.source,...(code==='hash_mismatch'?{code,retryable:false}:timingFailure(error)),bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true,...windows});
+      }finally{
+        reader.close();this.audioDay.bytes+=reader.bytesRead;this.audioKeys.delete(key);
+        // Marked dense either way: one extra read per video, never a loop of them.
+        const now=this.shared.get(slot);
+        if(now?.method==='audio'&&now.speech){
+          const speech=now.speech as SpeechReference,add=extra?.windows.length?extra:undefined;
+          const merged:SpeechReference={...speech,dense:true,...(add?{windows:[...speech.windows,...add.windows].sort((a,b)=>a[0]-b[0]).slice(0,32),onsets:[...speech.onsets,...add.onsets].sort((a,b)=>a-b).slice(0,5000)}:{})};
+          this.shared.set(slot,{...now,speech:merged,timeline:merged.onsets,...(add?{bytesRead:(now.bytesRead??0)+reader.bytesRead}:{})});
+        }
+      }
     });
     void this.drainAudio();
     return true;

@@ -130,6 +130,7 @@ export class SelectionRecheck {
    let result:SelectionResult={body:fallback,shareable:false,timingStatus:prepared.status==='timeout'?'timeout':'unconfirmed',offset:row.fallback.offset,rate:row.fallback.rate,cached:!!cached,referenceSource:reference?'embedded':'none'};
    const english=this.external?.peek(row.owner,prepared.extras,row.type,row.mediaId,reference??undefined)??external;
    if(config.verify&&(reference||english)){
+    let needsMore=false;
     const check=(file:SelectionAlternative):SelectionResult=>({...checkFile(file),shareable:file.shareable===true});
     const checkFile=(file:SelectionAlternative):SelectionResult=>{
     const clean=rewriteSubtitle(file.original,{url:originalUrl,offset:0,rate:1,flags:row.fallback.flags});
@@ -137,6 +138,7 @@ export class SelectionRecheck {
     const timingOptions={language:row.language,...(row.originalLanguage?{originalLanguage:row.originalLanguage}:{})};
     const primary=reference?withVideoTiming(inspected.verification,inspected.timeline,inspected.cues,reference,timingOptions):inspected.verification;
     const verification=withExternalTiming(primary,inspected.timeline,inspected.cues,reference??undefined,english);
+    if(primary.speechNeedsMore===true)needsMore=true;
     const shift={offset:verification.offset??0,rate:verification.rate??1};
     let safe=timingReady(verification,config.autoShift);
     const referenceSource=verification.timingSource;
@@ -164,6 +166,7 @@ export class SelectionRecheck {
       }
      }
     }
+    if(needsMore&&result.timingStatus!=='confirmed'&&result.timingStatus!=='corrected')this.timing.densifyAudio(config,prepared.extras,row.mediaId);
    }
    return {body:JSON.stringify(result),ttlMs:reference||english?3600000:1000};
   },{deadline:selectionDeadline}));

@@ -134,6 +134,8 @@ export interface Verification {
   shiftVerified?: boolean;
   /** Timed by the voices in the video's audio (it has no subtitle track of its own). */
   speechTiming?: boolean;
+  /** The voices suggest step-wise drift (ad-break edits) but are too few to prove it: more audio windows are worth reading. */
+  speechNeedsMore?: boolean;
   /** Follows the video line for line but drifts in steps (e.g. ad-break gaps); retimed per stretch when opened. */
   lineRetime?: boolean;
   /** Times a cue starts more than 0.5 s before the previous one, in file order. */

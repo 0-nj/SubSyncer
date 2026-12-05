@@ -573,6 +573,8 @@ export interface RequestIdentity {
   externalTimingReference?:ExternalTimingReference;
   timingStatus?:'ready'|'timeout'|'unavailable';
   onAutomaticSync?:(repair:{url:string;agreement:number;bodyHash:string;body:string;offset:number;rate:number})=>void;
+  /** A checked file's voices hint at step-wise drift but are too few to prove it: read the extra audio windows (once). */
+  onDenserAudio?:()=>void;
   /** Stop eager inspection after a ready result in each language; others sync on selection. */
   deferTiming?:boolean;
   /** Install + title: download-limited checks share one budget across this title's requests for 10 minutes. */
@@ -659,6 +661,7 @@ export async function runPipeline(
     let checked = await verifyTop(ordered, config, identity.mediaId?{...extras,adLearnId:identity.mediaId}:extras, target,identity.timingReference,identity.localSubtitles,inspectedContent,identity.externalTimingReference,identity.deferTiming===true&&!!identity.onSelection,identity.readLocal,identity.refreshTimingReference,identity.waitForTimingReference,identity.originalLanguage,identity.prefetched,identity.budgetScope);
     if(!identity.timingReference&&!identity.externalTimingReference&&identity.verifiedTimings)checked=checked.map(c=>{const remembered=identity.verifiedTimings?.get(c.raw.url);return c.verification?.ok&&identity.localSubtitles?.has(c.raw.url)&&remembered?{...c,verification:{...c.verification,...remembered}}:c;});
     inspections=checked;
+    if(checked.some(c=>c.verification?.speechNeedsMore===true))identity.onDenserAudio?.();
 
     if (config.demoteForced) {
       // Forced tracks (signs only) are demoted; detected after verification since cue count works whatever the name.

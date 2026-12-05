@@ -170,6 +170,21 @@ describe('audio sync in the timing service',()=>{
   await vi.waitFor(async()=>expect(await s.reference(config(),hint,'series','tt1:1:1')).toMatchObject({method:'audio',trusted:false,speech:{onsets:speech.onsets}}));
   expect(listen).toHaveBeenCalledTimes(1);
  });
+ it('reads the extra windows once when asked, from the same file, and adds them to the audio timing',async()=>{
+  process.env.AUDIO_SYNC='true';
+  const extra={windows:[[250,270],[550,570]] as Array<[number,number]>,onsets:[251,255,260,551,556,562],duration:900};
+  const listen=vi.fn(async(_r:unknown,_u:string,_s:number,_d:number,options:{points?:number[]})=>options.points?extra:speech),s=service(listen,join(state,'cache-dense'));
+  expect(await s.reference(config(),hint,'series','tt1:1:3')).toBeNull();
+  await vi.waitFor(async()=>expect(await s.reference(config(),hint,'series','tt1:1:3')).toMatchObject({method:'audio'}));
+  expect(s.densifyAudio(config(),hint,'tt1:1:3')).toBe(true);
+  await vi.waitFor(async()=>expect((await s.reference(config(),hint,'series','tt1:1:3'))?.speech).toMatchObject({dense:true}));
+  const ref=(await s.reference(config(),hint,'series','tt1:1:3'))!;
+  expect(listen).toHaveBeenCalledTimes(2);
+  expect(listen.mock.calls[1]![4]).toMatchObject({points:expect.arrayContaining([.06,.94]),maxWindowSeconds:20});
+  expect(ref.speech!.windows).toHaveLength(5);expect(ref.speech!.onsets).toHaveLength(36);expect(ref.timeline).toEqual(ref.speech!.onsets);
+  // Once per video: a dense timing is never read again.
+  expect(s.densifyAudio(config(),hint,'tt1:1:3')).toBe(false);
+ });
  it('does not listen when audio sync is off',async()=>{
   const listen=vi.fn(async()=>speech),s=service(listen,join(state,'cache-off'));
   expect(await s.reference(config(),hint,'series','tt1:1:2')).toBeNull();
