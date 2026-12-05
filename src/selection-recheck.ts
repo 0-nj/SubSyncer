@@ -107,7 +107,8 @@ export class SelectionRecheck {
   const config={...saved,...(row.video?{playbackVideo:row.video}:{})};
   const cached=this.timing.cached(config,row.extras,row.type,row.mediaId);
   const external=this.external?.peek(row.owner,row.extras,row.type,row.mediaId,cached?.reference);
-  const key=id+(cached?'|ready':'|pending')+'|'+(external?.source??'no-english');
+  // A richer timing (audio timing given its extra windows) is a new check, not the cached answer of the poorer one.
+  const key=id+(cached?'|ready|'+cached.reference.timeline.length:'|pending')+'|'+(external?.source??'no-english');
   const selectionDeadline=Date.now()+SELECTION_RESPONSE_MS;
   const json=await this.cache.getOrLoad(key,()=>this.work.run(async()=>{
    const preparation=cached?Promise.resolve(cached):this.timing.prepare(config,row.extras,row.type,row.mediaId);
