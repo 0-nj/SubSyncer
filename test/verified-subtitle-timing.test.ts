@@ -36,6 +36,6 @@ it('verifies a local AI translation, reuses its hash-bound confirmation, and dis
  expect(first.stats.timingReady).toBe(1);expect(first.subtitles[0]?.label).toContain('in sync');expect(first.subtitles[0]?.label).toContain('Wyzie AI · 🟢 in sync');expect(checked?.timingSource).toBe('embedded');
  const remembered=cache.get(body,extras,config)!;expect(remembered).toBeDefined();
  const replay=await runPipeline([raw],extras,config,{localSubtitles,verifiedTimings:new Map([[raw.url,remembered]])});expect(replay.stats.timingReady).toBe(1);
- const unknown=await runPipeline([raw],{filename:extras.filename},config,{localSubtitles});expect(unknown.stats.timingReady).toBe(0);expect(unknown.subtitles[0]?.label).toContain('unconfirmed');
+ const unknown=await runPipeline([raw],{filename:extras.filename},config,{localSubtitles});expect(unknown.stats.timingReady).toBe(0);expect(unknown.subtitles[0]?.label).toMatch(/% match$/);
  const mismatch=await runPipeline([raw],extras,config,{localSubtitles,verifiedTimings:new Map([[raw.url,remembered]]),timingReference:{...reference,timeline:reference.timeline.map((n,i)=>n+i*3),cues:undefined}});expect(mismatch.stats.timingReady).toBe(0);
 });

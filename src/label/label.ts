@@ -166,7 +166,8 @@ export function buildRowLabel(c:Candidate,index:number,total:number,locale:strin
 
   if(c.parsed.sdh)notes.push('SDH');
   if(c.reasons.includes('timing corrected')&&timingReady(c.verification,true))notes.push(timingDisplay(c.verification?.rate!==undefined&&Math.abs(c.verification.rate-1)>.005?'drift fixed':'sync fixed',locale,c.raw.videoGuess===true));
-  else notes.push(timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true));
+  // A filename match only appears on unconfirmed rows, so it replaces the "🟡 unconfirmed" label there (2026-12-05).
+  else if(!(filenameMatchText(c,locale)&&timingDescription(c).startsWith('timing unconfirmed')))notes.push(timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true));
   if(c.reasons.includes('timing corrected')&&timingReady(c.verification,true)&&c.verification?.offset!==undefined&&Math.abs(c.verification.offset)>=.1)notes.push(`${c.verification.offset>0?'+':''}${c.verification.offset.toFixed(1)}s`);
   if(c.verification?.timingSource==='embedded'&&(c.reasons.includes('timing corrected')||timingNote(c)==='in sync'))notes.push(c.verification.speechTiming===true?'synced by audio':'video timing reference');
   const match=filenameMatchText(c,locale);
@@ -222,7 +223,7 @@ function formatterData(c:Candidate,fields:Record<string,string>,percent:{text:st
  const source=c.raw.upstream||c.raw.source?fields.source:undefined;
  return {rank:fields.rank,total:fields.total,language:fields.language,languageCode:canonicalLanguage(c.raw.lang),languageEmoji:languageFlag(c.raw.lang),
   title:c.raw.title||c.parsed.title?fields.title:undefined,filename:fields.filename||undefined,source,provider:source,
-  quality:fields.quality||undefined,resolution:c.parsed.resolution||undefined,sync:fields.sync,synced:timingReady(c.verification,true),
+  quality:fields.quality||undefined,resolution:c.parsed.resolution||undefined,sync:fields.syncLabel,synced:timingReady(c.verification,true),
   percent:!percent.filename&&Number.isFinite(number)?number:undefined,percentText:percent.text==='?%'?undefined:fields.percentText,
   filenameMatch:nameMatch,ai:c.raw.machineTranslated===true||c.raw.sharedAi===true||c.raw.wyzieAiCached===true||c.raw.providerAi===true,
   hearingImpaired:c.parsed.sdh===true||c.raw.hearingImpaired===true,hashMatch:c.raw.moviehash===true||typeof c.raw.moviehash==='string',audioSync:c.verification?.speechTiming===true&&timingReady(c.verification,true)};
@@ -241,7 +242,9 @@ function resultFields(c:Candidate,index:number,total:number,locale:string):Recor
   filename:String(c.raw.displayFilename||compactSubtitleFilename(String(c.raw.fileName||c.raw.releaseName||c.releaseText||''))),
   source:String(c.raw.upstream||c.raw.source||localize('unknown release',locale)),
   quality:c.raw.sharedSync===true&&c.raw.syncResolution==='unknown'?(locale==='ar'?'غير معروف':phrase('Unknown',locale)):qualityParts(c.releaseText,c.parsed.source,c.parsed.resolution).map(value=>locale==='ar'?arabicQuality(value):value).join(' '),
-  sync:timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true),
+  // Built-in formats: the filename match replaces "🟡 unconfirmed" (custom templates still get it through syncLabel).
+  sync:filenameMatchText(c,locale)&&timingDescription(c).startsWith('timing unconfirmed')?'':timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true),
+  syncLabel:timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true),
   // Presets' {percent}: filename match only ("🟢 92% match"); timing percent only through custom {subtitle.percent}/{subtitle.percentText}.
   percent:filenameMatchText(c,locale)??(percent.text==='?%'?localize('?%',locale):''),
   percentText:percent.filename?(filenameMatchText(c,locale)?.replace(/^\S+ /,'')??localize('?%',locale)):localize(percent.text==='?%'?'?%':percent.text+' timing match',locale),

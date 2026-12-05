@@ -36,7 +36,7 @@ describe('filename match percentage',()=>{
  ])('labels filename similarity when timing cannot be confirmed or safely repaired',verification=>{
   const c={...row,verification};
   const label=buildRowLabel(c,0,1,'en','{sync} · {percent}');
-  expect(label).toContain('🟢 85% match');expect(label.split(' · ')[0]).not.toContain('🟢');
+  expect(label).toContain('🟢 85% match');expect(label).not.toMatch(/🟢 (?:in sync|sync fixed|drift fixed|timing match)/);
   expect(buildRowLabel(c,0,1,'en')).toContain('🟢 85% match');
   expect(buildRowLabel(c,0,1,'ar','{sync} · تطابق التوقيت {percent}')).toContain('🟢 ٨٥% تطابق');
   expect(buildRowLabel(c,0,1,'ar','{sync} · تطابق التوقيت {percent}')).not.toContain('تطابق التوقيت ٨٥%');
@@ -67,7 +67,7 @@ describe('filename match percentage',()=>{
   const result=await runPipeline(subs,{filename:video},config);
   expect(result.subtitles[0]?.label).toContain('🟢 100% match');
   expect(result.subtitles[0]).toHaveProperty('releaseName',row.raw.fileName);
-  expect(result.subtitles[0]?.label).toContain('🟡 unconfirmed');
+  expect(result.subtitles[0]?.label).toBe('SubDL · 🟢 100% match');
   expect(result.stats.timingReady).toBe(0);
   const unknown=await runPipeline(subs,{},config);
   expect(unknown.subtitles[0]?.label).not.toContain('%');
