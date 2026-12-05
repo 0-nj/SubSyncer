@@ -58,10 +58,15 @@ export const sourceJson=async(url:string,headers:Record<string,string>={},fetche
 const TORBOX_PAGE=200,TORBOX_MIN_PAGE=25,TORBOX_LIST_CEILING=2000;
 const VIDEO_EXTENSION=/\.(mkv|mp4|m4v|webm)$/i;
 const basename=(s:string)=>s.replace(/\\/g,'/').split('/').at(-1)!.toLowerCase();
-/** Same file name; a missing extension on either side is ignored (Usenet), two different ones are not. */
+/** Same file name; a missing extension on either side is ignored (Usenet), two different ones are not. Usenet names
+ *  also ignore how words are separated: AIOStreams lists `The.Show.S01E10.DDP5.1-NTb` while the app names the played
+ *  file `The Show S01E10 DDP5 1-NTb`. */
 export function sameName(a:string,b:string):boolean{
   const x=basename(a),y=basename(b);
-  return x===y||(!VIDEO_EXTENSION.test(x)||!VIDEO_EXTENSION.test(y))&&x.replace(VIDEO_EXTENSION,'')===y.replace(VIDEO_EXTENSION,'');
+  if(x===y)return true;
+  if(VIDEO_EXTENSION.test(x)&&VIDEO_EXTENSION.test(y))return false;
+  const words=(s:string)=>s.replace(VIDEO_EXTENSION,'').replace(/[\s._]+/g,' ').trim();
+  return words(x)===words(y);
 }
 /** Some HTTP addons put the exact basename in display metadata instead of behaviorHints. */
 function streamFilename(stream:any):string {
