@@ -90,7 +90,8 @@ it('setup page: primary and secondary pickers (secondary empty), formatter guide
  const {html,js}=configureAssets({} as any);
  expect(html).toContain('data-i="subtitleLanguage">Primary language</label>');
  expect(html).toMatch(/<select id="secondary-language"[^>]*><option value="" selected data-i="secondaryNone">None<\/option>/);
- expect(html).toContain('href="https://aiostreams.org/reference/custom-formatter/"');
+ expect(html).toContain('href="/formatter"');
+ expect(html).not.toContain('aiostreams.org/reference/custom-formatter');
  expect(html).toContain("Don't know how to create your formatter?");
  expect(js).toContain("c.secondaryLanguage=");
  expect(()=>new Function(js)).not.toThrow();

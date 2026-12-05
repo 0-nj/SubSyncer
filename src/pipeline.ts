@@ -11,7 +11,7 @@ import type { VideoTimingReference } from './video-sync/service.js';
 import { canonicalLanguage, stremioLanguage } from './languages.js';
 /** The request pipeline: fetch upstream, parse, verify, score, rank, relabel. */
 import type { Config } from './config.js';
-import { buildRowLabel } from './label/label.js';
+import { buildRowLabel, formatterHidesResult } from './label/label.js';
 import {filenameMatchPercent} from './label/filename-match.js';
 import {compactSubtitleFilename} from './subtitle-filename.js';
 import { parseRelease } from './parse/release.js';
@@ -782,11 +782,15 @@ export async function runPipeline(
   }
 
   const usedIds=new Set<string>();
-  const subtitles = ordered.map((c, i) => {
+  // Label inputs first: a custom formatter may leave rows out ({tools.hideResult}), and the rest are ranked without gaps.
+  const prepared = ordered.map(c => {
     const labelled={...c,raw:{...c.raw,timingContext:!extras.videoHash&&!extras.filename?'missing-video-details':identity.timingStatus==='timeout'?'reference-timeout':'reference-unavailable',...(identity.mediaTitle?{title:identity.mediaTitle}:{}),displayFilename:compactSubtitleFilename(c.releaseText,{targetFilename:extras.filename,title:identity.mediaTitle,season:identity.season,episode:identity.episode})}};
     // An opaque provider ID is not a subtitle filename.
     labelled.filenameMatch=c.releaseText===c.raw.id&&!c.raw.releaseName&&!c.raw.fileName&&!c.raw.title&&!c.raw.label?undefined:filenameMatchPercent(c.releaseText,extras.filename);
-    const label = config.relabel ? buildRowLabel(labelled, i+(config.resultRankStart??0), config.resultRankTotal??ordered.length, config.resultLocale, config.resultFormat) : undefined;
+    return {c,labelled};
+  }).filter(({labelled},i)=>!(config.relabel&&formatterHidesResult(labelled,i+(config.resultRankStart??0),config.resultRankTotal??ordered.length,config.resultLocale??'en',config.resultFormat)));
+  const subtitles = prepared.map(({c,labelled}, i) => {
+    const label = config.relabel ? buildRowLabel(labelled, i+(config.resultRankStart??0), config.resultRankTotal??prepared.length, config.resultLocale, config.resultFormat) : undefined;
     let id=label??c.raw.id;
     if(usedIds.has(id))id+=' · '+String(i+1);
     usedIds.add(id);

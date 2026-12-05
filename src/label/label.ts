@@ -1,7 +1,7 @@
 import { reliableTiming, timingPercent, timingReady,partialTiming } from './timing.js';
 import { displayLanguage, canonicalLanguage, languageFlag } from '../languages.js';
 import { PHRASES } from './phrases.js';
-import { isAioTemplate, renderAioTemplate, type FormatData } from './aio-format.js';
+import { aioTemplateHides, isAioTemplate, renderAioTemplate, type FormatData } from './aio-format.js';
 import {compactSubtitleFilename,normalizeResolution} from '../subtitle-filename.js';
 /** Labels: `lang` stays a language code; ranking and release details go in `label`. */
 import type { Candidate } from '../types.js';
@@ -204,9 +204,27 @@ export function decorateFormatterOrigin(format:string,label:string,language:stri
  return marker+' '+label;
 }
 
-export function formatResultLabel(c:Candidate,index:number,total:number,locale:string,format:string,includeOrigin=true):string {
+/** Values for {subtitle.*}. filenameMatch is kept even when a measured timing percent exists,
+ *  so rules such as {subtitle.filenameMatch::<66[...]} work on every row that has a release name. */
+function formatterData(c:Candidate,fields:Record<string,string>,percent:{text:string;filename:boolean}):FormatData {
+ const number=Number(/^(\d{1,3})%/.exec(percent.text)?.[1]);
+ const nameMatch=Number.isFinite(c.filenameMatch)?Math.round(Math.max(0,Math.min(100,c.filenameMatch!))):undefined;
+ const source=c.raw.upstream||c.raw.source?fields.source:undefined;
+ return {rank:fields.rank,total:fields.total,language:fields.language,languageCode:canonicalLanguage(c.raw.lang),languageEmoji:languageFlag(c.raw.lang),
+  title:c.raw.title||c.parsed.title?fields.title:undefined,filename:fields.filename||undefined,source,provider:source,
+  quality:fields.quality||undefined,resolution:c.parsed.resolution||undefined,sync:fields.sync,synced:timingReady(c.verification,true),
+  percent:!percent.filename&&Number.isFinite(number)?number:undefined,percentText:percent.text==='?%'?undefined:fields.percent,
+  filenameMatch:nameMatch,ai:c.raw.machineTranslated===true||c.raw.sharedAi===true||c.raw.wyzieAiCached===true||c.raw.providerAi===true,
+  hearingImpaired:c.parsed.sdh===true||c.raw.hearingImpaired===true,hashMatch:c.raw.moviehash===true||typeof c.raw.moviehash==='string',audioSync:c.verification?.speechTiming===true&&timingReady(c.verification,true)};
+}
+/** True when a formatter template asks to leave this row out ({tools.hideResult}). */
+export function formatterHidesResult(c:Candidate,index:number,total:number,locale:string,format:string|undefined):boolean {
+ if(!format||!isAioTemplate(format)||!format.includes('hideResult'))return false;
+ return aioTemplateHides(format,formatterData(c,resultFields(c,index,total,locale),resultPercent(c)));
+}
+function resultFields(c:Candidate,index:number,total:number,locale:string):Record<string,string> {
  const percent=resultPercent(c);
- const fields:Record<string,string>={
+ return {total:String(total),
   rank:rankPrefix(index,total,locale).replace(/\.$/,''),
   language:displayLanguage(c.raw.lang,locale),
   title:String(c.raw.title||c.parsed.title||localize('unknown release',locale)),
@@ -216,18 +234,16 @@ export function formatResultLabel(c:Candidate,index:number,total:number,locale:s
   sync:timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true),
   percent:localize(percent.text,locale),
  };
+}
+export function formatResultLabel(c:Candidate,index:number,total:number,locale:string,format:string,includeOrigin=true):string {
+ const percent=resultPercent(c);
+ const fields=resultFields(c,index,total,locale);
  // AIOStreams-style templates ({subtitle.language::upper}, conditions, groups): the author decides everything shown.
  if(isAioTemplate(format)){
-  const number=Number(/^(\d{1,3})%/.exec(percent.text)?.[1]);
-  const data:FormatData={rank:fields.rank,total,language:fields.language,languageCode:canonicalLanguage(c.raw.lang),languageEmoji:languageFlag(c.raw.lang),
-   title:c.raw.title||c.parsed.title?fields.title:undefined,filename:fields.filename||undefined,source:c.raw.upstream||c.raw.source?fields.source:undefined,
-   quality:fields.quality||undefined,resolution:c.parsed.resolution||undefined,sync:fields.sync,synced:timingReady(c.verification,true),
-   percent:!percent.filename&&Number.isFinite(number)?number:undefined,percentText:percent.text==='?%'?undefined:fields.percent,
-   filenameMatch:percent.filename&&Number.isFinite(number)?number:undefined,ai:c.raw.machineTranslated===true||c.raw.sharedAi===true||c.raw.wyzieAiCached===true||c.raw.providerAi===true,
-   hearingImpaired:c.parsed.sdh===true||c.raw.hearingImpaired===true,hashMatch:c.raw.moviehash===true||typeof c.raw.moviehash==='string',audioSync:c.verification?.speechTiming===true&&timingReady(c.verification,true)};
+  const data=formatterData(c,fields,percent);
   const label=renderAioTemplate(format,data)||fields.language!;
   // A template that never mentions AI or the source still marks machine translations, as the old formats do.
-  return includeOrigin&&!/subtitle\.(?:ai|source)\b/i.test(format)?decorateFormatterOrigin('',label,fields.language!,data.ai===true,false):label;
+  return includeOrigin&&!/subtitle\.(?:ai|source|provider)\b/i.test(format)?decorateFormatterOrigin('',label,fields.language!,data.ai===true,false):label;
  }
  // Split the template before inserting values: periods, pipes and middle dots
  // inside release names are content, not formatter separators.

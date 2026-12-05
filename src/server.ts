@@ -33,6 +33,7 @@ import {SharedSyncLibrary} from './shared-sync.js';
 import {landingPosters} from './landing-posters.js';
 import {MediaWorkflow} from './media-workflow.js';
 import {faqPage} from './faq.js';
+import {formatterGuidePage,formatterGuideText} from './formatter-guide.js';
 import { GEMINI_FREE_MODELS, createOpenRouterCatalog, recommendedOpenRouterModels } from './ai-models.js';
 import { isRemovedSubtitleSource } from './public-sources.js';
 import { providerSaysAi } from './provider-ai.js';
@@ -552,6 +553,8 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
       forgetInstall(remove[1]!);
       return send(res,200,JSON.stringify({ok:true}));
     }
+    if (/^(?:\/u\/[\w-]{32})?\/formatter\/?$/.test(url.pathname)) { res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}); res.end(req.method==='HEAD'?undefined:formatterGuidePage()); return; }
+    if (url.pathname === '/formatter.txt') { res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8','X-Content-Type-Options':'nosniff','Cache-Control':'public, max-age=300'}); res.end(req.method==='HEAD'?undefined:formatterGuideText()); return; }
     if (/^(?:\/u\/[\w-]{32})?\/(faq|translate)\/?$/.test(url.pathname)) { res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}); res.end(req.method==='HEAD'?undefined:faqPage()); return; }
     if (/^(?:\/u\/[\w-]{32})?\/activity\/?$/.test(url.pathname)) { res.writeHead(302,{Location:url.pathname.replace(/activity\/?$/,'requests')+url.search});res.end();return; }
     const support=/^\/u\/([A-Za-z0-9_-]{32})\/api\/diagnostics$/.exec(pathname);
@@ -648,7 +651,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
       res.writeHead(200,{...headers,'Content-Length':body.length});res.end(req.method==='HEAD'?undefined:body);return;
     }
     if (pathname === '/ui/configure-page.js') { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=3600' }); res.end(req.method === 'HEAD' ? undefined : configureAssets(base).js); return; }
-    const uiAsset = /^\/ui\/(admin\.(?:css|js)|landing\.(?:css|js)|configure\.css|design-system\.css|mono\.css|warm\.css|kofi\.js|live-checks\.js|setup-wizard\.(?:css|js)|guide\/(?:opensubtitles-[12]|subdl|subsource|wyzie(?:-2)?|gemini|openrouter(?:-credits)?|altyazidb-[12]|jimaku|subsro)\.webp|footer\.css|faq\.(?:css|js)|fonts\.css|workspace\.css|browse\.css|tools\.css|tools\.js|ui\.js|secret-fields\.js|dropdowns\.js|library\.js|fonts\/wiki-font-\d+\.ttf)$/.exec(pathname);
+    const uiAsset = /^\/ui\/(admin\.(?:css|js)|landing\.(?:css|js)|configure\.css|design-system\.css|mono\.css|warm\.css|kofi\.js|live-checks\.js|setup-wizard\.(?:css|js)|guide\/(?:opensubtitles-[12]|subdl|subsource|wyzie(?:-2)?|gemini|openrouter(?:-credits)?|altyazidb-[12]|jimaku|subsro)\.webp|footer\.css|faq\.(?:css|js)|formatter\.(?:css|js)|fonts\.css|workspace\.css|browse\.css|tools\.css|tools\.js|ui\.js|secret-fields\.js|dropdowns\.js|library\.js|fonts\/wiki-font-\d+\.ttf)$/.exec(pathname);
     if (uiAsset) return sendAsset(req,res,'ui/'+uiAsset[1],'private, max-age=3600');
     const icon=/^\/providers\/(subdl\.png|subsource\.png|wyzie\.png|torbox\.png|aiostreams\.png|opensubtitles\.svg|stremio\.png|nuvio\.png|gemini\.png|openrouter\.png|premiumize\.png|realdebrid\.png|alldebrid\.png|titlovi\.png|subsro\.png|jimaku\.png|altyazidb\.png)$/.exec(pathname);
     if(icon) return sendAsset(req,res,'providers/'+icon[1],'public, max-age=86400');

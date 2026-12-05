@@ -1,0 +1,21 @@
+/* Formatter guide: FAQ layout (faq.css) with reference tables instead of questions. */
+.fmt-actions{display:grid;gap:12px;justify-items:start;align-self:end}
+.fmt-actions .fmt-copy{min-height:52px;padding:0 26px;border:0;border-radius:999px;background:var(--ink);color:var(--paper);font:inherit;font-size:16px;font-weight:700;cursor:pointer;transition:scale 160ms var(--ease-out,ease),opacity .2s ease}
+.fmt-actions .fmt-copy:active{scale:.97}
+.fmt-actions .fmt-text{color:var(--muted)!important;font-size:15px;font-weight:600}
+.fmt-hint{margin:0;color:var(--muted);font-size:15px;line-height:1.5;max-width:42ch}
+.fmt-note{margin:0 0 14px;color:var(--muted)}
+.fmt-table-wrap{overflow-x:auto;border-radius:20px;background:var(--panel)}
+.fmt-table{width:100%;border-collapse:collapse;font-size:15px;line-height:1.5}
+.fmt-table th{padding:14px 18px;text-align:start;font-size:13px;font-weight:700;letter-spacing:.02em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+.fmt-table td{padding:14px 18px;vertical-align:top;border-top:1px solid color-mix(in srgb,var(--ink) 10%,transparent)}
+.fmt-table code{display:inline-block;padding:2px 8px;border-radius:8px;background:color-mix(in srgb,var(--ink) 8%,transparent);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13.5px;white-space:pre-wrap;word-break:break-word;unicode-bidi:isolate}
+.fmt-table td:first-child{min-width:220px}
+.fmt-type{white-space:nowrap;color:var(--muted)}
+.fmt-label{display:block;margin-bottom:6px;font-weight:600}
+.fmt-result pre{margin:0;font:inherit;font-weight:600;white-space:pre-wrap;word-break:break-word}
+.fmt-result em{color:var(--muted)}
+.fmt-list{margin:0;padding:20px 24px 20px 44px;border-radius:20px;background:var(--panel);line-height:1.7}
+:root[dir=rtl] .fmt-list{padding:20px 44px 20px 24px}
+.fmt-list code{padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--ink) 8%,transparent);font-size:13.5px}
+@media (max-width:600px){.fmt-table td,.fmt-table th{padding:12px 14px}.fmt-table td:first-child{min-width:170px}}

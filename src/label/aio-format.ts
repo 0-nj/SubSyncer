@@ -6,6 +6,7 @@
  *   {subtitle.ai::istrue::or::subtitle.hearingImpaired::istrue["⚠"||""]}   and / or / xor, left to right
  *   {? · {subtitle.quality}?}                   an optional group: shown only when every value inside has one
  *   {tools.newLine} {tools.removeLine}          a line break / drop this line
+ *   {tools.hideResult}                          SubSyncer only: leave this subtitle out of the results
  * Branches may hold values and other conditions (5 levels). Old templates ({rank} {language} …) never come here.
  * Written for SubSyncer from the documented syntax; no AIOStreams code is copied.
  */
@@ -14,7 +15,7 @@ export type FormatData = Record<string, FormatValue>;
 
 /** Variables a template may use (documented in setup). */
 export const SUBTITLE_VARIABLES = ['rank', 'total', 'language', 'languageCode', 'languageEmoji', 'title', 'filename', 'source', 'quality',
-  'resolution', 'sync', 'synced', 'percent', 'percentText', 'filenameMatch', 'ai', 'hearingImpaired', 'hashMatch', 'audioSync'] as const;
+  'resolution', 'sync', 'synced', 'percent', 'percentText', 'filenameMatch', 'provider', 'ai', 'hearingImpaired', 'hashMatch', 'audioSync'] as const;
 
 /** A template written in this syntax (anything else is the old {rank} / {language} format). */
 export function isAioTemplate(format: string): boolean {
@@ -22,7 +23,9 @@ export function isAioTemplate(format: string): boolean {
 }
 
 const MAX_DEPTH = 5, MAX_OUTPUT = 2000;
-const NEWLINE = '\u0000NL\u0000', REMOVE = '\u0000RM\u0000';
+const NEWLINE = '\u0000NL\u0000', REMOVE = '\u0000RM\u0000', HIDE = '\u0000HD\u0000';
+/** Tools a template may use; hideResult is SubSyncer's own (AIOStreams has no such tool). */
+export const FORMAT_TOOLS = ['newLine', 'removeLine', 'hideResult'] as const;
 
 /** Index of the brace that closes the one opened at `start`: branch text keeps its own braces balanced
  *  (a value or condition inside a branch is itself wrapped in {…}). */
@@ -117,7 +120,7 @@ function lookup(ref: string, data: FormatData): { known: boolean; value: FormatV
   if (literal) return { known: true, value: literal[2] };
   const m = /^(subtitle|tools)\.(\w+)$/i.exec(ref.replace(/\s+/g, ''));
   if (!m) return { known: false, value: undefined };
-  if (m[1]!.toLowerCase() === 'tools') return { known: true, value: m[2] === 'newLine' ? NEWLINE : m[2] === 'removeLine' ? REMOVE : undefined };
+  if (m[1]!.toLowerCase() === 'tools') return { known: true, value: m[2] === 'newLine' ? NEWLINE : m[2] === 'removeLine' ? REMOVE : m[2] === 'hideResult' ? HIDE : undefined };
   const key = Object.keys(data).find(k => k.toLowerCase() === m[2]!.toLowerCase());
   return { known: !!key, value: key ? data[key] : undefined };
 }
@@ -227,8 +230,13 @@ function groupFilled(inner: string, data: FormatData): boolean {
 
 /** The label for one row: lines with {tools.removeLine} and empty lines are dropped. */
 export function renderAioTemplate(template: string, data: FormatData): string {
-  const lines = render(template, data).split(NEWLINE).join('\n').split('\n');
+  const lines = render(template, data).split(HIDE).join('').split(NEWLINE).join('\n').split('\n');
   return lines.filter(line => !line.includes(REMOVE) && line.trim()).map(line => line.replace(/\u0000/g, '').trimEnd()).join('\n').slice(0, MAX_OUTPUT);
+}
+
+/** True when the template reaches {tools.hideResult} for this row (in any branch it takes). */
+export function aioTemplateHides(template: string, data: FormatData): boolean {
+  return template.includes('hideResult') && render(template, data).includes(HIDE);
 }
 
 /** A template setup accepts: our syntax, ≤ 1000 characters, only known sections, braces that close. */
@@ -239,7 +247,7 @@ export function validAioTemplate(template: string): boolean {
   if (depth !== 0) return false;
   for (const m of template.matchAll(/\{\s*([a-z]+)\.(\w+)/gi)) {
     const section = m[1]!.toLowerCase();
-    if (section === 'tools' ? !['newLine', 'removeLine'].includes(m[2]!) : section !== 'subtitle' || !(SUBTITLE_VARIABLES as readonly string[]).some(v => v.toLowerCase() === m[2]!.toLowerCase())) return false;
+    if (section === 'tools' ? !(FORMAT_TOOLS as readonly string[]).includes(m[2]!) : section !== 'subtitle' || !(SUBTITLE_VARIABLES as readonly string[]).some(v => v.toLowerCase() === m[2]!.toLowerCase())) return false;
   }
   return true;
 }
