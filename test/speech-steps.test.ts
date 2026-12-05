@@ -28,6 +28,9 @@ describe('step-wise drift timed by voices (The Rainmaker S01E10, another edit\'s
   expect(deltas[0]).toBeGreaterThan(.7);expect(deltas[0]).toBeLessThan(1.7);
   expect(deltas.at(-1)).toBeGreaterThan(6);expect(deltas.at(-1)).toBeLessThan(7.1);
   for(let i=1;i<deltas.length;i++)expect(deltas[i]).toBeGreaterThan(deltas[i-1]!);
+  // Minutes 7-11 are +2.3 s (voices at 7:37 and 9:27), not left at the first stretch's +1.2 s.
+  const at=(t:number)=>{let d=fit.plan!.segments[0]!.delta;for(const s of fit.plan!.segments)if(t>=s.from)d=s.delta;return d;};
+  expect(at(500)).toBeGreaterThan(1.9);expect(at(500)).toBeLessThan(2.7);
   // Retimed, the subtitle sits on the voices: one shift now fits it in place.
   const retimed=retimeTimeline(tl('e10_right'),fit.plan!);
   expect(fitToSpeech(retimed,all)?.inPlace).toBe(true);

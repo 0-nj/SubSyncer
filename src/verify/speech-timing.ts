@@ -156,12 +156,12 @@ export function fitSpeechSteps(timeline:number[],speech:SpeechTimeline&{dense?:b
  const promising=fit.share-fit.single>=STEP_MIN_GAIN&&fit.share-chance>=STEP_HINT_MARGIN;
  if(!enough||fit.share<STEP_MIN_SHARE||fit.share-chance<STEP_MIN_MARGIN||fit.share-fit.single<STEP_MIN_GAIN)
   return {...base,plan:null,needsMore:!enough&&promising&&speech.dense!==true};
- // Levels: runs of windows (that met at least half their voices) whose offsets stay within STEP_LEVEL of each other.
+ // Levels: runs of windows (that met at least 40% of their voices) whose offsets stay within STEP_LEVEL of each other.
  const offset=(k:number)=>-NEAR+k*STEP;
  type Level={windows:number[];offsets:number[]};
  const build=(skip:Set<number>)=>{const levels:Level[]=[];
   fit.path.forEach((k,w)=>{
-   if(skip.has(w)||fit.counts[w]![k]!<Math.max(2,byWindow[w]!.length*.5))return;
+   if(skip.has(w)||fit.counts[w]![k]!<Math.max(2,byWindow[w]!.length*.4))return;
    const last=levels.at(-1),o=offset(k);
    if(last&&Math.abs(o-median(last.offsets))<=STEP_LEVEL){last.windows.push(w);last.offsets.push(o);}else levels.push({windows:[w],offsets:[o]});
   });return levels;};
