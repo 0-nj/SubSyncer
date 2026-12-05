@@ -17,7 +17,7 @@ const config = (extra = {}) => ({ ...loadConfig({ PUBLIC_MODE: 'true', PUBLIC_UR
 function srt(offset = 0, name = 'Dialogue', count = 120) {
   let t = 10, seed = 7;
   const stamp = (n: number) => { const ms = Math.round(n * 1000); return `${String(Math.floor(ms / 3600000)).padStart(2,'0')}:${String(Math.floor(ms / 60000)%60).padStart(2,'0')}:${String(Math.floor(ms / 1000)%60).padStart(2,'0')},${String(ms%1000).padStart(3,'0')}`; };
-  return Array.from({ length: count }, (_, i) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; t += 1.5 + seed / 2 ** 31 * 6; return `${i+1}\n${stamp(t+offset)} --> ${stamp(t+offset+1)}\n${name} ${i+1}\n`; }).join('\n');
+  return Array.from({ length: count }, (_, i) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; t += 1.5 + seed / 2 ** 31 * 6; return `${i+1}\n${stamp(t+offset)} --> ${stamp(t+offset+1)}\n${name} ${i+1} حوار المشهد\n`; }).join('\n');
 }
 const row = (id: string, more = {}) => ({ id, lang: 'en', url: `https://cdn.example/${id}.srt`, ...more });
 const tokenOf = (url: string) => new URL(url).pathname.split('/')[2]!.replace('.srt','');

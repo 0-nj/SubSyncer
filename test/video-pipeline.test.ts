@@ -8,7 +8,7 @@ import {parseTimeline,align} from '../src/verify/cues.js';
 const times:number[]=[];let time=10,seed=314159;
 for(let i=0;i<90;i++){seed=(seed*16807)%2147483647;time+=2+(seed%500)/100;times.push(time);}
 const clock=(seconds:number)=>{const ms=Math.round(seconds*1000);return [Math.floor(ms/3600000),Math.floor(ms/60000)%60,Math.floor(ms/1000)%60].map(n=>String(n).padStart(2,'0')).join(':')+','+String(ms%1000).padStart(3,'0');};
-const srt=(onsets:number[])=>onsets.map((t,i)=>`${i+1}\n${clock(t)} --> ${clock(t+1)}\nمرحبا بكم في القصة`).join('\n\n')+'\n';
+const srt=(onsets:number[])=>onsets.map((t,i)=>`${i+1}\n${clock(t)} --> ${clock(t+1)}\nمرحبا بكم في القصة\nWelcome to the story`).join('\n\n')+'\n';
 const reference={timeline:times,source:'embedded' as const,method:'mkv-index' as const,bytesRead:300000};
 const config=()=>loadConfig({PUBLIC_MODE:'true',PUBLIC_URL:'https://subs.example',AUTO_SHIFT:'true',LANG_PREF:'ar',FIX_OVERLAPS:'false',REMOVE_HI:'false'});
 afterEach(()=>vi.unstubAllGlobals());

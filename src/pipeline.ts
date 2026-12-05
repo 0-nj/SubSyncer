@@ -13,6 +13,7 @@ import { canonicalLanguage, stremioLanguage } from './languages.js';
 import type { Config } from './config.js';
 import { buildRowLabel, formatterHidesResult } from './label/label.js';
 import {filenameMatchPercent} from './label/filename-match.js';
+import {knownWrongLanguage} from './verify/script-check.js';
 import {compactSubtitleFilename} from './subtitle-filename.js';
 import { parseRelease } from './parse/release.js';
 import { detectForced, isForced } from './parse/forced.js';
@@ -602,7 +603,8 @@ async function rankSubtitles(subs:RawSubtitle[],extras:RequestExtras,config:Conf
     episode: identity.episode ?? parsed.episode,
   };
   // "Filter hearing-impaired": SDH files go (by release name or the provider's own flag); otherwise they rank as any other.
-  const candidates = (await buildCandidates(subs)).filter(c => !config.removeHearingImpaired || !(c.parsed.sdh || c.raw.hearingImpaired === true));
+  // Files already found in another alphabet than their label (24 h) are dropped before any download.
+  const candidates = (await buildCandidates(subs)).filter(c => (!config.removeHearingImpaired || !(c.parsed.sdh || c.raw.hearingImpaired === true)) && !knownWrongLanguage(c.raw.url, c.raw.lang));
 
   const scored = scoreAll(candidates, target, extras, {
     preferSubbed: true,

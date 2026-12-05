@@ -25,7 +25,8 @@ export function isTorBoxVideo(url: URL): boolean {
  *  itself, so the Usenet provider sees AIOStreams' address only. Any other AIOStreams path (its `/static/500.mp4`
  *  placeholder for a bad token, proxies, playback redirects) is not this. */
 export function isAioUsenetStream(url:URL):boolean{
-  return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&/^\/api\/v1\/usenet\/stream\/[A-Za-z0-9._~%-]{8,}(?:\/[^/]{1,300})?$/.test(url.pathname);
+  // `/api/v1/engine/stream/<token>`: newer AIOStreams builds serve their Usenet streams there (reached from /debrid/playback).
+  return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&/^\/api\/v1\/(?:usenet|engine)\/stream\/[A-Za-z0-9._~%-]{8,}(?:\/[^/]{1,300})?$/.test(url.pathname);
 }
 /** AIOStreams' proxy (`/api/v1/proxy/<token>[/<file>]`): AIOStreams resolves the debrid or Usenet link and downloads the
  *  file itself, so the service sees AIOStreams' address only, for the player and for this read alike. */

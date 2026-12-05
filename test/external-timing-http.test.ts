@@ -22,7 +22,7 @@ it('uses and caches English for regular Arabic playback with AI disabled, retain
  vi.mocked(fetchForRequest).mockResolvedValue({subtitles:[],ok:[],failed:[],resolvedPath:null});
  let time=10,seed=47;const times=Array.from({length:150},()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;time+=4+seed/2**32*6;return time;});
  const stamp=(t:number)=>{const ms=Math.round(t*1000);return [Math.floor(ms/3600000),Math.floor(ms/60000)%60,Math.floor(ms/1000)%60].map(n=>String(n).padStart(2,'0')).join(':')+','+String(ms%1000).padStart(3,'0');};
- const srt=(shift:number)=>times.map((t,i)=>`${i+1}\n${stamp(t+shift)} --> ${stamp(t+shift+2)}\nDialogue ${i}`).join('\n\n');
+ const srt=(shift:number)=>times.map((t,i)=>`${i+1}\n${stamp(t+shift)} --> ${stamp(t+shift+2)}\nDialogue ${i} حوار المشهد`).join('\n\n');
  const load=vi.spyOn(providers,'download').mockResolvedValue(srt(0));vi.spyOn(outbound,'remoteFetch').mockImplementation(async()=>new Response(srt(3)));
  const base=loadConfig({PUBLIC_MODE:'true',PUBLIC_URL:'https://subs.example'}),server=createServer(createApp(base,{users,providers}));
  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+(server.address() as AddressInfo).port;

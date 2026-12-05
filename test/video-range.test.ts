@@ -49,6 +49,14 @@ describe('bounded TorBox video ranges',()=>{
   reader=new VideoReader('https://aio.example/api/v1/debrid/playback/cfg/x/y/z/f.mkv',['https://aio.example'],1024,5000,[],undefined,['https://aio.example']);
   expect((await reader.read(0,2)).bytes.toString()).toBe('abc');expect(state.requested).toBe(2);
  });
+ it('follows an AIOStreams playback link to its engine stream (newer AIOStreams builds) and reads it',async()=>{
+  state.location='https://aio.example/api/v1/engine/stream/'+'a'.repeat(746);
+  reader=new VideoReader('https://aio.example/api/v1/debrid/playback/cfg/x/y/z/f.mkv',['https://aio.example'],1024,5000,[],undefined,['https://aio.example']);
+  expect((await reader.read(0,2)).bytes.toString()).toBe('abc');expect(state.requested).toBe(2);
+  expect(isAioUsenetStream(new URL('https://aio.example/api/v1/engine/stream/abcdefgh1234'))).toBe(true);
+  expect(isAioUsenetStream(new URL('https://aio.example/api/v1/engine/stream/abcdefgh1234?u=https://evil'))).toBe(false);
+  expect(isAioUsenetStream(new URL('https://aio.example/api/v1/engine/other/abcdefgh1234'))).toBe(false);
+ });
  it('does not follow an AIOStreams Usenet link that redirects to its error placeholder',async()=>{
   state.location='https://aio.example/static/500.mp4';
   reader=new VideoReader('https://aio.example/api/v1/usenet/stream/abcdefgh1234/x.mkv',['https://aio.example'],1024,5000,[],undefined,['https://aio.example']);

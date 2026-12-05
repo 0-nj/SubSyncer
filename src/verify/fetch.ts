@@ -11,6 +11,7 @@ import { countOverlaps, parseCues, MAX_OVERLAP_CUES } from '../shift/overlap.js'
 import { parseTimingHeader } from '../shift/timestamps.js';
 import { createHash } from 'node:crypto';
 import {cachedVideoAlignment} from '../video-sync/cache.js';
+import {rememberWrongLanguage,wrongScript} from './script-check.js';
 
 /** Statuses that indicate the server refused us specifically, not a dead link. */
 const IP_BLOCK_STATUSES = new Set([401, 403, 429]);
@@ -73,7 +74,9 @@ export async function fetchAndInspect(
     }
 
     const buf = await readBoundedBody(res,options.maxBytes);
-    return inspectContent(Buffer.from(buf), options, res.status);
+    const inspected = inspectContent(Buffer.from(buf), options, res.status);
+    if (inspected.verification.failureCode === 'wrong_language' && options.languageHint) rememberWrongLanguage(url, options.languageHint);
+    return inspected;
   } catch (err) {
     const error = err instanceof Error ? err.name : 'error';
     const provider=err as {status?:number;code?:string;retryAt?:number};
@@ -119,6 +122,15 @@ export function inspectContent(buf: Buffer, options: FetchOptions = DEFAULT_FETC
         bytes: buf.byteLength,
         cueCount: 0,
       },
+      timeline: [],
+      blocked: false,
+    };
+  }
+
+  // Labelled one language, written in another alphabet (an Amharic file sent as Arabic): unusable for that language.
+  if (wrongScript(text, options.languageHint)) {
+    return {
+      verification: { ok: false, status: status, error: 'wrong language', failureCode: 'wrong_language', bytes: buf.byteLength, cueCount: timeline.length },
       timeline: [],
       blocked: false,
     };

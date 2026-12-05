@@ -88,7 +88,7 @@ it('reuses a known fingerprint with matching filename hints without leaking to a
 it('inspects beyond the first display page to discover a better timed release',async()=>{
  let seed=23,t=10;const times=Array.from({length:120},()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;t+=3+seed/2**32*6;return t;});
  const stamp=(t:number)=>{const ms=Math.round(t*1000);return '00:'+String(Math.floor(ms/60000)).padStart(2,'0')+':'+String(Math.floor(ms/1000)%60).padStart(2,'0')+','+String(ms%1000).padStart(3,'0');};
- const srt=(delta:number,word:string)=>times.map((t,i)=>`${i+1}\n${stamp(t+delta)} --> ${stamp(t+delta+2)}\n${word} ${i}\n`).join('\n');
+ const srt=(delta:number,word:string)=>times.map((t,i)=>`${i+1}\n${stamp(t+delta)} --> ${stamp(t+delta+2)}\n${word} ${i} كلام في المشهد\n`).join('\n');
  mockNetwork(async(url:string)=>new Response(srt(url.includes('good')?0:80,String(url))));
  const rows=Array.from({length:8},(_,i)=>({id:'bad'+i,url:'https://cdn.example/bad'+i+'.srt',lang:'ar',releaseName:'Movie.720p.WEB-DL'}));
  rows.push({id:'good',url:'https://cdn.example/good.srt',lang:'ar',releaseName:'Movie.2160p.WEB-DL'});

@@ -14,7 +14,7 @@ import type {RawSubtitle} from '../src/types.js';
 let time=20,seed=47;
 const cues=Array.from({length:300},()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;time+=4+seed/2**32*6;return {start:time,end:time+2};});
 const stamp=(t:number)=>{const ms=Math.round(t*1000);return [Math.floor(ms/3600000),Math.floor(ms/60000)%60,Math.floor(ms/1000)%60].map(n=>String(n).padStart(2,'0')).join(':')+','+String(ms%1000).padStart(3,'0');};
-const srt=(shift=0,endExtra=0)=>cues.map((c,i)=>`${i+1}\n${stamp(c.start+shift)} --> ${stamp(c.end+shift+endExtra)}\nDialogue ${i}`).join('\n\n');
+const srt=(shift=0,endExtra=0)=>cues.map((c,i)=>`${i+1}\n${stamp(c.start+shift)} --> ${stamp(c.end+shift+endExtra)}\nDialogue ${i} حوار المشهد`).join('\n\n');
 const config=loadConfig({PUBLIC_MODE:'true',AUTO_SHIFT:'true'}),extras={videoHash:'0123456789abcdef',filename:'Example.2025.1080p.WEB-DL-GROUP.mkv'};
 const embedded={timeline:cues.map(c=>c.start),cues,source:'embedded' as const,method:'mkv-index' as const,bytesRead:100};
 const english:RawSubtitle={id:'en',lang:'en',url:'https://secret.example/private-key/file.srt',releaseName:'Example.2025.1080p.WEB-DL-GROUP'};
