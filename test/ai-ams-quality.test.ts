@@ -6,7 +6,7 @@ import { AITranslationService } from '../src/ai/service.js';
 import { translateBatch } from '../src/ai/provider.js';
 import { arabicProblems, balanceLines, persianLetters } from '../src/ai/arabic-qa.js';
 import { forbiddenUsed, termPacksFor, termsFor, termsInCues } from '../src/ai/terms/genre-terms.js';
-import { oracleHints, oracleOffset } from '../src/ai/oracle.js';
+import { oracleAlignment, oracleHints, oracleOffset } from '../src/ai/oracle.js';
 import { learnNames, nameWords, namesIn, ShowNames } from '../src/ai/names.js';
 import { formatArabic } from '../src/shift/arabic.js';
 import type { AICue } from '../src/ai/subtitles.js';
@@ -98,6 +98,28 @@ describe('4. second-language hints', () => {
     const hints = oracleHints(source, oracle);
     expect(hints.get(2)).toBe('¿Estás lista?');
     expect(hints.has(1)).toBe(false);
+  });
+  // An hour of cues with uneven gaps (milliseconds), like a real film.
+  const long = (() => { let t = 5000; return Array.from({ length: 900 }, (_, i) => { const c: AICue = { id: i + 1, start: t, end: t + 1500, text: i % 2 ? 'Are you ready?' : 'The car is outside.' }; t += 2000 + (i * 7919) % 3000; return c; }); })();
+  const helperAt = (ratio: number, offset: number) => long.map(c => ({ ...c, start: (c.start - offset) / ratio, end: (c.end - offset) / ratio, text: c.id % 2 ? 'El coche está fuera.' : '¿Estás lista?' }));
+  it('matches a helper at another frame rate (25 fps against a 23.976 source)', () => {
+    const ratio = 25 / (24000 / 1001), helper = helperAt(ratio, 3000);
+    // one offset alone cannot follow the drift (2.5 minutes an hour): at most a few chance hits line up
+    expect(oracleOffset(long, helper)).not.toBe(3000);
+    const aligned = oracleAlignment(long, helper)!;
+    expect(aligned.ratio).toBeCloseTo(ratio, 4);
+    expect(Math.abs(aligned.offset - 3000)).toBeLessThanOrEqual(250);
+    const hints = oracleHints(long, helper);
+    expect(hints.size).toBe(450);
+    expect(hints.get(900)).toBe('¿Estás lista?');
+    // and the other way round: a 23.976 helper on a 25 fps source
+    const back = oracleAlignment(long, helperAt(1 / ratio, -1500))!;
+    expect(back.ratio).toBeCloseTo(1 / ratio, 4);
+  });
+  it('keeps the same speed for a helper that is only offset', () => {
+    expect(oracleAlignment(long, helperAt(1, -2000))).toEqual({ ratio: 1, offset: -2000 });
+    expect(oracleAlignment(source, oracle)).toEqual({ ratio: 1, offset: 2000 });
+    expect(oracleHints(long, helperAt(1, -2000)).size).toBe(450);
   });
   it('gives nothing for a file that does not line up', () => {
     const random = Array.from({ length: 40 }, (_, i) => cue(i + 1, (i * 37) % 160 + 0.13 * i, 'x'));
