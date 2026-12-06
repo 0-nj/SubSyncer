@@ -32,13 +32,13 @@ it('every code is found by itself for 24 hours, with settings (no keys), sources
  const dir=mkdtempSync(join(tmpdir(),'support-')),store=new SupportDiagnostics(dir),owner='e'.repeat(32);
  const config={language:'ro',resultLocale:'en',upstreams:['https://opensubtitles-v3.strem.io','https://addon.example/secret-token-abcdefghijklmnopqrstuvwxyz/manifest.json'],subsroApiKey:'SECRET-SUBSRO',subdlApiKey:'',realdebridApiKey:'SECRET-RD',streamAddons:['https://aio.example/stremio/SECRET-AIO/manifest.json'],aiEnabled:true,aiProvider:'gemini',aiApiKey:'SECRET-AI',aiModel:'gemini-2.5-flash'} as never;
  const codes=[];for(let i=0;i<30;i++)codes.push(store.record(owner,{event:'playback',timingStatus:'unavailable'},'Stremio/5.0.1',{settings:supportSettings(config),sources:[{name:'Subs.ro',status:'error',rows:0,problem:'Subs.ro rejected the key; check it in setup'}],trail:[{event:'source_search_failed',source:'Subs.ro',status:400}]})!.supportCode);
- const found=store.lookup(codes[0].toLowerCase()) as any;
+ const found=store.lookup(codes[0]!.toLowerCase()) as any;
  expect(found.settings).toMatchObject({language:'ro',sources:['Subs.ro'],sync:['Real-Debrid'],streamAddons:['aio.example'],addons:['addon.example'],ai:{enabled:true,provider:'gemini'}});
  expect(found.sources[0].problem).toContain('rejected the key');expect(found.trail[0]).toMatchObject({source:'Subs.ro',status:400});expect(found.install).toMatch(/^[\w-]+$/);
  const json=JSON.stringify(found);for(const secret of ['SECRET','secret-token',owner])expect(json).not.toContain(secret);
  expect(store.lookup('SS-0000000000000000')).toBeUndefined();expect(store.lookup('nonsense')).toBeUndefined();
- expect(store.lookup(codes[0],Date.now()+25*3600000)).toBeUndefined();
- store.prune(Date.now()+25*3600000);expect(new SupportDiagnostics(dir).lookup(codes[29])).toBeUndefined();
+ expect(store.lookup(codes[0]!,Date.now()+25*3600000)).toBeUndefined();
+ store.prune(Date.now()+25*3600000);expect(new SupportDiagnostics(dir).lookup(codes[29]!)).toBeUndefined();
  const again=store.record(owner,{event:'playback',timingStatus:'ready'})!.supportCode;expect(store.lookup(again)).toBeDefined();
  store.forget(owner);expect(store.lookup(again)).toBeUndefined();
 });
