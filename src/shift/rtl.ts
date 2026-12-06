@@ -6,7 +6,9 @@ const RLE='‫',PDF='‬';
 const BIDI=/[؜‎‏‪-‮⁦-⁩]/;
 const EDGE_BIDI=/^[؜‎‏‪-‮⁦-⁩]+|[؜‎‏‪-‮⁦-⁩]+$/g;
 const MIRROR:Record<string,string>={'(':')',')':'(','[':']',']':'[','«':'»','»':'«'};
-const NEUTRAL=/[\s\-–—()[\]«»"'.!?؟،,;؛…:]/;
+// ♪ / ♫ (song lines) are neutral edges too, as in AMS Localization's END_PUNCT (MIT). Braces are not: in subtitle
+// text they open and close ASS override tags ({\an8}), which tags() keeps apart.
+const NEUTRAL=/[\s\-–—()[\]«»"'.!?؟،,;؛…:♪♫]/;
 const END=/[.!?؟،,;؛…:]/;
 const MAX_LINE=2000;
 /** Leading tags, text, trailing tags. Tags inside the text stay where they are. */
@@ -47,10 +49,10 @@ function balanced(text:string):boolean{
  return !stack.length;
 }
 /** Swap the neutral edges of a reversed line. Punctuation moves without the space it had on the far side
- *  (`! كلا` -> `كلا!`); a dash keeps its space (`.نعم -` -> `- نعم.`). */
+ *  (`! كلا` -> `كلا!`); a dash or a note keeps its space (`.نعم -` -> `- نعم.`, `.أحبك ♪` -> `♪ أحبك.`). */
 function swapEdges(lead:string,body:string,trail:string,kept=''):string{
  const head=flip(trail),tail=flip(lead);
- return (/[-–—]/.test(head)?head:head.trimEnd())+body+kept+(/[-–—]/.test(tail)?tail:tail.trimStart());
+ return (/[-–—♪♫]/.test(head)?head:head.trimEnd())+body+kept+(/[-–—♪♫]/.test(tail)?tail:tail.trimStart());
 }
 function unreverse(text:string):string{
  const t=text.trim();

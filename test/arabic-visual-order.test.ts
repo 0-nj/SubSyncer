@@ -30,4 +30,11 @@ describe('visual-order Arabic dialogue',()=>{
   expect(formatArabic(normal,{punctuation:true})).toBe(shown);
   expect(formatArabic(shown,{punctuation:true})).toBe(shown);
  });
+ it('treats ♪ as a neutral edge: song lines read right to left, sound tags stay whole',()=>{
+  const normal='1\n00:00:01,000 --> 00:00:02,000\n♪ أحبك.\n[هدير رعد]\n\n2\n00:00:03,000 --> 00:00:04,000\n- ♪ أحبك\n- لا\n';
+  const out=strip(formatArabic(normal,{punctuation:true}));
+  expect(out).toContain('\n.أحبك ♪\n[هدير رعد]\n');
+  expect(out).toContain('\nأحبك ♪ -\nلا -\n');
+  expect(strip(formatArabic(out,{punctuation:true}))).toContain('\nأحبك ♪ -\nلا -\n');
+ });
 });

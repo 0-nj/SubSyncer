@@ -49,3 +49,11 @@ it('repairs bracket-only, dash-first and spaced reversals in a reversed file',()
  expect(texts(arabicRtl(srt('(موسيقى)','قال (أحمد) شيئًا','(موسيقى','.لا أعرف','!نعم','؟لماذا'))).slice(0,3).map(plain)).toEqual(['(موسيقى)','قال (أحمد) شيئًا','(موسيقى']);
  expect(texts(arabicRtl(srt('كريس) هذا رائع)','لا أعرف.'))).map(plain)[0]).toBe('كريس) هذا رائع)');
 });
+// AMS Localization 2242a00: ♪ is a neutral end mark like ] (song lines, sound tags).
+it('anchors song and sound-tag lines and repairs reversed ♪ lines',()=>{
+ const lines=['[هدير رعد]','كلمات الأغنية ♪','♪ لا أعرف ♪','{\\an8}♪ نعم'];
+ expect(texts(arabicRtl(srt(...lines)))).toEqual([R+'[هدير رعد]'+P,R+'كلمات الأغنية ♪'+P,R+'♪ لا أعرف ♪'+P,'{\\an8}'+R+'♪ نعم'+P]);
+ const out=texts(arabicRtl(srt('.أحبك ♪','[هدير رعد]','.لا أعرف','!نعم','؟لماذا')));
+ expect(out.slice(0,2)).toEqual([R+'♪ أحبك.'+P,R+'[هدير رعد]'+P]);
+ expect(arabicRtl(arabicRtl(srt('.أحبك ♪','.لا أعرف','!نعم','؟لماذا')))).toBe(arabicRtl(srt('.أحبك ♪','.لا أعرف','!نعم','؟لماذا')));
+});

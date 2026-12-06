@@ -5,10 +5,11 @@ export interface ArabicOptions {punctuation?:boolean;diacritics?:boolean;/** AI 
 const ARABIC=/[\u0621-\u064a\u066e-\u06d3\u06fa-\u06ff]/;
 const MARKS=/[\u200e\u200f\u202a-\u202e]/g;
 const MIRROR:Record<string,string>={'(':')',')':'(','[':']',']':'[','\u00ab':'\u00bb','\u00bb':'\u00ab'};
-// Neutral characters a bidi-unaware release stores on the wrong edge of an RTL line.
-const EDGE_CHAR=/[\s\-\u2013\u2014()[\]\u00ab\u00bb"'.!?\u061f\u060c,\u061b;\u2026:]/;
+// Neutral characters a bidi-unaware release stores on the wrong edge of an RTL line; ♪ ♫ too (song lines, as in
+// AMS Localization's END_PUNCT, MIT). Braces are not: they open and close ASS tags, split off before this.
+const EDGE_CHAR=/[\s\-\u2013\u2014()[\]\u00ab\u00bb"'.!?\u061f\u060c,\u061b;\u2026:\u266a\u266b]/;
 // For display order: ؟ and ؛ are right-to-left letters to the layout, so they stay where they are.
-const DISPLAY_EDGE_CHAR=/[\s\-\u2013\u2014()[\]\u00ab\u00bb"'.!?\u060c,;\u2026:]/;
+const DISPLAY_EDGE_CHAR=/[\s\-\u2013\u2014()[\]\u00ab\u00bb"'.!?\u060c,;\u2026:\u266a\u266b]/;
 /** Leading neutral run, body, trailing neutral run: one scan from each end, linear in the line. */
 function edges(text:string,edge=EDGE_CHAR):[string,string,string]{
  let a=0,b=text.length;
