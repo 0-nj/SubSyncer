@@ -159,7 +159,6 @@ function resultPercent(c:Candidate):{text:string;filename:boolean} {
  return {text:'?%',filename:false};
 }
 export function buildRowLabel(c:Candidate,index:number,total:number,locale:string='en',format?:string):string {
-  const percent=resultPercent(c);
   if(c.raw.wyzieAiCached===true&&!format)return buildWyzieAIResultLabel(true,locale,timingDescription(c),index,total)+((m=>m?' · '+m:'')(filenameMatchText(c,locale)));
   if(format)return formatResultLabel(c,index,total,locale,format);
   const notes:string[]=[];
