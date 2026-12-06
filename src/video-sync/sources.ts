@@ -47,6 +47,7 @@ async function newestFiles(key:string,fetcher:typeof fetch):Promise<any[]>{
 const pending=new Map<string,Promise<any[]>>();
 /** A key TorBox refuses (401/403 on every list) stays refused: one dead key asked 311 times in three hours (2026-11-12). */
 const AUTH_FAILURE_MS=15*60000;
+const PLAN_FAILURE_MS=6*3600000;
 const authFailures=new Map<string,{until:number;error:unknown}>();
 export const sourceJson=async(url:string,headers:Record<string,string>={},fetcher:typeof fetch=publicFetch as typeof fetch):Promise<any>=>{
   const r=await fetcher(url,{headers:{Accept:'application/json','User-Agent':'SubSyncer/1.5.5',...headers},signal:AbortSignal.timeout(12000)});
@@ -153,7 +154,9 @@ async function accountFiles(key:string,fetcher:typeof fetch,fresh=false,onDiagno
       }catch(error){failed++;lastError=error;if(error instanceof TimingError&&(error.status===401||error.status===403))authFailed++;onDiagnostic?.({event:'video_timing_failure',stage:'discovery',source:'torbox',operation:'list_'+kind,...timingFailure(error)});}
     }));
     if(!answered){
-      if(failed&&authFailed===failed){authFailures.set(identity,{until:Date.now()+AUTH_FAILURE_MS,error:lastError});while(authFailures.size>500)authFailures.delete(authFailures.keys().next().value!);}
+      // A plan without API access does not change within minutes (two installs asked every 15 min all day, 2026-12-05).
+      const plan=lastError instanceof TimingError&&/PLAN_RESTRICTED/i.test(lastError.detail??'');
+      if(failed&&authFailed===failed){authFailures.set(identity,{until:Date.now()+(plan?PLAN_FAILURE_MS:AUTH_FAILURE_MS),error:lastError});while(authFailures.size>500)authFailures.delete(authFailures.keys().next().value!);}
       throw lastError;
     }
     // A partial outage is not an authoritative empty inventory. Do not let it

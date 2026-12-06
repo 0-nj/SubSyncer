@@ -550,6 +550,14 @@ function explicitCreditLine(plain:string):boolean {
   const bare=unwrap(text);
   return bare!==text&&bare.length>0&&explicitCreditShape(bare);
 }
+const AT_WRAPPED=/^@{2,}.*@{2,}$/;
+/** A line wrapped in @@ with no credit sign inside ("@@ Long distance information @@"). */
+function atLyric(plain:string):boolean {
+  const line=plain.replace(/^[-–—]\s*/,'').trim();
+  if(!AT_WRAPPED.test(line))return false;
+  const inner=line.replace(/^@+|@+$/g,'').trim();
+  return inner.length>0&&!/@/.test(inner)&&!CREDIT_HINT.test(inner)&&!/[\d_]/.test(inner);
+}
 function explicitCreditShape(text:string):boolean {
   return EXPLICIT_CREDIT_LINES.some(pattern=>pattern.test(text))||LINES_20261113_TOKEN.test(text)&&LINES_20261113.some(pattern=>pattern.test(text))||LINES_20261115_TOKEN.test(text)&&LINES_20261115.some(pattern=>pattern.test(text))||LINES_20261116_TOKEN.test(text)&&LINES_20261116.some(pattern=>pattern.test(text));
 }
@@ -768,9 +776,13 @@ export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:stri
   // ...and so is one inside a sentence of four words or more (Netflix's "للمساعدة … زوروا FINDAHELPLINE.COM").
   const otherWords=plain.split(/\s+/).filter(w=>!/[.@©]|^www|^https?:/i.test(w)&&/\p{L}{2}/u.test(w)).length;
   if(SCORE_LINK.test(plain))add(spoken||otherWords>=4||/\.\s*$/.test(plain)?1:2,'link');
-  const learned=adMemory().learned(line);if(learned)add(2,'learned');
+  // A short sentence with no sign in it is speech, however often it repeats ("Terima kasih.", ".תודה", "ووו!",
+  // "Now!"; prod 2026-12-05: learned or flagged once by an AI translator, then removed at the edges of every file).
+  // Right-to-left lines can carry their full stop at the start.
+  const bareSpeech=words<=6&&/^[-–—\s]*[.!?؟…]|[.!?؟…]\s*["'”»]?\s*$/.test(plain)&&!SCORE_LINK.test(plain)&&!/[@#©|\d]/.test(plain)&&!CREDIT_HINT.test(plain);
+  const learned=!bareSpeech&&adMemory().learned(line);if(learned)add(2,'learned');
   // An AI translator answered this line as an ad before: as strong as learned, still needs one more sign alone.
-  if(adMemory().aiFlagged(line))add(2,'ai');
+  if(!bareSpeech&&adMemory().aiFlagged(line))add(2,'ai');
   if(ctx.edge)add(1,'edge');
   if(SCORE_DECORATION.test(line.replace(/\{[^{}]*\}|<[^<>]+>/g,''))||SCORE_COLOUR.test(line)&&words<=4&&!/[.,?!؟،…:：]/.test(plain.replace(/[:：]\s*$/,'')))add(1,'style');
   if(SCORE_NAMES.test(plain))add(1,'names');
@@ -801,6 +813,9 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
   // cold open ("ترجمة شريف / @name" at 3:35, the file's first cue, 2026-12-02 scan).
   const firstCue = blocks.findIndex(b => b.start !== null);
   const script = credits ? mainScript(normalised) : undefined;
+  // "@@ Give me @@ / @@ Information @@": some files mark song lines with @@ instead of ♪. A signature in @@ comes once
+  // or twice; three or more such lines are lyrics and stay unless they name a credit (prod 2026-12-05: 33 lines of one song).
+  const atLyrics = credits && blocks.reduce((n, b) => n + b.text.split('\n').filter(line => AT_WRAPPED.test(plainText(line).replace(/^[-–—]\s*/, '').trim())).length, 0) >= 3;
 
   // Count affected cues, including mixed cues whose dialogue remains.
   let removed = 0;
@@ -835,7 +850,7 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
         foreignHeading=false;
         if(credits&&plain&&foreignNames(plain)){log(line,'foreign_names');dropped++;return false;}
       }
-      if(credits&&explicitCreditLine(plain)){
+      if(credits&&explicitCreditLine(plain)&&!(atLyrics&&atLyric(plain))){
         log(line,'explicit');
         foreignHeading=FOREIGN_LABEL.test(plain.replace(/^[-–—:：.،؛!\s=*×~"“«»]+/,'').replace(/[\s"”»«=~*-]+$/,''));
         dropped++;headingDropped=/(?:[:：]|بواسطة|من\s+قبل|\bby)\s*[=*~-]*$/i.test(plain);return false;

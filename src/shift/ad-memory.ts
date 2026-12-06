@@ -41,9 +41,15 @@ export function normaliseLine(line:string):string {
  */
 export function isSoundOrRecap(normalised:string):boolean {
   const line=normalised.replace(/^[-–—\s"'«“]+|["'»”\s]+$/g,'');
-  return /^(\[[^\[\]]*\]|\([^()]*\)|[♪♫][^]*)$/u.test(line)&&!/www\.|https?:|@|\.(com|net|org|ir|ro|me|tv)\b/i.test(line)
-    &&!/\b(by|sub|subs|subtitle[sd]?|translat\w*|sync\w*|team)\b|ترجم|تعديل|توقيت|سحب|تنزيل|تحميل/iu.test(line)
-    ||/^(previously on|في الحلقات السابقة|سابقا في|anteriormente en|précédemment dans|zuvor bei|önceki bölümlerde)/iu.test(line);
+  // A tag split over two cues keeps one bracket ("(grand orchestral fanfare" / "fades)"). A bare "by" is a lyric
+  // ("♪ stand by me ♪", removed from 6 files on prod 2026-12-05); a credit in a song line names its job.
+  return /^(\[[^\[\]]*\]?|[^\[\]]*\]|\([^()]*\)?|[^()]*\)|[♪♫][^]*)$/u.test(line)&&!/www\.|https?:|@|\.(com|net|org|ir|ro|me|tv)\b/i.test(line)
+    &&!/\b(sub|subs|subtitle[sd]?|translat\w*|sync\w*|ripped|encoded|team)\b|ترجم|تعديل|توقيت|سحب|تنزيل|تحميل/iu.test(line)
+    ||/^(previously,?\s*on|في الحلقات السابقة|سابقا في|anteriormente en|précédemment dans|zuvor bei|önceki bölümlerde)/iu.test(line)
+    // The show's own captions ("Next Episode", "To be continued…") repeat across titles like recaps do.
+    ||/^(?:to be continued|next episode|next time(?: on)?|in the next episode|coming up next|يتبع)[\s.…!:]*$/iu.test(line)
+    // One romaji syllable per cue: an anime song's karaoke split ("shi", "tsu"; removed 31 times on prod 2026-12-05).
+    ||/^(?:[bcdfghjkmnprstwyz]{0,2}h?y?[aeiou]|n)$/u.test(line);
 }
 export function wordsOf(line:string):string[] {
   return (line.match(/[\p{L}\p{N}_]{3,}/gu)??[]).filter(w=>!/^\d+$/.test(w));

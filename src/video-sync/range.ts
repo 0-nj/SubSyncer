@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { isPublicAddress,pickAddress,pinnedLookup } from '../public-fetch.js';
 import {isFetchableUrl} from '../net.js';
-import {TimingError,retryTiming,retryAfterMs,type TimingDiagnostic} from './diagnostics.js';
+import {TimingError,errorDetail,retryTiming,retryAfterMs,type TimingDiagnostic} from './diagnostics.js';
 
 /** Keep recognized non-TorBox debrid accounts out of server-side video reads. */
 export function isRestrictedDebridVideo(raw:string):boolean {
@@ -210,7 +210,18 @@ export class VideoReader {
         if(status>=300&&status<400&&res.headers.location){res.destroy();this.readOnce(from,to,new URL(res.headers.location,target).href,hops+1).then(resolve,reject);return;}
         // Refuse the response at its headers, before a server ignoring Range sends the video.
         const range=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(res.headers['content-range']??''));
-        if(status!==206||!this.videoAllowed(target)||!range||Number(range[1])!==from||Number(range[2])>to||!Number.isSafeInteger(Number(range[3]))){res.destroy();reject(new TimingError(status===429?'Video host rate limited':'Video range refused',status===429?'rate_limited':status>=500?'http_error':'range_refused',status===429||status>=500,status,retryAfterMs(String(res.headers['retry-after']??'')),target.hostname));return;}
+        if(status!==206||!this.videoAllowed(target)||!range||Number(range[1])!==from||Number(range[2])>to||!Number.isSafeInteger(Number(range[3]))){
+          const refuse=(detail?:string)=>reject(new TimingError(status===429?'Video host rate limited':'Video range refused',status===429?'rate_limited':status>=500?'http_error':'range_refused',status===429||status>=500,status,retryAfterMs(String(res.headers['retry-after']??'')),target.hostname,detail));
+          // A 4xx says why in a short body (TorBox's CDN answered 400 to 15 first reads on prod 2026-12-05, reason unknown):
+          // read it only when the server states a small length, and keep 1 KB of it for the log.
+          const length=Number(res.headers['content-length']);
+          if(status>=400&&status<500&&status!==429&&Number.isSafeInteger(length)&&length>0&&length<=4096){
+            const parts:Buffer[]=[];let size=0,done=false;
+            const finish=()=>{if(done)return;done=true;res.destroy();const text=Buffer.concat(parts).toString('utf8').trim();let said=text;try{const j=JSON.parse(text);said=[j?.error,j?.detail,j?.message].find(x=>typeof x==='string'&&x)??text;}catch{}refuse(said&&!/^\s*</.test(said)?errorDetail(said):said?'non-text response':undefined);};
+            res.on('data',(b:Buffer)=>{parts.push(b);size+=b.length;if(size>=1024)finish();});res.on('end',finish);res.on('error',finish);res.on('close',finish);
+            return;
+          }
+          res.destroy();refuse();return;}
         const expected=Number(range[2])-from+1, size=Number(range[3]);
         if(expected<=0||size<=0||Number(range[2])>=size||this.used+expected>this.maxBytes){res.destroy();reject(new TimingError('Video read budget exceeded','read_budget',false));return;}
         this.used+=expected;

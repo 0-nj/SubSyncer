@@ -164,3 +164,7 @@ it('refuses private redirects and oversized multipart bodies before downloading 
  reader=new VideoReader('https://cdn.torbox.app/file');
  await expect(reader.readMany([{from:0,to:2},{from:10,to:12}])).rejects.toMatchObject({code:'range_refused'});expect(state.read).toBe(false);expect(reader.bytesRead).toBe(0);
 });
+it('keeps a short stated 4xx reason for the log',async()=>{
+ state.status=400;state.body=Buffer.from('{"error":"LINK_EXPIRED"}');state.responseHeaders={'content-length':String(state.body.length)};reader=new VideoReader('https://cdn.torbox.app/file');
+ await expect(reader.read(0,2)).rejects.toMatchObject({status:400,code:'range_refused',detail:'LINK_EXPIRED'});
+});
