@@ -101,7 +101,7 @@ export function formatterGuideText():string{
   '', '## Notes',
   '- Write branch text in double quotes: ["yes"||"no"]. Inside a branch, values are written with braces: ["{subtitle.language}"||""].',
   '- Lines that end up empty are dropped.',
-  '- A template that never uses subtitle.ai, subtitle.source or subtitle.provider still gets a 🤖 mark on machine translations.',
+  '- Your template is shown exactly as written: SubSyncer adds no rank, 🤖 or note. To mark machine translations, use subtitle.ai, for example {subtitle.ai::istrue["🤖 "||""]}.',
   '- Modifiers not listed here are not supported (an unknown modifier leaves the value unchanged).',
   '',
  ].join('\n');

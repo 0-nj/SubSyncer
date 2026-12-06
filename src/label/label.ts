@@ -4,6 +4,7 @@ import { PHRASES } from './phrases.js';
 import { aioTemplateHides, isAioTemplate, renderAioTemplate, type FormatData } from './aio-format.js';
 import {compactSubtitleFilename,normalizeResolution} from '../subtitle-filename.js';
 /** Labels: `lang` stays a language code; ranking and release details go in `label`. */
+import { isCustomFormat } from './presets.js';
 import type { Candidate } from '../types.js';
 
 const LANG_NAMES: Record<string, string> = {
@@ -134,7 +135,8 @@ export function buildAIResultLabel(provider:string,release:string,locale:string,
   const name=provider==='gemini'?'Gemini':'OpenRouter';
   if(format){
     const label=formatResultLabel({raw:{id:'ai',lang:language,url:'',title:release,fileName:release,source:name,machineTranslated:true},parsed:{sdh:false,dub:false,parser:'none',confidence:0},releaseText:release,score:0,reasons:[]},index,total,locale,format);
-    return /[🤖]/u.test(label)||label.toLowerCase().includes(name.toLowerCase())?label:label+' · '+name+' AI';
+    // The user's own template is shown exactly as written; only SubSyncer presets add the provider.
+    return isCustomFormat(format)||/[🤖]/u.test(label)||label.toLowerCase().includes(name.toLowerCase())?label:label+' · '+name+' AI';
   }
   const rank=rankPrefix(index,total,locale);
   if(locale==='ar') {
@@ -144,7 +146,8 @@ export function buildAIResultLabel(provider:string,release:string,locale:string,
   return [rank+' AI',name,title,timingDisplay('timing unconfirmed',locale),...notes.map(note=>localize(note,locale))].filter(Boolean).join(' . ');
 }
 /** Wyzie's cache state remains visible even in compact result formats. */
-export function buildWyzieAIResultLabel(cached:boolean,locale:string,timing='timing unconfirmed',index?:number,total=1):string {
+export function buildWyzieAIResultLabel(cached:boolean,locale:string,timing='timing unconfirmed',index?:number,total=1,format?:string):string {
+ if(!cached&&isCustomFormat(format))return formatResultLabel({raw:{id:'wyzie-ai',lang:'ar',url:'',title:'Wyzie AI',source:'Wyzie AI',machineTranslated:true},parsed:{sdh:false,dub:false,parser:'none',confidence:0},releaseText:'Wyzie AI',score:0,reasons:[]},index??0,Math.max(total,(index??0)+1),locale,format!);
  const name=(index===undefined?'':rankPrefix(index,total,locale)+' ')+'Wyzie AI';
  return [name,cached?(locale==='ar'?'محفوظة':capital(phrase('cached',locale))):(locale==='ar'?'إنشاء':phrase('Generate',locale)),...(!cached?[locale==='ar'?'٢٥ رصيدًا':'25 '+phrase('credits',locale)]:[]),timingDisplay(timing,locale)].join(' · ');
 }
@@ -203,7 +206,7 @@ function localize(text:string,locale:string):string {
  return text.replace(/([+-]?\d+\.\d+)s\b/g,'$1 ث').replace(/\d/g,n=>'٠١٢٣٤٥٦٧٨٩'[Number(n)]!);
 }
 
-/** Mark machine translations (🤖) only when a custom formatter hides the provider; human rows are never marked,
+/** Mark machine translations (🤖) only when a preset format hides the provider (user templates are never marked); human rows are never marked,
  *  so a template without emojis stays exactly as written. Shared by setup previews. */
 export function decorateFormatterOrigin(format:string,label:string,language:string,ai:boolean,hasSource=true):string {
  if(!ai)return label;
@@ -251,6 +254,8 @@ function resultFields(c:Candidate,index:number,total:number,locale:string):Recor
  };
 }
 export function formatResultLabel(c:Candidate,index:number,total:number,locale:string,format:string,includeOrigin=true):string {
+ // Only SubSyncer's presets mark AI rows; a template the user wrote decides everything shown (2026-12-06).
+ if(isCustomFormat(format))includeOrigin=false;
  const percent=resultPercent(c);
  const fields=resultFields(c,index,total,locale);
  // AIOStreams-style templates ({subtitle.language::upper}, conditions, groups): the author decides everything shown.

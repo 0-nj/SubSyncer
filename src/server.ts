@@ -5,6 +5,7 @@ import {StreamBridge,streamClient,type Requester} from './stream-bridge.js';
 import {requiresConnectionValidation} from './config-validation.js';
 import {orderSubtitleResults} from './result-order.js';
 import {buildWyzieAIResultLabel} from './label/label.js';
+import {isCustomFormat} from './label/presets.js';
 import {VerifiedSubtitleTiming} from './verified-subtitle-timing.js';
 import {RequestIdentity as ClientRequestIdentity,RequestRateLimits,requestKind,isLoopback,rateSubject} from './request-rate.js';
 import {INTERNAL_LOOPBACK_HEADER,INTERNAL_LOOPBACK_TOKEN} from './public-fetch.js';
@@ -1272,7 +1273,8 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           const aiUrls=new Set<string>(),machineUrls=new Set(result.machineUrls??[]);
           const fileYear=await fileYearPromise,note=fileYear?yearNote(fileYear,playbackConfig.resultLocale??'en'):'';
           if(fileYear)console.log(JSON.stringify({event:'video_year_conflict',mediaId:directId,fileYear}));
-          const withNote=<T extends {id:string;label?:string}>(row:T):T=>!note||row.label?.includes(note)?row:{...row,label:(row.label??row.id)+' · '+note,...(row.id===row.label?{id:row.id+' · '+note}:{})};
+          // A template the user wrote is shown as written: no year note added to it.
+          const withNote=<T extends {id:string;label?:string}>(row:T):T=>!note||isCustomFormat(playbackConfig.resultFormat)||row.label?.includes(note)?row:{...row,label:(row.label??row.id)+' · '+note,...(row.id===row.label?{id:row.id+' · '+note}:{})};
           const finalizeRows=()=>orderSubtitleResults(subtitles,readyUrls,playbackConfig.resultLocale??'en',playbackConfig.preferSynced,{maxResults:playbackConfig.maxResults,aiUrls,machineUrls,timingTiers}).map(withNote);
           let wyzieAIShown=false;
           readyBody=JSON.stringify({subtitles:finalizeRows()});partialBodies.set(key,readyBody);
@@ -1303,7 +1305,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
               if(!cachedShown&&builtinWyzie.ai&&await wyzieFallback.canDownload(new URL(builtinWyzie.ai.url).pathname.split('/')[2]!.replace('.srt',''))){
                 wyzieAIShown=true;
                 aiUrls.add(builtinWyzie.ai.url);
-                const label=buildWyzieAIResultLabel(false,playbackConfig.resultLocale??'en');
+                const label=buildWyzieAIResultLabel(false,playbackConfig.resultLocale??'en','timing unconfirmed',subtitles.length,subtitles.length+1,playbackConfig.resultFormat);
                 addWyzieRows([{id:(subtitles.length+1)+'. '+label,label,lang:'ara',url:builtinWyzie.ai.url}]);
               }
               readyBody=JSON.stringify({subtitles:finalizeRows()});partialBodies.set(key,readyBody);

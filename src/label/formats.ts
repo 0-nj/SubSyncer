@@ -3,17 +3,7 @@ import {buildRowLabel,formatResultLabel,phrase} from './label.js';
 import {validAioTemplate,isAioTemplate} from './aio-format.js';
 const SIMPLE_FIELD=/\{(rank|language|title|filename|source|quality|sync|percent)\}/g;
 
-export const resultFormatPresets=[
- {id:'compact',locale:'en',en:'Compact: language and timing',ar:'مختصر: اللغة والتوقيت',format:'{rank}. {language} · {sync} · {percent}'},
- {id:'arabic-compact',en:'Arabic: language and timing',ar:'اللغة والتوقيت',locale:'ar',format:'{rank}. العربية · {sync} · {percent}'},
- {id:'source',locale:'en',en:'Source, quality and timing',ar:'المصدر والجودة والتوقيت',format:'{rank}. {source} · {quality} · {sync} · {percent}'},
- {id:'arabic-source',en:'Arabic: source, quality and timing',ar:'المصدر والجودة والتوقيت',locale:'ar',format:'{rank}. {source} · {quality} · {sync} · {percent}'},
- {id:'filename',locale:'en',en:'Filename and timing',ar:'اسم الملف والتوقيت',format:'{rank}. {filename} · {sync} · {percent}'},
- {id:'title',locale:'en',en:'Title, quality and timing',ar:'العنوان والجودة والتوقيت',format:'{rank}. {title} · {quality} · {sync} · {percent}'},
- {id:'arabic-title',en:'Arabic: title, quality and timing',ar:'العنوان والجودة والتوقيت',locale:'ar',format:'{rank}. {title} · {quality} · {sync} · {percent}'},
- {id:'arabic-filename',en:'Arabic: filename and timing',ar:'اسم الملف والتوقيت',locale:'ar',format:'{rank}. {filename} · {sync} · {percent}'},
- {id:'default',en:'Full description',ar:'الوصف الكامل',format:''},
-];
+export {resultFormatPresets} from './presets.js';
 /** The two example rows setup shows: a synced file and one matched by name only. */
 function exampleCandidates(locale:string):Candidate[]{
  const sample:Candidate={raw:{id:'example',lang:'ar',url:'',title:'Example Movie',fileName:'Example.Movie.2160p.WEB-DL.srt',source:'SubSource'},parsed:{parser:'none',confidence:0,sdh:false,dub:false,source:'web',resolution:'2160p'},releaseText:'Example.Movie.2160p.WEB-DL',score:0,reasons:['timing corrected'],verification:{ok:true,status:200,timingAnchored:true,timingSource:'embedded',agreement:.8,offset:2.1,rate:1,maxMovement:2.1}};
