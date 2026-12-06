@@ -31,8 +31,8 @@ You need Docker with the Compose plugin.
 
 ```sh
 mkdir subsyncer && cd subsyncer
-curl -fsSLO https://raw.githubusercontent.com/0-nj/SubSyncer/main/docker-compose.yml
-curl -fsSL https://raw.githubusercontent.com/0-nj/SubSyncer/main/.env.example -o .env
+curl -fsSLO https://raw.githubusercontent.com/0-nj/SubSyncer/stable/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/0-nj/SubSyncer/stable/.env.example -o .env
 # Edit .env: set PUBLIC_URL, ADMIN_USERNAME and ADMIN_PASSWORD at least.
 docker compose up -d
 ```
@@ -53,7 +53,7 @@ The image is `ghcr.io/0-nj/subsyncer` for `linux/amd64` and `linux/arm64`:
 
 | Tag | What it is |
 |---|---|
-| `stable` (also `latest`) | The tested version from `main`. Use this. |
+| `stable` (also `latest`) | The tested version from the `stable` branch. Use this. |
 | `beta` | New changes still being tried, from the `beta` branch. May break. |
 | `1.2.3`, `1.2`, `1` | Fixed versions, from release tags. |
 

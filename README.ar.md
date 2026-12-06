@@ -35,8 +35,8 @@
 
 ```sh
 mkdir subsyncer && cd subsyncer
-curl -fsSLO https://raw.githubusercontent.com/0-nj/SubSyncer/main/docker-compose.yml
-curl -fsSL https://raw.githubusercontent.com/0-nj/SubSyncer/main/.env.example -o .env
+curl -fsSLO https://raw.githubusercontent.com/0-nj/SubSyncer/stable/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/0-nj/SubSyncer/stable/.env.example -o .env
 # Edit .env: set PUBLIC_URL, ADMIN_USERNAME and ADMIN_PASSWORD at least.
 docker compose up -d
 ```
@@ -63,7 +63,7 @@ docker compose pull && docker compose up -d
 
 | الوسم | ما هو |
 |---|---|
-| ‎`stable`‎ (وأيضًا ‎`latest`‎) | النسخة المختبرة من ‎`main`‎. استخدم هذه. |
+| ‎`stable`‎ (وأيضًا ‎`latest`‎) | النسخة المختبرة من فرع ‎`stable`‎. استخدم هذه. |
 | ‎`beta`‎ | تغييرات جديدة ما زالت قيد التجربة، من فرع ‎`beta`‎. قد تتعطل. |
 | ‎`1.2.3`‎ و‎`1.2`‎ و‎`1`‎ | نسخ ثابتة، من وسوم الإصدارات. |
 

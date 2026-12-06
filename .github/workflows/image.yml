@@ -2,7 +2,7 @@ name: Publish container image
 
 on:
   push:
-    branches: [main, beta]
+    branches: [stable, beta]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -33,9 +33,9 @@ jobs:
           images: ghcr.io/${{ github.repository }}
           flavor: latest=false
           tags: |
-            # main = stable (also latest); beta = changes still being tried.
-            type=raw,value=stable,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            # stable branch = stable (also latest); beta = changes still being tried.
+            type=raw,value=stable,enable=${{ github.ref == 'refs/heads/stable' }}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/stable' }}
             type=raw,value=beta,enable=${{ github.ref == 'refs/heads/beta' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
