@@ -1,10 +1,14 @@
 import { geminiKeys, geminiModelChain, isFreeGeminiModel } from './ai-models.js';
 import type { SourceValidation } from './source-validation.js';
 import { arabicDialect } from './arabic-dialects.js';
+import { COMPATIBLE_NAME, compatibleParamFix, listCompatibleModels, normalizeCompatibleBaseUrl } from './ai-compatible.js';
+import { remoteFetch } from './public-fetch.js';
 
 export interface AIConfig {
-  provider: 'gemini' | 'openrouter';
+  provider: 'gemini' | 'openrouter' | 'compatible';
   apiKey: string;
+  /** OpenAI-compatible provider only: the service's base URL. */
+  baseUrl?: string;
   apiKeys?: string[];
   model: string;
   sourceLanguage: string;
@@ -32,7 +36,8 @@ export function builtinAIConfig(targetLanguage: string): AIConfig | undefined {
 export function validateAIConfig(raw: Record<string, unknown>, targetLanguage: string): AIConfig | undefined {
   if (raw.aiEnabled !== undefined && typeof raw.aiEnabled !== 'boolean') throw Error('Invalid AI setting');
   if (!raw.aiEnabled) return undefined;
-  if (raw.aiProvider !== 'gemini' && raw.aiProvider !== 'openrouter') throw Error('Choose Gemini or OpenRouter');
+  if (raw.aiProvider !== 'gemini' && raw.aiProvider !== 'openrouter' && raw.aiProvider !== 'compatible') throw Error('Choose Gemini, OpenRouter or OpenAI-compatible');
+  const baseUrl = raw.aiProvider === 'compatible' ? normalizeCompatibleBaseUrl(raw.aiBaseUrl) : undefined;
   const apiKey = typeof raw.aiApiKey === 'string' ? raw.aiApiKey.trim() : '';
   if (!apiKey || apiKey.length > 512 || /[\r\n\x00]/.test(apiKey)) throw Error('Enter a valid AI API key');
   const keys = raw.aiProvider === 'gemini' && raw.aiGeminiKeys !== undefined ? geminiKeys([apiKey, ...geminiKeys(raw.aiGeminiKeys).filter(key => key !== apiKey)]) : [];
@@ -47,11 +52,13 @@ export function validateAIConfig(raw: Record<string, unknown>, targetLanguage: s
   if (raw.aiArabicDialect !== undefined && raw.aiArabicDialect !== '' && raw.aiArabicDialect !== 'msa' && !arabicDialect(raw.aiArabicDialect)) throw Error('Invalid Arabic dialect');
   const dialect = targetLanguage === 'ar' ? arabicDialect(raw.aiArabicDialect)?.code : undefined;
   const arabic={punctuation:raw.arabicPunctuation===true,diacritics:raw.arabicDiacritics===true,numerals:raw.arabicNumerals===true};
-  return { ...(targetLanguage==='ar'&&Object.values(arabic).some(Boolean)?{arabic}:{}),provider: raw.aiProvider, apiKey, ...(keys.length > 1 ? { apiKeys: keys } : {}), model, sourceLanguage, targetLanguage, ...(dialect ? { dialect } : {}), sharePublic: true };
+  return { ...(targetLanguage==='ar'&&Object.values(arabic).some(Boolean)?{arabic}:{}),provider: raw.aiProvider, apiKey, ...(keys.length > 1 ? { apiKeys: keys } : {}), model, ...(baseUrl ? { baseUrl } : {}), sourceLanguage, targetLanguage, ...(dialect ? { dialect } : {}), sharePublic: true };
 }
 
 /** Authenticate and check model access without generating billable text. */
-export async function validateAIProvider(c: AIConfig, fetcher: typeof fetch = fetch): Promise<SourceValidation> {
+export async function validateAIProvider(c: AIConfig, fetchOverride?: typeof fetch): Promise<SourceValidation> {
+  if (c.provider === 'compatible') return validateCompatibleProvider(c, fetchOverride ?? remoteFetch);
+  const fetcher = fetchOverride ?? fetch;
   const name = c.provider === 'gemini' ? 'Google Gemini' : 'OpenRouter';
   try {
     if (c.provider === 'gemini') {
@@ -82,4 +89,32 @@ export async function validateAIProvider(c: AIConfig, fetcher: typeof fetch = fe
   } catch {
     return { id: 'ai', name, valid: false, required: true, message: 'Could not verify the AI key or model. Check provider access and model ID.' };
   }
+}
+
+/** OpenAI-compatible: the model list proves the link and key; services without one get a 1-token request instead. */
+async function validateCompatibleProvider(c: AIConfig, fetcher: typeof fetch): Promise<SourceValidation> {
+  const result = (valid: boolean, message: string, transient = false): SourceValidation => ({ id: 'ai', name: COMPATIBLE_NAME, valid, required: true, message, ...(transient ? { transient: true } : {}) });
+  const baseUrl = c.baseUrl ?? '';
+  const status = (error: unknown) => (error as { status?: number })?.status;
+  const problem = (code: number | undefined) => code === 401 || code === 403 ? result(false, 'The AI service rejected this key.')
+    : code === 404 ? result(false, 'Nothing answered at this link. Use the base link, for example https://api.openai.com/v1')
+    : code === 402 ? result(false, 'The AI service says this account has no credit.')
+    : code === 429 || (code !== undefined && code >= 500) ? result(false, 'The AI service is busy. Try again in a minute.', true)
+    : result(false, 'Could not reach the AI service at this link. Check the link and key.');
+  let listed: string[] | undefined;
+  try { listed = (await listCompatibleModels(baseUrl, c.apiKey, fetcher)).map(m => m.id); }
+  catch (error) { const code = status(error); if (code === 401 || code === 403) return problem(code); }
+  if (listed?.length) {
+    if (!listed.includes(c.model)) return result(false, `This service has no model called ${c.model}. Pick one from the list.`);
+    return result(true, 'Link, key and model verified. Translation uses your own account at this service.');
+  }
+  // No model list here: one tiny completion (a few tokens) checks link, key and model together.
+  try {
+    const response = await fetcher(baseUrl + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + c.apiKey }, body: JSON.stringify({ model: c.model, max_tokens: 1, messages: [{ role: 'user', content: 'Hi' }] }), signal: AbortSignal.timeout(20000), redirect: 'error' });
+    // A 400 about a request field (max_tokens on reasoning models) still means the key and model were accepted.
+    const body = response.status === 400 ? (await response.text().catch(() => '')).slice(0, 20000) : (await response.body?.cancel().catch(() => {}), '');
+    if (response.ok || (response.status === 400 && compatibleParamFix(body))) return result(true, 'Link, key and model verified. Translation uses your own account at this service.');
+    if (response.status === 400) return result(false, 'The AI service refused this model. Check the model name.');
+    return problem(response.status);
+  } catch { return problem(undefined); }
 }

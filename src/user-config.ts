@@ -7,6 +7,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { storageIndex } from './storage-index.js';
 import { geminiKeys } from './ai-models.js';
 import { validateAIConfig, builtinAIConfig } from './ai-config.js';
+import { normalizeCompatibleBaseUrl } from './ai-compatible.js';
 import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, unlinkSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -28,7 +29,7 @@ export interface UserConfig extends UrlConfig {
  torboxApiKey?:string;premiumizeApiKey?:string;
  /** Home servers only (homeServer()): read with the viewer's own key, from the viewer's own IP address. */
  realdebridApiKey?:string;alldebridApiKey?:string;streamAddons?:string[];streamWrapper?:boolean;streamOwnSort?:boolean;streamOwnFormat?:boolean;digits?:'arabic'|'latin';hideProviderAi?:boolean;
- aiEnabled?:boolean; aiProvider?:'gemini'|'openrouter'; aiApiKey?:string; aiGeminiKeys?:string[]; aiOpenRouterKey?:string; aiModel?:string; aiSourceLanguage?:string; aiSharePublic?:boolean; /** Arabic installs: AI dialect country code; unset = Fusha. */aiArabicDialect?:string;
+ aiEnabled?:boolean; aiProvider?:'gemini'|'openrouter'|'compatible'; aiApiKey?:string; aiGeminiKeys?:string[]; aiOpenRouterKey?:string; /** OpenAI-compatible provider: its base URL and key. */ aiBaseUrl?:string; aiCompatibleKey?:string; aiModel?:string; aiSourceLanguage?:string; aiSharePublic?:boolean; /** Arabic installs: AI dialect country code; unset = Fusha. */aiArabicDialect?:string;
  communityToken?: 'shared'; subtitlecat?: boolean;
  language: string; resultLocale: string; subdlApiKey?:string; subsourceApiKey?:string;
  wyzieApiKey?:string; titloviUsername?:string; titloviPassword?:string; subsroApiKey?:string; jimakuApiKey?:string; altyazidbApiKey?:string; opensubtitlesApiKey?:string; opensubtitlesUsername?:string; opensubtitlesPassword?:string;
@@ -85,6 +86,9 @@ export function validateUserConfig(raw:unknown): UserConfig {
  if(r.digits==='latin'||r.digits==='arabic')c.digits=r.digits;
  if(r.aiGeminiKeys!==undefined)c.aiGeminiKeys=geminiKeys(r.aiGeminiKeys);
  if(r.aiOpenRouterKey!==undefined){if(typeof r.aiOpenRouterKey!=='string'||r.aiOpenRouterKey.length>512||/[\r\n\x00]/.test(r.aiOpenRouterKey))throw Error('Invalid AI credential');c.aiOpenRouterKey=r.aiOpenRouterKey.trim();}
+ if(r.aiCompatibleKey!==undefined){if(typeof r.aiCompatibleKey!=='string'||r.aiCompatibleKey.length>512||/[\r\n\x00]/.test(r.aiCompatibleKey))throw Error('Invalid AI credential');c.aiCompatibleKey=r.aiCompatibleKey.trim();}
+ // The link is kept while another provider is picked, so switching back finds it; a broken one is only refused when in use.
+ if(typeof r.aiBaseUrl==='string'&&r.aiBaseUrl.trim()){try{c.aiBaseUrl=normalizeCompatibleBaseUrl(r.aiBaseUrl);}catch(error){if(r.aiEnabled===true&&r.aiProvider==='compatible')throw error;}}
  for(const key of ['arabicPunctuation','arabicDiacritics','arabicNumerals'] as const){if(r[key]!==undefined&&typeof r[key]!=='boolean')throw Error('Invalid formatting setting');if(r[key]!==undefined)c[key]=r[key] as boolean;}
  c.arabicPunctuation=true;c.arabicDiacritics=true;c.arabicNumerals=true;
  if(r.resultFormat==='full')c.resultFormat='full';// Full description, chosen on purpose
@@ -105,19 +109,20 @@ export function validateUserConfig(raw:unknown): UserConfig {
  const ai=validateAIConfig({...r,arabicPunctuation:true,arabicDiacritics:true,arabicNumerals:true},language);
  if(ai?.provider==='gemini')c.aiGeminiKeys=ai.apiKeys??[ai.apiKey];
  if(ai?.provider==='openrouter')c.aiOpenRouterKey=ai.apiKey;
+ if(ai?.provider==='compatible'){c.aiCompatibleKey=ai.apiKey;c.aiBaseUrl=ai.baseUrl;}
  if(ai?.dialect)c.aiArabicDialect=ai.dialect;
  else if(!ai&&language==='ar'&&arabicDialect(r.aiArabicDialect))c.aiArabicDialect=arabicDialect(r.aiArabicDialect)!.code;
  if(ai) Object.assign(c,{aiEnabled:true,aiProvider:ai.provider,aiApiKey:ai.apiKey,aiModel:ai.model,aiSourceLanguage:ai.sourceLanguage,aiSharePublic:ai.sharePublic});
  else {
   c.aiEnabled=false;
-  if(r.aiProvider==='gemini'||r.aiProvider==='openrouter')c.aiProvider=r.aiProvider;
+  if(r.aiProvider==='gemini'||r.aiProvider==='openrouter'||r.aiProvider==='compatible')c.aiProvider=r.aiProvider;
   if(typeof r.aiModel==='string'&&r.aiModel.length<=160&&/^[\w./:-]*$/.test(r.aiModel))c.aiModel=r.aiModel;
  }
  return c;
 }
 /** Placeholder the setup API returns instead of a stored credential. Sending it back keeps the stored value. */
 export const SECRET_MASK='__subsyncer_saved_secret__';
-const SECRET_FIELDS=['subdlApiKey','subsourceApiKey','wyzieApiKey','titloviUsername','titloviPassword','subsroApiKey','jimakuApiKey','altyazidbApiKey','opensubtitlesApiKey','opensubtitlesUsername','opensubtitlesPassword','torboxApiKey','premiumizeApiKey','realdebridApiKey','alldebridApiKey','aiApiKey','aiOpenRouterKey'] as const;
+const SECRET_FIELDS=['subdlApiKey','subsourceApiKey','wyzieApiKey','titloviUsername','titloviPassword','subsroApiKey','jimakuApiKey','altyazidbApiKey','opensubtitlesApiKey','opensubtitlesUsername','opensubtitlesPassword','torboxApiKey','premiumizeApiKey','realdebridApiKey','alldebridApiKey','aiApiKey','aiOpenRouterKey','aiCompatibleKey'] as const;
 const SECRET_LISTS=['aiGeminiKeys'] as const,URL_LISTS=['upstreams','streamAddons'] as const;
 /** Addon URLs often carry credentials in their path or query; only a bare /manifest.json is safe to show. */
 const privateUrl=(value:string)=>{try{const u=new URL(value);return !/^\/?(?:manifest\.json)?$/.test(u.pathname)||!!u.search||!!u.hash||!!u.username;}catch{return true;}};
@@ -141,7 +146,10 @@ export function unmaskUserConfig(raw:Record<string,unknown>,previous:UserConfig|
   return original;
  };
  for(const key of SECRET_FIELDS){
-  if(out[key]===SECRET_MASK)out[key]=typeof stored[key]==='string'?stored[key]:key==='aiApiKey'&&typeof stored.aiOpenRouterKey==='string'?stored.aiOpenRouterKey:missing();
+  // A saved key placeholder on the OpenAI-compatible provider only ever stands for the saved compatible key: another
+  // provider's key is never sent to a link the user just typed.
+  if(out[key]===SECRET_MASK&&key==='aiApiKey'&&out.aiProvider==='compatible')out[key]=typeof stored.aiCompatibleKey==='string'&&stored.aiCompatibleKey?stored.aiCompatibleKey:stored.aiProvider==='compatible'&&typeof stored.aiApiKey==='string'?stored.aiApiKey:missing();
+  else if(out[key]===SECRET_MASK)out[key]=typeof stored[key]==='string'?stored[key]:key==='aiApiKey'&&typeof stored.aiOpenRouterKey==='string'?stored.aiOpenRouterKey:missing();
   // The setup page's active AI key field mirrors an indexed Gemini key placeholder.
   else if(key==='aiApiKey'&&typeof out[key]==='string'&&(out[key] as string).startsWith(SECRET_MASK))out[key]=listItem('aiGeminiKeys',out[key]);
  }

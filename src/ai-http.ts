@@ -58,7 +58,7 @@ type Job = { /** Translated SRT so far while the job runs; memory only. */partia
   /** Server-fetched provider subtitle or TorBox extraction: eligible for the shared catalog. */
   sourceTrusted?:boolean;
   /** Failed runs; drives exponential retry backoff and the restart cap. */
-  failures?:number;failedAt?:number;createdAt?:number;updatedAt?:number;sourceText?:string;sourceUrl?:string;ticketKey?:string;embeddedTarget?:{hint:RequestExtras;media:EmbeddedMedia};queueTarget?:{mediaId:string;type:'movie'|'series'};configHash?:string;cancelled?:boolean;resultId?:string;retryAt?:number;progress?:{completed:number;total:number;provider:'gemini'|'openrouter';model:string};status?:'queued'|'running'|'completed'|'failed'|'cancelled';owner: string; config: Config; sourceLanguage?:string; expires: number; metadata: AIMetadata; load: () => Promise<string>; pending?: Promise<AIArtifact>; result?: AIArtifact; error?: string };
+  failures?:number;failedAt?:number;createdAt?:number;updatedAt?:number;sourceText?:string;sourceUrl?:string;ticketKey?:string;embeddedTarget?:{hint:RequestExtras;media:EmbeddedMedia};queueTarget?:{mediaId:string;type:'movie'|'series'};configHash?:string;cancelled?:boolean;resultId?:string;retryAt?:number;progress?:{completed:number;total:number;provider:'gemini'|'openrouter'|'compatible';model:string};status?:'queued'|'running'|'completed'|'failed'|'cancelled';owner: string; config: Config; sourceLanguage?:string; expires: number; metadata: AIMetadata; load: () => Promise<string>; pending?: Promise<AIArtifact>; result?: AIArtifact; error?: string };
 export interface AIHTTPOptions {
   service?: AITranslationService;
   fetch?: typeof fetch;

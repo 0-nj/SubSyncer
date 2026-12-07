@@ -5,6 +5,8 @@ import { geminiKeys, geminiModelChain, markGeminiModelGone } from '../ai-models.
 import type { AIConfig } from './types.js';
 import type { AICue } from './subtitles.js';
 import { adMemory } from '../shift/ad-memory.js';
+import { compatibleParamFix, normalizeCompatibleBaseUrl, openAIReasoningModel, type CompatibleFix } from '../ai-compatible.js';
+import { remoteFetch } from '../public-fetch.js';
 
 export const AI_PROMPT_VERSION = 'subsyncer-dialogue-only-json-v6-cast';
 export class AIProviderError extends Error {
@@ -122,7 +124,8 @@ function boundedContext(context: AIProviderOptions['context']) {
   return result;
 }
 export function validateAIConfig(config: AIConfig): AIConfig {
-  if (!['gemini', 'openrouter'].includes(config.provider)) throw Error('Unsupported AI provider');
+  if (!['gemini', 'openrouter', 'compatible'].includes(config.provider)) throw Error('Unsupported AI provider');
+  const baseUrl = config.provider === 'compatible' ? normalizeCompatibleBaseUrl(config.baseUrl) : undefined;
   if (typeof config.apiKey !== 'string' || !config.apiKey.trim() || config.apiKey.length > 512 || /[\r\n]/.test(config.apiKey)) throw Error('AI API key is required');
   if (typeof config.model !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,159}$/.test(config.model)) throw Error('Invalid AI model');
   const language = (value: string): string => {
@@ -133,7 +136,7 @@ export function validateAIConfig(config: AIConfig): AIConfig {
   // Retired settings (per-user glossary, cross-provider backup, spend caps) are
   // dropped so stale saved configurations cannot reach a provider request.
   const { glossary: _glossary, fallback: _fallback, spendingLimitUsd: _limit, ...current } = config as AIConfig & { glossary?: unknown; fallback?: unknown; spendingLimitUsd?: unknown };
-  return { ...current, apiKeys: keys, model: config.model.replace(/^models\//, ''), apiKey: config.apiKey.trim(), targetLanguage: language(config.targetLanguage), sourceLanguage: config.sourceLanguage && config.sourceLanguage !== 'auto' ? language(config.sourceLanguage) : 'auto' };
+  return { ...current, ...(baseUrl ? { baseUrl } : { baseUrl: undefined }), apiKeys: keys, model: config.model.replace(/^models\//, ''), apiKey: config.apiKey.trim(), targetLanguage: language(config.targetLanguage), sourceLanguage: config.sourceLanguage && config.sourceLanguage !== 'auto' ? language(config.sourceLanguage) : 'auto' };
 }
 
 async function boundedBody(response: Response): Promise<string> {
@@ -163,7 +166,10 @@ function outputText(data: any, provider: AIConfig['provider']): string {
   const choice = data?.choices?.[0];
   if (choice?.finish_reason === 'length') throw new AITruncatedError();
   if (choice?.finish_reason && choice.finish_reason !== 'stop') throw new AIProviderError('AI translation was incomplete or blocked');
-  return typeof choice?.message?.content === 'string' ? choice.message.content : '';
+  const content = choice?.message?.content;
+  // Some OpenAI-compatible servers answer content as parts, and open-weight reasoning models put <think>…</think> first.
+  const text = typeof content === 'string' ? content : Array.isArray(content) ? content.map((part: any) => typeof part?.text === 'string' ? part.text : '').join('') : '';
+  return provider === 'compatible' ? text.replace(/^\s*<think>[\s\S]*?<\/think>\s*/i, '') : text;
 }
 /** Speaker labels (`JOHN:`) are hints for the model; a label it copied into the answer anyway is taken off. */
 const SPEAKER_LINE = /^\s*(?:[-–]\s*)?([A-Z][A-Z0-9 .'#-]{1,24}):[ \t]+(?=\S)/;
@@ -254,7 +260,8 @@ export function untranslatedCues(cues: AICue[], translated: string[], config: Pi
 
 /** Only cue IDs and text reach the model. Timestamps remain under local control. */
 export async function translateBatch(cues: AICue[], config: AIConfig, options: AIProviderOptions = {}): Promise<string[]> {
-  const fetcher = options.fetch ?? fetch;
+  // A user-supplied link only ever goes through the DNS-pinned public fetch (no private addresses, no redirects).
+  const fetcher = options.fetch ?? (config.provider === 'compatible' ? remoteFetch : fetch);
   if(Date.now()>=(options.deadlineAt??Infinity))throw new AIProviderError('AI translation job timed out; retry to resume saved progress');
   const sleep = options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const sourceInstruction = !config.sourceLanguage || config.sourceLanguage === 'auto' ? `Detect the source language from the subtitle dialogue and translate it to ${config.targetLanguage}.` : `Translate subtitle dialogue from ${config.sourceLanguage} to ${config.targetLanguage}.`;
@@ -323,12 +330,21 @@ Output rules:
   const models = gemini ? geminiModelChain(config.model) : [config.model];
   let modelIndex = Math.max(0, models.findIndex(model => (slowUntil.get(model) ?? 0) <= Date.now()));
   let maxTokens: number | undefined, affordRetried = false;
-  const urlFor = (model: string) => gemini ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent` : 'https://openrouter.ai/api/v1/chat/completions';
-  const headers: Record<string, string> = gemini ? { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey } : { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}`, 'X-Title': 'SubSyncer' };
+  const compatible = config.provider === 'compatible';
+  if (compatible && !config.baseUrl) throw new AIProviderError('AI service link is missing');
+  // Fields an OpenAI-compatible service refused (400/422): left out of this batch's later requests. OpenAI's own
+  // reasoning models are known to refuse temperature and max_tokens, so they start without them.
+  const compatFixes = new Set<CompatibleFix>(compatible && openAIReasoningModel(config.baseUrl, config.model) ? ['temperature', 'max_completion_tokens'] : []);
+  const urlFor = (model: string) => gemini ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent` : compatible ? config.baseUrl + '/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions';
+  const headers: Record<string, string> = gemini ? { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey } : compatible ? { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` } : { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}`, 'X-Title': 'SubSyncer' };
+  const compatibleBody = () => {
+    const tokens = maxTokens ?? openRouterMaxTokens(cues);
+    return { model: config.model, ...(compatFixes.has('temperature') ? {} : { temperature: 0.1 }), ...(compatFixes.has('max_completion_tokens') ? { max_completion_tokens: tokens } : { max_tokens: tokens }), ...(compatFixes.has('response_format') ? {} : { response_format: { type: 'json_object' } }), messages: [{ role: 'system', content: prompt }, { role: 'user', content: input }] };
+  };
   const bodyFor = (model: string) => gemini ? {
     systemInstruction: { parts: [{ text: prompt }] }, contents: [{ role: 'user', parts: [{ text: input }] }],
     generationConfig: { temperature: 0.1, maxOutputTokens: MAX_OUTPUT_TOKENS, ...(geminiThinkingConfig(model) ? { thinkingConfig: geminiThinkingConfig(model) } : {}), responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { translations: { type: 'ARRAY', items: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, text: { type: 'STRING' }, skip: { type: 'STRING', enum: ['sdh', 'ad'] } }, required: ['id', 'text'] } } }, required: ['translations'] } },
-  } : { model: config.model, temperature: 0.1, max_tokens: maxTokens ?? openRouterMaxTokens(cues), reasoning: { enabled: false }, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: prompt }, { role: 'user', content: input }] };
+  } : compatible ? compatibleBody() : { model: config.model, temperature: 0.1, max_tokens: maxTokens ?? openRouterMaxTokens(cues), reasoning: { enabled: false }, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: prompt }, { role: 'user', content: input }] };
   const keys = gemini ? geminiKeys(config.apiKeys ?? [config.apiKey]) : [config.apiKey];
   // Refused keys are skipped for the rest of the job; a model is used up for the day once every usable key hit its daily quota.
   const keyState = options.keyState ?? { bad: new Set<string>(), daily: new Set<string>() };
@@ -392,12 +408,19 @@ Output rules:
       } : {
         ...body, messages:[{role:'system',content:fixPrompt},{role:'user',content:repairInput}],
       }) : {...body};
-      const response = await fetcher(url, { method: 'POST', headers: { ...headers }, body: JSON.stringify(omitReasoning ? (gemini ? {...requestBody,generationConfig:{...body.generationConfig,thinkingConfig:undefined}} : {...requestBody,reasoning:undefined}) : requestBody), signal: controller.signal, redirect: 'error' });
+      const response = await fetcher(url, { method: 'POST', headers: { ...headers }, body: JSON.stringify(omitReasoning ? (gemini ? {...requestBody,generationConfig:{...(body as any).generationConfig,thinkingConfig:undefined}} : {...requestBody,reasoning:undefined}) : requestBody), signal: controller.signal, redirect: 'error' });
       if (!response.ok) {
         // Some models require reasoning. A parameter rejection is unbilled;
         // retry once with that model's default instead of changing models.
         let errorBody: string | undefined;
-        if (!omitReasoning && response.status === 400 && (!gemini || geminiThinkingConfig(model))) {
+        // An OpenAI-compatible service that refuses one request field (JSON mode, temperature, max_tokens) is asked again
+        // without it; each field at most once, and such a refusal is not billed.
+        if (compatible && (response.status === 400 || response.status === 422)) {
+          errorBody = await boundedBody(response).catch(() => '');
+          const fix = compatibleParamFix(errorBody);
+          if (fix && !compatFixes.has(fix)) { compatFixes.add(fix); attempt--; continue; }
+        }
+        if (!compatible && !omitReasoning && response.status === 400 && (!gemini || geminiThinkingConfig(model))) {
           errorBody = await boundedBody(response);
           let message = '';
           try { message = JSON.parse(errorBody)?.error?.message ?? ''; } catch {}

@@ -257,14 +257,15 @@ body.wizard.wiz-baby .baby-intro{display:block}
 }
 
 /* ---------- AI: one provider card (logo, key link, Gemini | OpenRouter switch), then the on/off switch ---------- */
-.ai-pick{display:flex;align-items:center;gap:16px;padding:16px 18px;border:1px solid var(--line);border-radius:16px;background:var(--panel)}
+.ai-pick{display:flex;flex-wrap:wrap;align-items:center;gap:16px;padding:16px 18px;border:1px solid var(--line);border-radius:16px;background:var(--panel)}
 .ai-pick-logo{flex:none;display:grid;width:40px;height:40px}
 .ai-pick-logo img{grid-area:1/1;display:block;width:40px;height:40px;object-fit:contain;transition:opacity .2s ease,transform .3s var(--ease-out)}
 .ai-pick-text{flex:1;min-width:0;display:grid;gap:2px}
 .ai-pick-text b{font-size:16px;font-weight:600}
 #config .ai-pick .getkey{margin:0;font-size:14px;justify-self:start}
-#config .ai-pick[data-provider=gemini] .only-openrouter,#config .ai-pick[data-provider=openrouter] .only-gemini{display:none}
-#config .ai-pick[data-provider=gemini] img.only-openrouter,#config .ai-pick[data-provider=openrouter] img.only-gemini{display:block;opacity:0;transform:scale(.7)}
+#config .ai-pick[data-provider=gemini] :is(.only-openrouter,.only-compatible),#config .ai-pick[data-provider=openrouter] :is(.only-gemini,.only-compatible),#config .ai-pick[data-provider=compatible] :is(.only-gemini,.only-openrouter){display:none}
+#config .ai-pick small.getkey{color:var(--muted,inherit);text-decoration:none}
+#config .ai-pick[data-provider=gemini] img:is(.only-openrouter,.only-compatible),#config .ai-pick[data-provider=openrouter] img:is(.only-gemini,.only-compatible),#config .ai-pick[data-provider=compatible] img:is(.only-gemini,.only-openrouter){display:block;opacity:0;transform:scale(.7)}
 .mini-seg{flex:none;display:inline-flex;gap:2px;padding:3px;border-radius:999px;background:var(--paper);border:1px solid var(--line)}
 #config .mini-seg button{min-height:36px;min-width:0;width:auto;margin:0;padding:0 14px;border:0;border-radius:999px;background:transparent;color:var(--muted);font-size:14px;font-weight:600;cursor:pointer;transition:background-color .2s ease,color .2s ease,scale 160ms var(--ease-out)}
 #config .mini-seg button[aria-checked=true]{background:var(--ink);color:var(--paper)}
@@ -273,7 +274,8 @@ body.wizard.wiz-baby .baby-intro{display:block}
 .ai-box .ai-settings:not([hidden]){margin-top:20px}
 @media (max-width:580px){.ai-pick{flex-wrap:wrap}.ai-pick .mini-seg{width:100%}#config .ai-pick .mini-seg button{flex:1}}
 /* AI picture steps: only the picked provider's (Gemini or OpenRouter) */
-.ai-box:has(.ai-pick[data-provider=gemini]) .baby-guide li.only-openrouter,.ai-box:has(.ai-pick[data-provider=openrouter]) .baby-guide li.only-gemini{display:none}
+.ai-box:has(.ai-pick[data-provider=gemini]) .baby-guide li.only-openrouter,.ai-box:has(.ai-pick[data-provider=openrouter]) .baby-guide li.only-gemini,.ai-box:has(.ai-pick[data-provider=compatible]) .baby-guide li:is(.only-gemini,.only-openrouter){display:none}
+.ai-base-url-field{margin-bottom:14px}
 /* One compact box: SubSyncer streams + (Advanced) own sorting / own formatter. Customize: numbers + provider AI. */
 .stream-box{margin-top:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);overflow:hidden}
 .stream-box .stream-switch{margin:0;padding:9px 12px;border:0;border-radius:0;background:none;gap:12px}

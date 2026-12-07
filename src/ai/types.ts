@@ -1,9 +1,11 @@
-export type AIProvider = 'gemini' | 'openrouter';
+export type AIProvider = 'gemini' | 'openrouter' | 'compatible';
 export interface AIConfig {
   provider: AIProvider;
   apiKey: string;
   apiKeys?: string[];
   model: string;
+  /** OpenAI-compatible provider: the service's base URL (normalizeCompatibleBaseUrl). */
+  baseUrl?: string;
   targetLanguage: string;
   sourceLanguage?: string;
   arabic?:import('../shift/arabic.js').ArabicOptions;

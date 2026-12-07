@@ -41,6 +41,7 @@ import { providerSaysAi } from './provider-ai.js';
 import { restrictSources, sourceAllowed } from './yify.js';
 import { AISubtitleHTTP } from './ai-http.js';
 import { validateAIProvider, validateAIConfig } from './ai-config.js';
+import { listCompatibleModels, normalizeCompatibleBaseUrl } from './ai-compatible.js';
 import { INCLUDED_OPENSUBTITLES } from './included-sources.js';
 import { canonicalLanguage, displayLanguage, languageFlag, providerLanguages, stremioLanguage, supportedLanguage } from './languages.js';
 import { expandLangs } from './config.js';
@@ -252,13 +253,13 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
   const passedChecks=new Map<string,number>(),PASSED_CHECK_MS=20*60*1000;
   const checkKey=(kind:string,value:unknown)=>createHash('sha256').update(kind+'\0'+JSON.stringify(value)).digest('hex');
   const trimmed=(v:unknown)=>typeof v==='string'?v.trim():'';
-  const connectionChecks=(c:Record<string,unknown>,ai?:{provider:string;apiKey:string;apiKeys?:string[];model:string;builtin?:boolean})=>{
+  const connectionChecks=(c:Record<string,unknown>,ai?:{provider:string;apiKey:string;apiKeys?:string[];model:string;baseUrl?:string;builtin?:boolean})=>{
     const rows:Array<[string,unknown]>=[];
     for(const kind of ['subdl','subsource','wyzie','torbox','premiumize','realdebrid','alldebrid','subsro','jimaku','altyazidb'])if(trimmed(c[kind+'ApiKey']))rows.push([kind,trimmed(c[kind+'ApiKey'])]);
     const titlovi=['titloviUsername','titloviPassword'].map(k=>trimmed(c[k]));if(titlovi.some(Boolean))rows.push(['titlovi',titlovi]);
     const os=['opensubtitlesApiKey','opensubtitlesUsername','opensubtitlesPassword'].map(k=>trimmed(c[k]));if(os.some(Boolean))rows.push(['opensubtitles',os]);
     for(const url of Array.isArray(c.streamAddons)?c.streamAddons:[])rows.push(['stream-addon',trimmed(url)]);
-    if(ai&&!ai.builtin)rows.push(['ai',{provider:ai.provider,keys:ai.apiKeys??[ai.apiKey],model:ai.model}]);
+    if(ai&&!ai.builtin)rows.push(['ai',{provider:ai.provider,keys:ai.apiKeys??[ai.apiKey],model:ai.model,...(ai.baseUrl?{baseUrl:ai.baseUrl}:{})}]);
     return rows;
   };
   /** Validation runs slow outbound checks: a few at once overall, one per client network. */
@@ -439,13 +440,21 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
         if(!submitted||typeof submitted!=='object'||Array.isArray(submitted))throw Error('Invalid request');
         const kind=String(submitted.kind??''),values=submitted.values&&typeof submitted.values==='object'&&!Array.isArray(submitted.values)?submitted.values as Record<string,unknown>:{};
         const stored=typeof submitted.installToken==='string'&&/^[A-Za-z0-9_-]{32}$/.test(submitted.installToken)?users.get(submitted.installToken):null;
-        const fields:Record<string,readonly string[]>={subdl:['subdlApiKey'],subsource:['subsourceApiKey'],wyzie:['wyzieApiKey'],opensubtitles:['opensubtitlesApiKey','opensubtitlesUsername','opensubtitlesPassword'],torbox:['torboxApiKey'],premiumize:['premiumizeApiKey'],realdebrid:['realdebridApiKey'],alldebrid:['alldebridApiKey'],titlovi:['titloviUsername','titloviPassword'],subsro:['subsroApiKey'],jimaku:['jimakuApiKey'],altyazidb:['altyazidbApiKey'],'stream-addon':['streamAddons'],ai:['aiProvider','aiApiKey','aiGeminiKeys','aiOpenRouterKey','aiModel','aiSourceLanguage']};
+        const fields:Record<string,readonly string[]>={subdl:['subdlApiKey'],subsource:['subsourceApiKey'],wyzie:['wyzieApiKey'],opensubtitles:['opensubtitlesApiKey','opensubtitlesUsername','opensubtitlesPassword'],torbox:['torboxApiKey'],premiumize:['premiumizeApiKey'],realdebrid:['realdebridApiKey'],alldebrid:['alldebridApiKey'],titlovi:['titloviUsername','titloviPassword'],subsro:['subsroApiKey'],jimaku:['jimakuApiKey'],altyazidb:['altyazidbApiKey'],'stream-addon':['streamAddons'],ai:['aiProvider','aiApiKey','aiGeminiKeys','aiOpenRouterKey','aiCompatibleKey','aiBaseUrl','aiModel','aiSourceLanguage'],'ai-models':['aiProvider','aiApiKey','aiCompatibleKey','aiBaseUrl']};
         const allowed=fields[kind];if(!allowed)throw Error('Unknown connection');
         const picked=Object.fromEntries(Object.entries(values).filter(([key])=>allowed.includes(key)));
         for(const value of Object.values(picked))if(typeof value==='string'?value.length>2048:Array.isArray(value)?value.length>8||value.some(v=>typeof v!=='string'||v.length>2048):true)throw Error('Invalid value');
         const raw=unmaskUserConfig(picked,stored);
         const partial={...raw,upstreams:[],maxResults:6,resultLocale:'en',language:'ar'} as unknown as Parameters<typeof applyUserConfig>[1];
         if(kind==='stream-addon'){const list=Array.isArray(raw.streamAddons)?raw.streamAddons as string[]:[];if(list.length!==1||!/^https?:\/\//.test(list[0]!))throw Error('Enter one manifest URL');}
+        // The OpenAI-compatible model list needs the link and key, so it goes through this rate-limited, saved-key-aware path.
+        if(kind==='ai-models'){
+          if(raw.aiProvider!=='compatible')throw Error('Unknown connection');
+          const baseUrl=normalizeCompatibleBaseUrl(raw.aiBaseUrl),key=typeof raw.aiApiKey==='string'?raw.aiApiKey.trim():'';
+          if(!key||key.length>512||/[\r\n\x00]/.test(key))throw Error('Enter a valid AI API key');
+          try{const models=await listCompatibleModels(baseUrl,key);return send(res,200,JSON.stringify({kind,valid:true,models:models.slice(0,1000)}));}
+          catch(error){const status=(error as {status?:number}).status;return send(res,200,JSON.stringify({kind,valid:false,message:status===401||status===403?'The AI service rejected this key.':'This service did not list its models. Type the model name.'}));}
+        }
         let result:{id:string;name:string;valid:boolean;message:string;transient?:boolean}|undefined;
         if(kind==='ai'){
           const ai=validateAIConfig({...raw,aiEnabled:true,arabicPunctuation:true,arabicDiacritics:true,arabicNumerals:true},'ar');
@@ -654,7 +663,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
     if (pathname === '/ui/configure-page.js') { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=3600' }); res.end(req.method === 'HEAD' ? undefined : configureAssets(base).js); return; }
     const uiAsset = /^\/ui\/(admin\.(?:css|js)|landing\.(?:css|js)|configure\.css|design-system\.css|mono\.css|warm\.css|kofi\.js|live-checks\.js|setup-wizard\.(?:css|js)|guide\/(?:opensubtitles-[12]|subdl|subsource|wyzie(?:-2)?|gemini|openrouter(?:-credits)?|altyazidb-[12]|jimaku|subsro)\.webp|footer\.css|faq\.(?:css|js)|formatter\.(?:css|js)|fonts\.css|workspace\.css|browse\.css|tools\.css|tools\.js|ui\.js|secret-fields\.js|dropdowns\.js|library\.js|fonts\/wiki-font-\d+\.ttf)$/.exec(pathname);
     if (uiAsset) return sendAsset(req,res,'ui/'+uiAsset[1],'private, max-age=3600');
-    const icon=/^\/providers\/(subdl\.png|subsource\.png|wyzie\.png|torbox\.png|aiostreams\.png|opensubtitles\.svg|stremio\.png|nuvio\.png|gemini\.png|openrouter\.png|premiumize\.png|realdebrid\.png|alldebrid\.png|titlovi\.png|subsro\.png|jimaku\.png|altyazidb\.png)$/.exec(pathname);
+    const icon=/^\/providers\/(subdl\.png|subsource\.png|wyzie\.png|torbox\.png|aiostreams\.png|opensubtitles\.svg|compatible\.svg|stremio\.png|nuvio\.png|gemini\.png|openrouter\.png|premiumize\.png|realdebrid\.png|alldebrid\.png|titlovi\.png|subsro\.png|jimaku\.png|altyazidb\.png)$/.exec(pathname);
     if(icon) return sendAsset(req,res,'providers/'+icon[1],'public, max-age=86400');
     if (pathname === '/health') return send(res, 200, JSON.stringify({ok:true,version:diagnostics.version,buildRevision}));
 

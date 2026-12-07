@@ -35,7 +35,7 @@ function metadata(raw: AIMetadata | undefined, apiKeys: string[]): AIMetadata {
 /** Cache identity. Do not reorder: existing artifact keys depend on this exact JSON shape. */
 export function artifactKey(input: { subtitle: string; scopeHash: string; config: AIConfig; metadata: AIMetadata }): string {
   const { config } = input;
-  return sha256(JSON.stringify({ content: sha256(input.subtitle), scopeHash: input.scopeHash, provider: config.provider, model: config.model, sourceLanguage: config.sourceLanguage, targetLanguage: config.targetLanguage, prompt: AI_PROMPT_VERSION, temperature: 0.1, format: 'srt', metadata: input.metadata, arabic: config.arabic, ...(config.dialect ? { dialect: config.dialect } : {}) }));
+  return sha256(JSON.stringify({ content: sha256(input.subtitle), scopeHash: input.scopeHash, provider: config.provider, model: config.model, sourceLanguage: config.sourceLanguage, targetLanguage: config.targetLanguage, prompt: AI_PROMPT_VERSION, temperature: 0.1, format: 'srt', metadata: input.metadata, arabic: config.arabic, ...(config.dialect ? { dialect: config.dialect } : {}), ...(config.provider === 'compatible' ? { baseUrl: config.baseUrl } : {}) }));
 }
 export const PUBLIC_SCOPE = 'public-ai-v1';
 /** Public artifacts one installation may publish for a single movie or episode. */
@@ -57,7 +57,7 @@ export function batches(cues: AICue[]): AICue[][] {
   return result;
 }
 
-type Checkpoint={completed:Record<string,string[]>;chargedScopes?:string[];providersUsed?:Array<{provider:'gemini'|'openrouter';model:string}>};
+type Checkpoint={completed:Record<string,string[]>;chargedScopes?:string[];providersUsed?:Array<{provider:'gemini'|'openrouter'|'compatible';model:string}>};
 const DIALECT_TTL_MS=6*3600000,DIALECT_MAX=300;
 export class AITranslationService {
   private checkpoints:PrivateRecords<Checkpoint>;
@@ -152,7 +152,8 @@ export class AITranslationService {
       ...(show ? { names: this.names.get(show, config.targetLanguage) } : {}), ...(hints?.size ? { hints } : {}) };
     const privateKey = artifactKey({ subtitle: request.subtitle, scopeHash: privateScope, config, metadata: meta });
     // A dialect translation is for the installs that chose that dialect: never published to the shared Arabic library.
-    const publicKey = request.sharePublic === true && !config.dialect ? artifactKey({ subtitle: request.subtitle, scopeHash: publicScope, config, metadata: meta }) : undefined;
+    // A user-chosen OpenAI-compatible link can answer anything: its results stay with the install, never in the public catalog.
+    const publicKey = request.sharePublic === true && !config.dialect && config.provider !== 'compatible' ? artifactKey({ subtitle: request.subtitle, scopeHash: publicScope, config, metadata: meta }) : undefined;
     // A shared result is reused by anyone; a private one (including a result the
     // public filter kept private) only by its owner.
     // A public file that reports from distinct installs hid is treated as absent: never handed out as a cache hit, and

@@ -1,13 +1,14 @@
 /** One editable combobox: catalog suggestions and custom model IDs share a value. */
 export const aiModelPickerScript = String.raw`
-const MODEL_OPTION_LIMIT=60,modelCatalogs={},catalogAttempts=new Set(),providerModels={gemini:'auto',openrouter:''};
-const modelCatalogKey=(provider=$('ai-provider').value)=>provider+':'+setupMode;
+const MODEL_OPTION_LIMIT=60,modelCatalogs={},catalogAttempts=new Set(),providerModels={gemini:'auto',openrouter:'',compatible:''};
+// An OpenAI-compatible service's list belongs to its link; it is read only when the model field is used (it needs the key).
+const modelCatalogKey=(provider=$('ai-provider').value)=>provider+':'+setupMode+(provider==='compatible'?':'+$('ai-base-url').value.trim():'');
 let modelLoading=false,modelError=false,modelIndex=-1;
 let keyProvider=$('ai-provider').value;
 // Gemini starts on Auto: 3.8 Flash, then 3.5 Flash-Lite when its daily quota runs out, then 3.1 Flash-Lite.
 if(keyProvider==='gemini'&&!$('ai-model').value.trim())$('ai-model').value='auto';
-const providerKeys={gemini:[],openrouter:''};
-function rememberProviderKeys(){if(keyProvider==='gemini')providerKeys.gemini=[$('ai-key').value.trim(),...[...$('gemini-extra-keys').querySelectorAll('input')].map(n=>n.value.trim())];else providerKeys.openrouter=$('ai-key').value.trim();}
+const providerKeys={gemini:[],openrouter:'',compatible:''};
+function rememberProviderKeys(){if(keyProvider==='gemini')providerKeys.gemini=[$('ai-key').value.trim(),...[...$('gemini-extra-keys').querySelectorAll('input')].map(n=>n.value.trim())];else providerKeys[keyProvider==='compatible'?'compatible':'openrouter']=$('ai-key').value.trim();}
 function renderGeminiKeys(){
  const list=$('gemini-extra-keys');list.replaceChildren();
  if(keyProvider==='gemini')for(const [i,key] of providerKeys.gemini.slice(1).entries()){
@@ -20,7 +21,8 @@ function restoreProviderKeys(c,hydrate=false){
  const keys=Array.isArray(c.aiGeminiKeys)?c.aiGeminiKeys: c.aiProvider==='gemini' && c.aiApiKey?[c.aiApiKey]:[];
  if(!hydrate||!providerKeys.gemini.some(Boolean))providerKeys.gemini=keys.slice(0,5);
  if(!hydrate||!providerKeys.openrouter)providerKeys.openrouter=c.aiOpenRouterKey||(c.aiProvider==='openrouter'?c.aiApiKey:'')||'';
- keyProvider=$('ai-provider').value;$('ai-key').value=keyProvider==='gemini'?(providerKeys.gemini[0]||''):providerKeys.openrouter;renderGeminiKeys();
+ if(!hydrate||!providerKeys.compatible)providerKeys.compatible=c.aiCompatibleKey||(c.aiProvider==='compatible'?c.aiApiKey:'')||'';
+ keyProvider=$('ai-provider').value;$('ai-key').value=keyProvider==='gemini'?(providerKeys.gemini[0]||''):providerKeys[keyProvider]||'';renderGeminiKeys();
 }
 $('add-gemini-key').onclick=()=>{rememberProviderKeys();if(providerKeys.gemini.length<5){providerKeys.gemini.push('');renderGeminiKeys();$('gemini-extra-keys').lastElementChild?.querySelector('input').focus();$('ai-key').dispatchEvent(new Event('input',{bubbles:true}));}};
 const modelText=(en,ar)=>locale==='ar'?ar:en;
@@ -31,7 +33,7 @@ function positionModelOptions(){const input=$('ai-model'),list=$('ai-model-optio
  if(rect.bottom+Math.min(list.scrollHeight,300)+12>innerHeight)requestAnimationFrame(()=>list.scrollIntoView({block:'nearest'}));}
 function restoreAIModel(provider,id){if(!id&&provider==='gemini')id='auto';providerModels[provider]=id;$('ai-model').value=id;closeModelOptions();}
 function snapshotAIModels(){return {...providerModels};}
-function restoreAIModels(saved){if(!saved||typeof saved!=='object')return;for(const provider of ['gemini','openrouter'])if(typeof saved[provider]==='string'&&saved[provider].length<=160)providerModels[provider]=saved[provider];const active=$('ai-provider').value;if(typeof saved[active]==='string'&&saved[active].length<=160)$('ai-model').value=saved[active];}
+function restoreAIModels(saved){if(!saved||typeof saved!=='object')return;for(const provider of ['gemini','openrouter','compatible'])if(typeof saved[provider]==='string'&&saved[provider].length<=160)providerModels[provider]=saved[provider];const active=$('ai-provider').value;if(typeof saved[active]==='string'&&saved[active].length<=160)$('ai-model').value=saved[active];}
 function chooseModel(id){$('ai-model').value=id;closeModelOptions();$('ai-model').focus();$('ai-model').dispatchEvent(new Event('input',{bubbles:true}));closeModelOptions();}
 function renderModelOptions(show=false){
  const input=$('ai-model'),list=$('ai-model-options'),query=input.value.trim().toLowerCase();list.replaceChildren();modelIndex=-1;
@@ -47,20 +49,28 @@ function renderModelOptions(show=false){
  const expanded=show && matches.length>0;list.hidden=!expanded;input.setAttribute('aria-expanded',String(expanded));input.removeAttribute('aria-activedescendant');if(expanded)positionModelOptions();else list.classList.remove('opens-up');
  $('ai-model-catalog-status').textContent=modelLoading?modelText('Loading models…','جارٍ تحميل النماذج…'):modelError?modelText('Catalog unavailable. Type a model ID.','القائمة غير متاحة. اكتب معرّف النموذج.'):show && !matches.length?modelText('No matches. You can type a model ID.','لا توجد نتائج. يمكنك كتابة معرّف النموذج.'):show && matches.length>MODEL_OPTION_LIMIT?modelText('Showing '+MODEL_OPTION_LIMIT+' of '+matches.length+' models. Type to narrow the list.','عرض '+MODEL_OPTION_LIMIT+' من '+matches.length+' نموذجًا. اكتب لتضييق القائمة.'):'';
 }
+async function compatibleModels(){
+ const token=typeof installToken==='string'?installToken:'';
+ const response=await fetch('/api/validate/source',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'ai-models',values:{aiProvider:'compatible',aiBaseUrl:$('ai-base-url').value.trim(),aiApiKey:$('ai-key').value.trim()},installToken:token||undefined}),signal:AbortSignal.timeout(20000)});
+ if(!response.ok)throw Error();const body=await response.json();if(!body.valid||!Array.isArray(body.models)||!body.models.length)throw Error();return body.models;
+}
 async function loadModels(){
  const provider=$('ai-provider').value,mode=setupMode,catalogKey=modelCatalogKey(provider);
- if(modelLoading)return;catalogAttempts.add(catalogKey);modelLoading=true;modelError=false;renderModelOptions();
- try{const response=await fetch('/api/ai/models/'+provider+'?mode='+mode,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)});if(!response.ok)throw Error();const body=await response.json();if(!Array.isArray(body.models)||!body.models.length)throw Error();modelCatalogs[catalogKey]=body.models.filter(m=>typeof m.id==='string' && typeof m.name==='string');}
+ if(modelLoading)return;
+ if(provider==='compatible'&&(!/^https:\/\/\S+\.\S+/i.test($('ai-base-url').value.trim())||!$('ai-key').value.trim()))return;
+ catalogAttempts.add(catalogKey);modelLoading=true;modelError=false;renderModelOptions();
+ try{const models=provider==='compatible'?await compatibleModels():await (async()=>{const response=await fetch('/api/ai/models/'+provider+'?mode='+mode,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)});if(!response.ok)throw Error();const body=await response.json();if(!Array.isArray(body.models)||!body.models.length)throw Error();return body.models;})();modelCatalogs[catalogKey]=models.filter(m=>typeof m.id==='string' && typeof m.name==='string');}
  catch{modelError=true;}finally{modelLoading=false;renderModelOptions(document.activeElement===$('ai-model'));if(catalogKey!==modelCatalogKey() && $('ai-enabled').checked && !catalogAttempts.has(modelCatalogKey()))void loadModels();}
 }
 function modelPickerState(){
  $('ai-model').required=$('ai-enabled').checked;
  $('ai-model-label').textContent=modelText('Choose a model','اختر نموذجًا');$('ai-model').placeholder=modelText('Search or type a model ID','ابحث أو اكتب معرّف النموذج');
  renderModelOptions(document.activeElement===$('ai-model'));
- if($('ai-enabled').checked && !catalogAttempts.has(modelCatalogKey()))void loadModels();
+ if($('ai-enabled').checked && $('ai-provider').value!=='compatible' && !catalogAttempts.has(modelCatalogKey()))void loadModels();
 }
 $('ai-model').addEventListener('input',()=>{providerModels[$('ai-provider').value]=$('ai-model').value.slice(0,160);renderModelOptions(true);});
-$('ai-model').addEventListener('focus',()=>{renderModelOptions(true);if(modelError)void loadModels();});
+$('ai-model').addEventListener('focus',()=>{renderModelOptions(true);if(modelError||($('ai-provider').value==='compatible'&&!catalogAttempts.has(modelCatalogKey())))void loadModels();});
+$('ai-base-url').addEventListener('change',()=>{modelError=false;if(document.activeElement===$('ai-model'))void loadModels();});
 window.addEventListener('resize',()=>{if(!$('ai-model-options').hidden)positionModelOptions();});
 $('ai-model').addEventListener('blur',()=>setTimeout(()=>{if(document.activeElement!==$('ai-model'))closeModelOptions();},120));
 $('ai-model').addEventListener('keydown',e=>{
@@ -74,7 +84,7 @@ $('ai-model').addEventListener('keydown',e=>{
 });
 $('ai-provider').addEventListener('change',()=>{
  providerModels[keyProvider]=$('ai-model').value;rememberProviderKeys();keyProvider=$('ai-provider').value;
- $('ai-key').value=keyProvider==='gemini'?(providerKeys.gemini[0]||''):providerKeys.openrouter;
+ $('ai-key').value=keyProvider==='gemini'?(providerKeys.gemini[0]||''):providerKeys[keyProvider]||'';
  renderGeminiKeys();$('ai-model').value=providerModels[keyProvider];closeModelOptions();modelError=false;modelPickerState();
 });
 `;

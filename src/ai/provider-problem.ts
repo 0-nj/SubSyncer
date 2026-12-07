@@ -27,7 +27,7 @@ export function nextPacificMidnight(now=Date.now()):number {
 export function saudiTime(at:number,locale:string|undefined):string {
  return new Intl.DateTimeFormat(locale==='ar'?'ar-SA-u-nu-latn':'en-US',{timeZone:RIYADH,hour:'numeric',minute:'2-digit'}).format(new Date(at));
 }
-const brand=(provider:string|undefined)=>provider==='gemini'?{key:'Gemini',company:'Google'}:provider==='openrouter'?{key:'OpenRouter',company:'OpenRouter'}:{key:'AI',company:'AI provider'};
+const brand=(provider:string|undefined)=>provider==='gemini'?{key:'Gemini',company:'Google'}:provider==='openrouter'?{key:'OpenRouter',company:'OpenRouter'}:provider==='compatible'?{key:'AI service',company:'your AI service'}:{key:'AI',company:'AI provider'};
 
 export function providerProblemSubtitle(locale:string|undefined,problem:ProviderProblem,provider:string|undefined,resetAt?:number):string {
  const b=brand(provider),ar=locale==='ar';
