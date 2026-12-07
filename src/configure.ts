@@ -24,7 +24,7 @@ const torboxReferralStack=referralCode?((code:string)=>`<div class="referral-sta
 const guideBase=(()=>{const raw=process.env.GUIDE_BASE_URL?.trim().replace(/\/+$/,'');if(!raw)return '';try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password&&!u.search?u.href.replace(/\/+$/,''):'';}catch{return '';}})();
 /** Bilingual UI with browser drafts and authenticated saved-configuration recovery. */
 export function configurePage(_config:Config):string {return String.raw`<!doctype html>
-<html lang="en" dir="ltr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#0f1113"><title>SubSyncer · Setup</title>${siteAssets}<link rel="stylesheet" href="/ui/setup-wizard.css?v=2.9.8">${warmAssets}</head><body class="night-theme">
+<html lang="en" dir="ltr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#0f1113"><title>SubSyncer · Setup</title>${siteAssets}<link rel="stylesheet" href="/ui/setup-wizard.css?v=2.9.9-compatible">${warmAssets}</head><body class="night-theme">
 ${siteHeader('setup')}<span id="setup-links" hidden data-guide-base="${guideBase}" data-referral="${referralCode?'1':''}"></span>
 <main class="wrap"><div class="hero setup-hero"><div class="setup-title"><h1 data-i="headline">Set up SubSyncer</h1><a class="arrow-link wiz-only-inline" href="?full=1" id="wiz-skip"><span data-w="skip">Show all settings</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a><a class="arrow-link regular-only" href="?guided=1" id="wiz-rerun"><span data-w="rerun">Guided setup</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a></div><div class="setup-mode" role="group" aria-labelledby="setup-mode-label"><span id="setup-mode-label" class="sr-only" data-i="setupMode">Setup mode</span><button type="button" id="mode-simple" aria-pressed="true" data-i="simpleMode">Beginner</button><button type="button" id="mode-advanced" aria-pressed="false" data-i="advancedMode">Advanced</button></div></div><nav class="wiz-only wiz-progress" aria-label="Setup steps"><ol><li data-step="mode" data-w="stepMode">Mode</li><li data-step="sources" data-w="stepSources">Connect your sources</li><li data-step="customize" data-w="stepCustomize">Customize</li><li data-step="sync" data-w="stepSync">Sync to your video</li><li data-step="ai" data-w="stepAI">AI subtitles</li><li data-step="install" data-w="stepInstall">Install</li></ol><span class="wiz-meter" aria-hidden="true"><span></span></span></nav>
 <form id="config"><div class="layout"><div>
@@ -352,7 +352,7 @@ async function initialize(){
  }finally{restoring=false;validateDisabled(false);}
 }
 initialize();
-</script><script src="/ui/live-checks.js?v=2.9.2-debrid"></script><script src="/ui/setup-wizard.js?v=2.9.4-customize"></script></body></html>`;}
+</script><script src="/ui/live-checks.js?v=2.9.3-compatible"></script><script src="/ui/setup-wizard.js?v=2.9.4-customize"></script></body></html>`;}
 
 
 let configureBuilt:{html:string;js:string}|undefined;
