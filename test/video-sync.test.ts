@@ -129,7 +129,9 @@ it('reads a large TorBox account in pages of 200, halving a page that is still t
  });
  const files=await findVideoFiles({...config(),torboxApiKey:'large-account-paging-key',streamAddons:[]},hint,'movie','tt1',{fetch:fetcher});
  expect(files[0]?.source).toBe('torbox');
- expect(asked).toEqual(['200@0','200@200','100@200','50@200','50@250','50@300','50@350','50@400','50@450']);
+ // Pages after the first are read three at a time (2026-12-08); a page too large is read as halves, down to 50 here.
+ expect(asked[0]).toBe('200@0');
+ expect([...asked].sort()).toEqual(['100@200','100@300','200@0','200@200','200@400','200@600','50@200','50@250','50@300','50@350']);
 });
 
 it('retains real indexed cue durations across shared-cache restarts and omits inferred durations',async()=>{

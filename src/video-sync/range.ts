@@ -19,7 +19,9 @@ export function isPublicVideoUrl(raw:string):boolean{return isFetchableUrl(raw)&
 /** The only hosts SubSyncer reads video bytes from. */
 export function isTorBoxVideo(url: URL): boolean {
   return url.protocol === 'https:' && !url.username && !url.password && (!url.port || url.port === '443') &&
-    ['torbox.app','torbox.live','torbox.link','torbox.io','torbox.space','torbox.wtf','torbox.zip','tb-cdn.earth'].some(domain => url.hostname === domain || url.hostname.endsWith('.'+domain));
+    // tb-cdn.io/.st/.pw: the regional CDN an auto-CDN account gets (enam, wnam, ceur, neur, weur, japn); only
+    // tb-cdn.earth was listed, so an AIOStreams link redirecting to enam was refused as "not TorBox" (2026-12-08).
+    ['torbox.app','torbox.live','torbox.link','torbox.io','torbox.space','torbox.wtf','torbox.zip','tb-cdn.earth','tb-cdn.io','tb-cdn.st','tb-cdn.pw'].some(domain => url.hostname === domain || url.hostname.endsWith('.'+domain));
 }
 /** AIOStreams' built-in Usenet streaming (`/api/v1/usenet/stream/<token>[/<file>]`): AIOStreams fetches the articles
  *  itself, so the Usenet provider sees AIOStreams' address only. Any other AIOStreams path (its `/static/500.mp4`
@@ -35,6 +37,12 @@ export function isTorBoxCdn(url:URL):boolean{return url.protocol==='https:'&&/(?
 /** A TorBox CDN server that has not served a file yet answers its first read with 400 in ~30 ms and the same link
  *  a second later with 206 (reproduced 2026-12-08: 2 of 8 cold files on enam; prod logged 450 such refusals as final). */
 const COLD_CDN_WAIT_MS=1000,COLD_CDN_TRIES=2;
+/** A StremThru Torz playback link for a TorBox file (`[/base]/stremio/torz/<config>/_/strem/<id>/tb/<infohash>/<file index>[/<name>]`).
+ *  StremThru answers it with a redirect to TorBox's CDN; it is only ever followed, never read as video (videoAllowed). */
+export function isStremThruTorBoxLink(url:URL):boolean{
+  return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&(!url.port||url.port==='443')&&
+    /^(?:\/[^/]{1,100}){0,2}\/stremio\/torz\/[A-Za-z0-9_=-]{8,4000}\/_\/strem\/[^/]{1,200}\/tb\/[0-9a-f]{40}\/\d{1,6}(?:\/[^/]{1,300})?$/i.test(url.pathname);
+}
 export function isAioProxyStream(url:URL):boolean{
   return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&/^\/api\/v1\/proxy\/[A-Za-z0-9._~%-]{8,}(?:\/[^/]{1,300})?$/.test(url.pathname);
 }
@@ -118,7 +126,8 @@ export class VideoReader {
   private externalProxy(url:URL):boolean {return this.proxyOrigins.includes(url.origin)&&isExternalProxyStream(url);}
   private videoAllowed(url:URL):boolean {return this.apiOrigin(url)||this.aioUsenet(url)||this.externalProxy(url)||!isRestrictedDebridVideo(url.href)&&isTorBoxVideo(url);}
   private allowed(url:URL):boolean {
-    return this.apiOrigin(url)||!isRestrictedDebridVideo(url.href)&&(this.videoAllowed(url) || (url.protocol === 'https:' && !url.username && !url.password && this.addonOrigins.includes(url.origin)));
+    // A StremThru Torz link from the install's own stream addon list: only a hop, its answer must redirect to TorBox.
+    return this.apiOrigin(url)||!isRestrictedDebridVideo(url.href)&&(this.videoAllowed(url) || (url.protocol === 'https:' && !url.username && !url.password && this.addonOrigins.includes(url.origin)) || this.addonOrigins.length>0&&isStremThruTorBoxLink(url));
   }
   /** Batch scattered subtitle packets; unsupported hosts use bounded ordinary reads. */
   async readMany(ranges:Array<{from:number;to:number}>,url=this.raw):Promise<RangeResult[]> {

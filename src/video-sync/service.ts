@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type {CueInterval} from '../verify/groups.js';
 import type { Config } from '../config.js';
 import type { RequestExtras } from '../types.js';
-import { WorkLimiter } from '../work-limit.js';
+import { WorkLimiter ,WorkQueueFullError} from '../work-limit.js';
 import {embeddedLanguage,embeddedTrackRank} from './track-language.js';
 import { VideoReader, videoHash } from './range.js';
 import { readIndexedSubtitles } from './mkvcues.js';
@@ -32,6 +32,8 @@ export interface VideoTimingOptions extends VideoSourceOptions {
   backgroundSampling?:boolean;
   /** Test hook for the no-details TorBox guess. */
   guess?:typeof guessTorBoxFile;guessOptions?:GuessOptions;
+  /** Background re-checks after a lookup found no file (see scheduleRecheck); [] turns them off. Off in tests unless set. */
+  recheckDelaysMs?:number[];
 }
 /** A guess for one install and title is remembered this long, so switching files soon after is guessed again. */
 export const GUESS_TTL_MS=90000;
@@ -59,6 +61,11 @@ export const UNTRUSTED_DAILY_BYTES=envBytes('VIDEO_UNTRUSTED_DAILY_BYTES',2*1024
 export const DISCOVERY_POLL_MS=1000;
 /** After a full empty poll, how long the same video is looked up once per request instead of polled. */
 export const EMPTY_POLL_QUIET_MS=5*60000;
+/** A file the player is adding (an uncached torrent, a TorBox download) or a slow stream addon is often found minutes after
+ *  the subtitle request (prod 2026-12-08: the played file appeared in TorBox 4-11 min later; an AIOStreams answer took
+ *  over the 10 s discovery budget). Look again in the background, with a longer budget for the stream addon, and keep
+ *  the result for the next list or the subtitle download. */
+export const RECHECK={delaysMs:[30_000,60_000,90_000,120_000],discoveryMs:20_000,maxChains:50};
 /** SHA-256 of the same bytes the OpenSubtitles hash sums, which cannot be forged by adjusting a checksum. */
 export const videoFingerprint=(size:number,head:Uint8Array,tail:Uint8Array)=>createHash('sha256').update(String(size)+':').update(head).update(tail).digest('hex');
 /** Two timelines from the same video: nearly every cue of the longer one has a cue within this many seconds in the other. */
@@ -150,7 +157,7 @@ export class VideoTimingService {
   /** Per connection and title, not per file: switching streams of a title the account lacks re-polled up to 9 times in
    *  8 minutes (2026-11-13). A new file still gets one lookup; only the ten-second polling is skipped. */
   private titleKey(config:Config,type:string,id:string):string {return createHash('sha256').update(JSON.stringify(['empty-title',config.torboxApiKey,config.premiumizeApiKey,config.streamAddons,type,id])).digest('hex');}
-  private async files(config:Config,hint:RequestExtras,type:string,id:string):Promise<VideoFile[]>{
+  private async files(config:Config,hint:RequestExtras,type:string,id:string,budgetMs=10000):Promise<VideoFile[]>{
     const key=this.key(config,hint,type,id),cached=this.discovered.get(key);
     if(cached&&cached.expires>Date.now())return cached.files;
     const titleKey=this.titleKey(config,type,id),scope=this.scope(config);
@@ -159,7 +166,7 @@ export class VideoTimingService {
     this.emptyDiscoveries.delete(key);
     let completedRound=false;
     const started=Date.now();
-    const deadline=Math.min(started+10000,config.playbackDeadlineAt===undefined?Infinity:videoTimingDeadline(config.playbackDeadlineAt,config.maxResults,started,true)-2000);
+    const deadline=Math.min(started+budgetMs,config.playbackDeadlineAt===undefined?Infinity:videoTimingDeadline(config.playbackDeadlineAt,config.maxResults,started,true)-2000);
     let attempt=0;
     while(Date.now()<deadline){
       attempt++;
@@ -278,13 +285,40 @@ export class VideoTimingService {
         const failure=timingFailure(error);this.report({event:'video_timing_failure',stage:'probe',mediaId:id,...failure});return {reference:null,failure};
       }).then(result=>{
         if(result.reference){this.keep(config,hint,result.reference);this.cache.delete(key);}
-        else this.failed(key,result.failure??{code:'no_usable_tracks',retryable:false});return result.reference;
+        else{const failure=result.failure??{code:'no_usable_tracks',retryable:false};this.failed(key,failure);if(failure.code==='no_candidates'||failure.code==='timeout')this.scheduleRecheck(config,hint,type,id);}
+        return result.reference;
       }).finally(()=>this.pending.delete(pendingKey));this.pending.set(pendingKey,task);
     }
     let timer:ReturnType<typeof setTimeout>|undefined;
     // A slow sparse-file probe can finish in the background and serve the next player retry.
     try{return await Promise.race([task,new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),this.options.waitMs??20000);})]);}
     finally{if(timer)clearTimeout(timer);}
+  }
+  private rechecks=new Set<string>();
+  /** Look for the played file again after the request (RECHECK): a found file is read and kept like a live result. */
+  private scheduleRecheck(config:Config,hint:RequestExtras,type:string,id:string):void{
+    const delays=this.options.recheckDelaysMs??(process.env.VITEST?[]:RECHECK.delaysMs);
+    const scoped=this.scopedKey(config,hint);
+    if(!delays.length||this.rechecks.has(scoped)||this.rechecks.size>=RECHECK.maxChains)return;
+    this.rechecks.add(scoped);
+    // In the background there is no playback deadline: discovery gets RECHECK.discoveryMs, the stream addon included.
+    const background:Config={...config,playbackDeadlineAt:undefined};
+    void (async()=>{
+      try{
+        for(const [index,delay] of delays.entries()){
+          await new Promise(done=>{const timer=setTimeout(done,delay);timer.unref?.();});
+          if(this.stored(config,hint))return;
+          const deadline=Date.now()+60000;
+          const result=await this.work.run(()=>this.build(background,hint,type,id,deadline,RECHECK.discoveryMs),{deadline})
+            .catch(error=>({reference:null,failure:error instanceof WorkQueueFullError?{code:'queue_full',retryable:true}:timingFailure(error)} as {reference:VideoTimingReference|null;failure?:TimingFailure}));
+          this.report({event:'video_timing_discovery',stage:'discovery',operation:'recheck',mediaId:id,attempt:index+1,candidates:result.reference?1:0,background:true});
+          if(result.reference){this.keep(config,hint,result.reference);this.cache.delete(this.key(config,hint,type,id));return;}
+          // The file was found but cannot be read (another host, no subtitle track): looking again changes nothing.
+          if(result.failure&&result.failure.code!=='no_candidates'&&result.failure.code!=='timeout'&&result.failure.code!=='queue_full')return;
+        }
+      }catch{/* A background look must never disturb playback. */}
+      finally{this.rechecks.delete(scoped);}
+    })();
   }
   /** One guess per install and title at a time; an empty answer is remembered briefly so retries do not list TorBox again. */
   private async guessFile(config:Config,hint:RequestExtras,type:string,id:string){
@@ -362,9 +396,9 @@ export class VideoTimingService {
       return {...result,status:result.reference?'ready':Date.now()-started>=waitMs-10?'timeout':'unavailable'};
     }finally{if(timer)clearTimeout(timer);}
   }
-  private async build(config:Config,hint:RequestExtras,type:string,id:string,deadline:number):Promise<{reference:VideoTimingReference|null;failure?:TimingFailure}> {
+  private async build(config:Config,hint:RequestExtras,type:string,id:string,deadline:number,budgetMs?:number):Promise<{reference:VideoTimingReference|null;failure?:TimingFailure}> {
     const started=Date.now();
-    let files=await beforeDeadline(this.files(config,hint,type,id),deadline,()=>[]);
+    let files=await beforeDeadline(this.files(config,hint,type,id,budgetMs),deadline,()=>[]);
     if(Date.now()>=deadline)return {reference:null,failure:{code:'timeout',retryable:true}};
     let failure:TimingFailure=files.length?{code:'no_usable_tracks',retryable:false}:this.noCandidates(this.key(config,hint,type,id));
     const origins=(config.streamAddons??[]).map(url=>new URL(url).origin);
@@ -424,7 +458,7 @@ export class VideoTimingService {
       }catch(error){failure=timingFailure(error);this.report({event:'video_timing_failure',stage,mediaId:id,source:file.source,elapsedMs:Date.now()-started,bytes:reader.bytesRead,...failure});}
       finally{reader.close();if(!trusted)this.chargeUntrusted(config,reader.bytesRead);}
     }
-    if(phase===0&&files.length&&files.every(file=>file.source==='torbox')&&config.streamAddons?.length&&Date.now()<deadline)files=await beforeDeadline(this.files({...config,torboxApiKey:undefined},hint,type,id),deadline,()=>[]);
+    if(phase===0&&files.length&&files.every(file=>file.source==='torbox')&&config.streamAddons?.length&&Date.now()<deadline)files=await beforeDeadline(this.files({...config,torboxApiKey:undefined},hint,type,id,budgetMs),deadline,()=>[]);
     else break;
     }
     this.report({event:'video_timing_failure',stage:'probe',mediaId:id,elapsedMs:Date.now()-started,...failure});

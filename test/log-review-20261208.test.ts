@@ -105,3 +105,34 @@ describe('cold TorBox CDN servers (400 on the first read of a file, 206 a second
   await expect(reader.read(0,2)).rejects.toThrow('refused');expect(calls).toBe(1);
  },15000);
 });
+
+describe('StremThru Torz rows and regional TorBox CDNs',()=>{
+ const TORZ='https://stremthru.example/stremio/torz/eyJzdG9yZXMiOlt7ImMiOiJ0YiJ9XX0=/_/strem/tt1/tb/'+'a'.repeat(40)+'/0/Show.mkv';
+ it('recognises only the Torz TorBox link shape',async()=>{
+  const {isStremThruTorBoxLink,isTorBoxVideo}=await import('../src/video-sync/range.js');
+  expect(isStremThruTorBoxLink(new URL(TORZ))).toBe(true);
+  expect(isStremThruTorBoxLink(new URL(TORZ.replace('/tb/','/rd/')))).toBe(false);
+  expect(isStremThruTorBoxLink(new URL(TORZ.replace('https:','http:')))).toBe(false);
+  expect(isStremThruTorBoxLink(new URL(TORZ+'?x=1'))).toBe(false);
+  for(const host of ['nexus-1.enam.tb-cdn.io','store-2.ceur.tb-cdn.st','store-3.japn.tb-cdn.pw','nexus.erth.tb-cdn.earth'])expect(isTorBoxVideo(new URL('https://'+host+'/dl/f'))).toBe(true);
+  expect(isTorBoxVideo(new URL('https://tb-cdn.io.evil.example/dl/f'))).toBe(false);
+ });
+ function redirecting(to:string){
+  return async()=>{const {request}=await import('node:https') as any;
+   request.mockImplementation((url:any,_opts:any,callback:any)=>{
+    const req=new EventEmitter() as any;const host=new URL(String(url)).hostname;
+    req.end=()=>{const hop=host==='stremthru.example';const res=new Readable({read(){if(!hop)this.push(Buffer.from('abc'));this.push(null);}}) as any;
+     res.statusCode=hop?302:206;res.headers=hop?{location:to}:{'content-range':'bytes 0-2/1000'};callback(res);};return req;
+   });};
+ }
+ it('follows a Torz row to TorBox and reads it',async()=>{
+  await redirecting('https://nexus-1.enam.tb-cdn.io/dl/file')();
+  reader=new VideoReader(TORZ,['https://aio.example'],1024,5000);
+  expect((await reader.read(0,2)).bytes.toString()).toBe('abc');
+ });
+ it('refuses a Torz row that leads anywhere else',async()=>{
+  await redirecting('https://elsewhere.example/file')();
+  reader=new VideoReader(TORZ,['https://aio.example'],1024,5000);
+  expect(timingFailure(await reader.read(0,2).catch(e=>e))).toMatchObject({code:'not_torbox'});
+ });
+});

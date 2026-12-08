@@ -3,7 +3,7 @@ import type { Config } from '../config.js';
 import type { RequestExtras } from '../types.js';
 import { publicFetch } from '../public-fetch.js';
 import { isFetchableUrl } from '../net.js';
-import {isAioProxyStream,isAioUsenetStream,isExternalProxyStream,isPublicVideoUrl,isTorBoxVideo} from './range.js';
+import {isAioProxyStream,isAioUsenetStream,isExternalProxyStream,isPublicVideoUrl,isTorBoxVideo,isStremThruTorBoxLink} from './range.js';
 import {selfHostServiceAllowed,homeServer} from '../runtime-settings.js';
 import {TimingError,timingFailure,retryAfterMs,refusalDetail,errorDetail,type TimingDiagnostic,type TimingFailure} from './diagnostics.js';
 export interface VideoFile {url:string;name:string;size:number;hash?:string;source:'torbox'|'premiumize'|'realdebrid'|'alldebrid'|'stream-addon'|'aiostreams-usenet'|'aiostreams-debrid';
@@ -60,7 +60,7 @@ export const sourceJson=async(url:string,headers:Record<string,string>={},fetche
   if(data?.success===false)throw new TimingError('Timing connection rejected','connection_rejected',false,r.status,undefined,undefined,errorDetail([data?.error,data?.detail,data?.message].find(x=>typeof x==='string'&&x)??'success=false'));return data;
 };
 /** TorBox list paging: up to 2,000 items per kind, as before. */
-const TORBOX_PAGE=200,TORBOX_MIN_PAGE=25,TORBOX_LIST_CEILING=2000;
+const TORBOX_PAGE=200,TORBOX_MIN_PAGE=25,TORBOX_LIST_CEILING=2000,TORBOX_PARALLEL_PAGES=3;
 const VIDEO_EXTENSION=/\.(mkv|mp4|m4v|webm)$/i;
 const basename=(s:string)=>s.replace(/\\/g,'/').split('/').at(-1)!.toLowerCase();
 /** Same file name; a missing extension on either side is ignored (Usenet), two different ones are not. Usenet names
@@ -143,17 +143,27 @@ async function accountFiles(key:string,fetcher:typeof fetch,fresh=false,onDiagno
     await Promise.all(['torrents','usenet','webdl'].map(async kind=>{
       try {
         // Pages of 200: a large account's 1,000-item page (season packs, anime batches) passed the 10 MB response cap
-        // and the whole lookup failed. A page still too large is asked again at half the size, down to 25.
-        let limit=TORBOX_PAGE;
-        for(let offset=0;offset<TORBOX_LIST_CEILING;){
-          let data:any;
-          try{data=await sourceJson(`https://api.torbox.app/v1/api/${kind}/mylist?limit=${limit}&offset=${offset}${fresh?'&bypass_cache=true':''}`,{Authorization:'Bearer '+key},fetcher);}
-          catch(error){if(error instanceof Error&&error.message==='Remote response too large'&&limit>TORBOX_MIN_PAGE){limit=Math.max(TORBOX_MIN_PAGE,limit>>1);continue;}throw error;}
-          answered++;
-          const rows=Array.isArray(data.data)?data.data:[];
-          for(const item of rows)all.push(...torboxEntries(item,kind));
-          if(rows.length<limit)break;
-          offset+=rows.length;
+        // and the whole lookup failed. A page still too large is read as two halves, down to 25 rows.
+        const readSpan=async(offset:number,count:number):Promise<any[]>=>{
+          try{const data=await sourceJson(`https://api.torbox.app/v1/api/${kind}/mylist?limit=${count}&offset=${offset}${fresh?'&bypass_cache=true':''}`,{Authorization:'Bearer '+key},fetcher);answered++;return Array.isArray(data.data)?data.data:[];}
+          catch(error){
+            if(!(error instanceof Error&&error.message==='Remote response too large'&&count>TORBOX_MIN_PAGE))throw error;
+            const half=count>>1,first=await readSpan(offset,half);
+            return first.length<half?first:[...first,...await readSpan(offset+half,count-half)];
+          }
+        };
+        // The first page alone (most accounts fit in it), then the rest three pages at a time: 621 torrents took
+        // 3.85 s page after page (2026-12-08), most of the time a subtitle request has.
+        const first=await readSpan(0,TORBOX_PAGE);
+        for(const item of first)all.push(...torboxEntries(item,kind));
+        for(let offset=TORBOX_PAGE,full=first.length===TORBOX_PAGE;full&&offset<TORBOX_LIST_CEILING;){
+          const spans:Array<Promise<any[]>>=[];
+          for(let i=0;i<TORBOX_PARALLEL_PAGES&&offset+i*TORBOX_PAGE<TORBOX_LIST_CEILING;i++)spans.push(readSpan(offset+i*TORBOX_PAGE,TORBOX_PAGE));
+          for(const rows of await Promise.all(spans)){
+            for(const item of rows)all.push(...torboxEntries(item,kind));
+            if(rows.length<TORBOX_PAGE){full=false;break;}
+          }
+          offset+=spans.length*TORBOX_PAGE;
         }
       }catch(error){failed++;lastError=error;if(error instanceof TimingError&&(error.status===401||error.status===403))authFailed++;onDiagnostic?.({event:'video_timing_failure',stage:'discovery',source:'torbox',operation:'list_'+kind,...timingFailure(error)});}
     }));
@@ -273,7 +283,8 @@ export async function allDebridFile(key:string,hint:RequestExtras,fetcher:typeof
 }
 /** Video links SubSyncer may follow: TorBox itself, or the stream addon's own address redirecting there. */
 function torBoxRoute(url:string,config:Config):boolean {
-  try{const u=new URL(url);return isTorBoxVideo(u)||(config.streamAddons??[]).some(manifest=>new URL(manifest).origin===u.origin);}catch{return false;}
+  // A StremThru Torz row for a TorBox file redirects there (2 of 5 titles on a StremThru-backed AIOStreams, 2026-12-08).
+  try{const u=new URL(url);return isTorBoxVideo(u)||isStremThruTorBoxLink(u)||(config.streamAddons??[]).some(manifest=>new URL(manifest).origin===u.origin);}catch{return false;}
 }
 /** Whether a stream addon is AIOStreams, by its manifest id (cached a day; a failed check is retried after ten minutes). */
 const aioManifests=new Map<string,{aio:boolean;expires:number}>();
