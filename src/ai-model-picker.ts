@@ -57,7 +57,7 @@ async function compatibleModels(){
 async function loadModels(){
  const provider=$('ai-provider').value,mode=setupMode,catalogKey=modelCatalogKey(provider);
  if(modelLoading)return;
- if(provider==='compatible'&&!/^https:\/\/\S+\.\S+/i.test($('ai-base-url').value.trim()))return;
+ if(provider==='compatible'&&(!/^https?:\/\/\S+/i.test($('ai-base-url').value.trim())||(!$('ai-key').value.trim()&&document.querySelector('.video-source')?.dataset.homeServer!=='1')))return;
  catalogAttempts.add(catalogKey);modelLoading=true;modelError=false;renderModelOptions();
  try{const models=provider==='compatible'?await compatibleModels():await (async()=>{const response=await fetch('/api/ai/models/'+provider+'?mode='+mode,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)});if(!response.ok)throw Error();const body=await response.json();if(!Array.isArray(body.models)||!body.models.length)throw Error();return body.models;})();modelCatalogs[catalogKey]=models.filter(m=>typeof m.id==='string' && typeof m.name==='string');}
  catch{modelError=true;}finally{modelLoading=false;renderModelOptions(document.activeElement===$('ai-model'));if(catalogKey!==modelCatalogKey() && $('ai-enabled').checked && !catalogAttempts.has(modelCatalogKey()))void loadModels();}

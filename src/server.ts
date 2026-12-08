@@ -41,7 +41,7 @@ import { providerSaysAi } from './provider-ai.js';
 import { restrictSources, sourceAllowed } from './yify.js';
 import { AISubtitleHTTP } from './ai-http.js';
 import { validateAIProvider, validateAIConfig } from './ai-config.js';
-import { listCompatibleModels, normalizeCompatibleBaseUrl } from './ai-compatible.js';
+import { listCompatibleModels, localAIAllowed, normalizeCompatibleBaseUrl } from './ai-compatible.js';
 import { INCLUDED_OPENSUBTITLES } from './included-sources.js';
 import { canonicalLanguage, displayLanguage, languageFlag, providerLanguages, stremioLanguage, supportedLanguage } from './languages.js';
 import { expandLangs } from './config.js';
@@ -451,7 +451,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
         if(kind==='ai-models'){
           if(raw.aiProvider!=='compatible')throw Error('Unknown connection');
           const baseUrl=normalizeCompatibleBaseUrl(raw.aiBaseUrl),key=typeof raw.aiApiKey==='string'?raw.aiApiKey.trim():'';
-          if(key.length>512||/[\r\n\x00]/.test(key))throw Error('Enter a valid AI API key');
+          if((!key&&!localAIAllowed())||key.length>512||/[\r\n\x00]/.test(key))throw Error('Enter a valid AI API key');
           try{const models=await listCompatibleModels(baseUrl,key);return send(res,200,JSON.stringify({kind,valid:true,models:models.slice(0,1000)}));}
           catch(error){const status=(error as {status?:number}).status;return send(res,200,JSON.stringify({kind,valid:false,message:status===401||status===403?'The AI service rejected this key.':'This service did not list its models. Type the model name.'}));}
         }

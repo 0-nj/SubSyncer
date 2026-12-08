@@ -6,24 +6,36 @@
  */
 import { isFetchableUrl } from './net.js';
 import { remoteFetch } from './public-fetch.js';
+import { homeServer } from './runtime-settings.js';
+
+/**
+ * Home servers only (admin Self-host tab "Home server" / HOME_SERVER=true): the link may be the owner's own AI on the
+ * local network (Ollama, LM Studio: http://192.168.1.5:11434/v1), and the key is optional. On a public server those
+ * addresses are this server's own network, so they stay blocked there and a key is required.
+ */
+export const localAIAllowed = (): boolean => homeServer();
+/** How requests to the link are sent: DNS-pinned public fetch, or plain fetch to the home network on a home server. */
+export const compatibleFetch = (): typeof fetch => localAIAllowed() ? fetch : remoteFetch;
 
 export const COMPATIBLE_PROVIDER = 'compatible';
 export const COMPATIBLE_NAME = 'OpenAI-compatible';
 
 /** The base URL as saved: https, public host, no credentials/query/hash, no trailing slash or pasted endpoint path. */
-export function normalizeCompatibleBaseUrl(raw: unknown): string {
+export function normalizeCompatibleBaseUrl(raw: unknown, allowLocal = localAIAllowed()): string {
   if (typeof raw !== 'string') throw Error('Enter the AI service link');
   let value = raw.trim();
   if (!value) throw Error('Enter the AI service link');
   if (value.length > 300 || /[\s\x00-\x1f\x7f]/.test(value)) throw Error('Enter a valid AI service link');
   let u: URL;
   try { u = new URL(value); } catch { throw Error('Enter a valid AI service link'); }
-  if (u.protocol !== 'https:') throw Error('The AI service link must start with https://');
+  if (u.protocol !== 'https:' && !(allowLocal && u.protocol === 'http:')) throw Error(allowLocal ? 'The AI service link must start with http:// or https://' : 'The AI service link must start with https://');
   if (u.search || u.hash || u.username || u.password) throw Error('Enter the AI service link without ?query, #hash or a login');
   // People paste the full endpoint: keep the base the endpoints hang off.
   const path = u.pathname.replace(/\/+$/, '').replace(/\/(?:chat\/completions|completions|models|responses)$/i, '');
   value = u.origin + path;
-  if (!isFetchableUrl(value)) throw Error('This AI service link is not allowed (private or local address)');
+  // Cloud metadata addresses are never an AI service, not even at home.
+  if (/^(?:169\.254\.|\[fe80:)/i.test(u.hostname)) throw Error('This AI service link is not allowed (private or local address)');
+  if (!allowLocal && !isFetchableUrl(value)) throw Error('This AI service link is not allowed (private or local address). Local AI works only when SubSyncer runs at home.');
   return value;
 }
 
@@ -48,7 +60,7 @@ export function compatibleParamFix(body: string): CompatibleFix | undefined {
 
 export interface CompatibleModel { id: string; name: string; free: boolean }
 /** GET {base}/models: OpenAI shape ({data:[{id}]}) and the common {models:[…]} variant. */
-export async function listCompatibleModels(baseUrl: string, apiKey: string, fetcher: typeof fetch = remoteFetch): Promise<CompatibleModel[]> {
+export async function listCompatibleModels(baseUrl: string, apiKey: string, fetcher: typeof fetch = compatibleFetch()): Promise<CompatibleModel[]> {
   const response = await fetcher(baseUrl + '/models', { headers: { Accept: 'application/json', ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}) }, signal: AbortSignal.timeout(15000), redirect: 'error' });
   if (!response.ok) { await response.body?.cancel().catch(() => {}); throw Object.assign(Error('Model list unavailable'), { status: response.status }); }
   const text = await response.text();

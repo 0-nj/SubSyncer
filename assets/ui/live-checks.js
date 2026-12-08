@@ -9,6 +9,8 @@
 (()=>{
  const $=id=>document.getElementById(id),ar=()=>window.SubSyncerUI?.locale==='ar';
  const MASK='__subsyncer_saved_secret__',VAULT='subsyncer:keys:';
+ // Home servers (admin "Home server") may use their own local AI without a key.
+ const homeAI=()=>document.querySelector('.video-source')?.dataset.homeServer==='1';
  const groups={
   subdl:{source:true,inputs:['subdl-key'],pick:c=>({subdlApiKey:c.subdlApiKey})},
   subsource:{source:true,inputs:['subsource-key'],pick:c=>({subsourceApiKey:c.subsourceApiKey})},
@@ -23,7 +25,7 @@
   realdebrid:{inputs:['realdebrid-key'],pick:c=>({realdebridApiKey:c.realdebridApiKey})},
   alldebrid:{inputs:['alldebrid-key'],pick:c=>({alldebridApiKey:c.alldebridApiKey})},
   'stream-addon':{inputs:['stream-addons'],pick:c=>({streamAddons:c.streamAddons}),many:true},
-  ai:{inputs:['ai-key','ai-model','ai-provider','ai-enabled','ai-base-url'],pick:c=>c.aiEnabled?{aiProvider:c.aiProvider,aiApiKey:c.aiApiKey,aiGeminiKeys:c.aiGeminiKeys,aiOpenRouterKey:c.aiOpenRouterKey,aiModel:c.aiModel,...(c.aiProvider==='compatible'?{aiBaseUrl:c.aiBaseUrl,aiCompatibleKey:c.aiCompatibleKey}:{})}:{},complete:v=>!!(v.aiModel&&(v.aiProvider==='compatible'?v.aiBaseUrl:v.aiApiKey))},
+  ai:{inputs:['ai-key','ai-model','ai-provider','ai-enabled','ai-base-url'],pick:c=>c.aiEnabled?{aiProvider:c.aiProvider,aiApiKey:c.aiApiKey,aiGeminiKeys:c.aiGeminiKeys,aiOpenRouterKey:c.aiOpenRouterKey,aiModel:c.aiModel,...(c.aiProvider==='compatible'?{aiBaseUrl:c.aiBaseUrl,aiCompatibleKey:c.aiCompatibleKey}:{})}:{},complete:v=>!!(v.aiModel&&(v.aiProvider==='compatible'?v.aiBaseUrl&&(v.aiApiKey||homeAI()):v.aiApiKey))},
  };
  // Checked automatically; the rest (AI) only by Test or Save.
  const AUTO=new Set(['subdl','subsource','opensubtitles','wyzie','titlovi','subsro','jimaku','altyazidb','torbox','premiumize','realdebrid','alldebrid','stream-addon']),AUTO_MAX=4,AUTO_WAIT=1200;
@@ -82,7 +84,7 @@
  }
  function settle(){
   const keyLabel=document.querySelector('[data-ai-key-label]'),provider=$('ai-provider')?.value==='openrouter'?'OpenRouter':$('ai-provider')?.value==='compatible'?'':'Gemini';
-  if(keyLabel)keyLabel.textContent=provider?(ar()?`مفتاح ${provider} API`:`${provider} API key`):(ar()?'مفتاح API للخدمة (اختياري)':'Service API key (optional)');
+  if(keyLabel)keyLabel.textContent=provider?(ar()?`مفتاح ${provider} API`:`${provider} API key`):(homeAI()?(ar()?'مفتاح API للخدمة (اختياري)':'Service API key (optional)'):(ar()?'مفتاح API للخدمة':'Service API key'));
   for(const id of ['subdl-key','subsource-key','opensubtitles-key','torbox-key','premiumize-key','realdebrid-key','alldebrid-key']){const el=$(id);if(el)el.placeholder=el.dataset.saved==='1'?w('saved'):w('paste');}
   for(const name of Object.keys(groups))paint(name);
   try{createDisabled();renderActions();}catch{}

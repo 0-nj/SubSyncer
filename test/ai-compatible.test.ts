@@ -7,7 +7,8 @@ import { validateAIConfig, validateAIProvider } from '../src/ai-config.js';
 import { translateBatch } from '../src/ai/provider.js';
 import { AITranslationService, artifactKey } from '../src/ai/service.js';
 import { providerProblemSubtitle } from '../src/ai/provider-problem.js';
-import { unmaskUserConfig, SECRET_MASK, validateUserConfig } from '../src/user-config.js';
+import { applyUserConfig, unmaskUserConfig, SECRET_MASK, validateUserConfig } from '../src/user-config.js';
+import { loadConfig } from '../src/config.js';
 import type { AIConfig } from '../src/ai/types.js';
 
 const cues = [{ id: 1, start: 0, end: 1000, text: 'Hello there.' }, { id: 2, start: 1000, end: 2000, text: 'How are you?' }];
@@ -133,13 +134,31 @@ describe('OpenAI-compatible sharing', () => {
   });
 });
 
-describe('OpenAI-compatible without a key', () => {
-  it('is allowed only for this provider and sends no Authorization header', async () => {
-    expect(validateAIConfig({ aiEnabled: true, aiProvider: 'compatible', aiApiKey: '', aiModel: 'm', aiBaseUrl: 'https://api.example.com/v1' }, 'ar')).toMatchObject({ apiKey: '' });
+describe('OpenAI-compatible: public server vs home server', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+  it('a public server needs a key and refuses local links', () => {
+    vi.stubEnv('HOME_SERVER', 'false');
+    expect(() => validateAIConfig({ aiEnabled: true, aiProvider: 'compatible', aiApiKey: '', aiModel: 'm', aiBaseUrl: 'https://api.example.com/v1' }, 'ar')).toThrow(/key/);
+    expect(() => normalizeCompatibleBaseUrl('http://192.168.1.5:11434/v1')).toThrow();
+    expect(() => normalizeCompatibleBaseUrl('https://192.168.1.5/v1')).toThrow(/at home/);
+  });
+  it('a home server allows its own local AI over http, without a key', async () => {
+    vi.stubEnv('HOME_SERVER', 'true');
+    expect(normalizeCompatibleBaseUrl('http://192.168.1.5:11434/v1/')).toBe('http://192.168.1.5:11434/v1');
+    expect(normalizeCompatibleBaseUrl('http://localhost:1234/v1')).toBe('http://localhost:1234/v1');
+    expect(() => normalizeCompatibleBaseUrl('http://169.254.169.254/latest')).toThrow();
+    expect(validateAIConfig({ aiEnabled: true, aiProvider: 'compatible', aiApiKey: '', aiModel: 'llama3', aiBaseUrl: 'http://192.168.1.5:11434/v1' }, 'ar')).toMatchObject({ apiKey: '', baseUrl: 'http://192.168.1.5:11434/v1' });
     expect(() => validateAIConfig({ aiEnabled: true, aiProvider: 'openrouter', aiApiKey: '', aiModel: 'm' }, 'ar')).toThrow(/key/);
     const fetch = vi.fn<typeof globalThis.fetch>(async () => answer(good));
-    await translateBatch(cues, config({ apiKey: '' }), { fetch, retries: 0 });
+    await translateBatch(cues, config({ apiKey: '', baseUrl: 'http://192.168.1.5:11434/v1' }), { fetch, retries: 0 });
+    expect(fetch.mock.calls[0]![0]).toBe('http://192.168.1.5:11434/v1/chat/completions');
     expect((fetch.mock.calls[0]![1]!.headers as Record<string, string>).Authorization).toBeUndefined();
+  });
+  it('an install saved with a local link turns AI off, not the whole addon, once Home server is off', () => {
+    vi.stubEnv('HOME_SERVER', 'true');
+    const saved = validateUserConfig({ language: 'ar', resultLocale: 'ar', upstreams: [], aiEnabled: true, aiProvider: 'compatible', aiApiKey: '', aiModel: 'llama3', aiBaseUrl: 'http://192.168.1.5:11434/v1' } as any);
+    vi.stubEnv('HOME_SERVER', 'false');
+    expect(applyUserConfig(loadConfig({ PUBLIC_MODE: 'true', PUBLIC_URL: 'https://subs.example' }), saved).ai?.provider).not.toBe('compatible');
   });
 });
 

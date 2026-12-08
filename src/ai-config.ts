@@ -1,8 +1,7 @@
 import { geminiKeys, geminiModelChain, isFreeGeminiModel } from './ai-models.js';
 import type { SourceValidation } from './source-validation.js';
 import { arabicDialect, RETIRED_ARABIC_DIALECTS } from './arabic-dialects.js';
-import { COMPATIBLE_NAME, compatibleParamFix, listCompatibleModels, normalizeCompatibleBaseUrl } from './ai-compatible.js';
-import { remoteFetch } from './public-fetch.js';
+import { COMPATIBLE_NAME, compatibleFetch, compatibleParamFix, listCompatibleModels, localAIAllowed, normalizeCompatibleBaseUrl } from './ai-compatible.js';
 
 export interface AIConfig {
   provider: 'gemini' | 'openrouter' | 'compatible';
@@ -39,8 +38,8 @@ export function validateAIConfig(raw: Record<string, unknown>, targetLanguage: s
   if (raw.aiProvider !== 'gemini' && raw.aiProvider !== 'openrouter' && raw.aiProvider !== 'compatible') throw Error('Choose Gemini, OpenRouter or OpenAI-compatible');
   const baseUrl = raw.aiProvider === 'compatible' ? normalizeCompatibleBaseUrl(raw.aiBaseUrl) : undefined;
   const apiKey = typeof raw.aiApiKey === 'string' ? raw.aiApiKey.trim() : '';
-  // The OpenAI-compatible key is optional (some services need none); every other provider needs one.
-  if ((!apiKey && raw.aiProvider !== 'compatible') || apiKey.length > 512 || /[\r\n\x00]/.test(apiKey)) throw Error('Enter a valid AI API key');
+  // Only a home server's own local AI may go without a key; every public service needs one.
+  if ((!apiKey && !(raw.aiProvider === 'compatible' && localAIAllowed())) || apiKey.length > 512 || /[\r\n\x00]/.test(apiKey)) throw Error('Enter a valid AI API key');
   const keys = raw.aiProvider === 'gemini' && raw.aiGeminiKeys !== undefined ? geminiKeys([apiKey, ...geminiKeys(raw.aiGeminiKeys).filter(key => key !== apiKey)]) : [];
   const model = typeof raw.aiModel === 'string' ? raw.aiModel.trim() : '';
   if (!model || model.length > 160 || !/^[\w./:-]+$/.test(model)) throw Error('Enter an AI model ID');
@@ -58,7 +57,7 @@ export function validateAIConfig(raw: Record<string, unknown>, targetLanguage: s
 
 /** Authenticate and check model access without generating billable text. */
 export async function validateAIProvider(c: AIConfig, fetchOverride?: typeof fetch): Promise<SourceValidation> {
-  if (c.provider === 'compatible') return validateCompatibleProvider(c, fetchOverride ?? remoteFetch);
+  if (c.provider === 'compatible') return validateCompatibleProvider(c, fetchOverride ?? compatibleFetch());
   const fetcher = fetchOverride ?? fetch;
   const name = c.provider === 'gemini' ? 'Google Gemini' : 'OpenRouter';
   try {

@@ -5,8 +5,7 @@ import { geminiKeys, geminiModelChain, markGeminiModelGone } from '../ai-models.
 import type { AIConfig } from './types.js';
 import type { AICue } from './subtitles.js';
 import { adMemory } from '../shift/ad-memory.js';
-import { compatibleParamFix, normalizeCompatibleBaseUrl, openAIReasoningModel, type CompatibleFix } from '../ai-compatible.js';
-import { remoteFetch } from '../public-fetch.js';
+import { compatibleFetch, compatibleParamFix, localAIAllowed, normalizeCompatibleBaseUrl, openAIReasoningModel, type CompatibleFix } from '../ai-compatible.js';
 
 export const AI_PROMPT_VERSION = 'subsyncer-dialogue-only-json-v6-cast';
 export class AIProviderError extends Error {
@@ -126,7 +125,7 @@ function boundedContext(context: AIProviderOptions['context']) {
 export function validateAIConfig(config: AIConfig): AIConfig {
   if (!['gemini', 'openrouter', 'compatible'].includes(config.provider)) throw Error('Unsupported AI provider');
   const baseUrl = config.provider === 'compatible' ? normalizeCompatibleBaseUrl(config.baseUrl) : undefined;
-  if (typeof config.apiKey !== 'string' || (!config.apiKey.trim() && config.provider !== 'compatible') || config.apiKey.length > 512 || /[\r\n]/.test(config.apiKey)) throw Error('AI API key is required');
+  if (typeof config.apiKey !== 'string' || (!config.apiKey.trim() && !(config.provider === 'compatible' && localAIAllowed())) || config.apiKey.length > 512 || /[\r\n]/.test(config.apiKey)) throw Error('AI API key is required');
   if (typeof config.model !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,159}$/.test(config.model)) throw Error('Invalid AI model');
   const language = (value: string): string => {
     if (typeof value !== 'string' || !/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(value) || value.length > 35) throw Error('Use an ISO language code for AI translation');
@@ -261,7 +260,7 @@ export function untranslatedCues(cues: AICue[], translated: string[], config: Pi
 /** Only cue IDs and text reach the model. Timestamps remain under local control. */
 export async function translateBatch(cues: AICue[], config: AIConfig, options: AIProviderOptions = {}): Promise<string[]> {
   // A user-supplied link only ever goes through the DNS-pinned public fetch (no private addresses, no redirects).
-  const fetcher = options.fetch ?? (config.provider === 'compatible' ? remoteFetch : fetch);
+  const fetcher = options.fetch ?? (config.provider === 'compatible' ? compatibleFetch() : fetch);
   if(Date.now()>=(options.deadlineAt??Infinity))throw new AIProviderError('AI translation job timed out; retry to resume saved progress');
   const sleep = options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const sourceInstruction = !config.sourceLanguage || config.sourceLanguage === 'auto' ? `Detect the source language from the subtitle dialogue and translate it to ${config.targetLanguage}.` : `Translate subtitle dialogue from ${config.sourceLanguage} to ${config.targetLanguage}.`;
