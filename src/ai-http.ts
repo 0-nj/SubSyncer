@@ -332,8 +332,9 @@ export class AISubtitleHTTP {
   }
   /** Discovery tickets stay in memory until started; only started jobs reach disk. */
   private persist(job:Job){if(!job.id||job.status===undefined)return;const {load:_load,config:_config,pending:_pending,result:_result,partial:_partial,alignedSource:_aligned,...value}=job;this.records.put(job.id,value);}
-  private identity(config:Config){return config.ai?digest(config.ai.provider+':'+config.ai.apiKey):'';}
-  usage(owner:string,config:Config){const status=this.budget.status(this.identity(config)||owner);return{...status,...(bypassAppLimits(owner)?{enforced:false}:{}),enabled:!!config.ai&&!config.ai.builtin,...(!config.ai||config.ai.builtin?{remaining:0}:{}),providerLimits:'Separate provider limits may also apply'};}
+  /** The app budget follows the key; a keyless OpenAI-compatible install counts on its own (never one shared budget). */
+  private identity(config:Config,owner=''){return config.ai?digest(config.ai.provider+':'+(config.ai.apiKey||'keyless:'+(config.ai.baseUrl??'')+':'+owner)):'';}
+  usage(owner:string,config:Config){const status=this.budget.status(this.identity(config,owner)||owner);return{...status,...(bypassAppLimits(owner)?{enforced:false}:{}),enabled:!!config.ai&&!config.ai.builtin,...(!config.ai||config.ai.builtin?{remaining:0}:{}),providerLimits:'Separate provider limits may also apply'};}
   /** Only the owner's own OpenRouter key: the server's built-in key's balance is the operator's business. */
   async providerUsage(config:Config){const candidate=config.ai?.provider==='openrouter'&&!config.ai.builtin?config.ai:undefined;if(!candidate)return undefined;try{return projectAllowance((await openRouterAccount(candidate.apiKey,this.options.fetch??fetch)).data);}catch{return{available:false,provider:'openrouter'};}}
   activeCount(owner?:string){return [...this.jobs.values()].filter(j=>(owner===undefined||j.owner===owner)&&!j.cancelled&&(!!j.pending||j.status==='queued'||j.status==='running')).length;}
@@ -397,7 +398,7 @@ export class AISubtitleHTTP {
     return !!current?.ai && !!job.config.ai && !job.cancelled && digest(JSON.stringify(job.request?{...current.ai,sharePublic:true}:current.ai)) === (job.configHash??digest(JSON.stringify(job.config.ai)));
   }
   private spend(config: Config, owner:string, viewer?:string): void {
-    if(!config.ai?.builtin){this.budget.reserve(this.identity(config),Date.now(),bypassAppLimits(owner));return;}
+    if(!config.ai?.builtin){this.budget.reserve(this.identity(config,owner),Date.now(),bypassAppLimits(owner));return;}
     if(bypassAppLimits(owner))return;
     // Both the install and the viewer's address must have allowance left; a new install on the same address shares it.
     const keys=['install:'+owner,...(viewer?['viewer:'+viewer]:[])];

@@ -126,7 +126,7 @@ function boundedContext(context: AIProviderOptions['context']) {
 export function validateAIConfig(config: AIConfig): AIConfig {
   if (!['gemini', 'openrouter', 'compatible'].includes(config.provider)) throw Error('Unsupported AI provider');
   const baseUrl = config.provider === 'compatible' ? normalizeCompatibleBaseUrl(config.baseUrl) : undefined;
-  if (typeof config.apiKey !== 'string' || !config.apiKey.trim() || config.apiKey.length > 512 || /[\r\n]/.test(config.apiKey)) throw Error('AI API key is required');
+  if (typeof config.apiKey !== 'string' || (!config.apiKey.trim() && config.provider !== 'compatible') || config.apiKey.length > 512 || /[\r\n]/.test(config.apiKey)) throw Error('AI API key is required');
   if (typeof config.model !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,159}$/.test(config.model)) throw Error('Invalid AI model');
   const language = (value: string): string => {
     if (typeof value !== 'string' || !/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(value) || value.length > 35) throw Error('Use an ISO language code for AI translation');
@@ -336,7 +336,7 @@ Output rules:
   // reasoning models are known to refuse temperature and max_tokens, so they start without them.
   const compatFixes = new Set<CompatibleFix>(compatible && openAIReasoningModel(config.baseUrl, config.model) ? ['temperature', 'max_completion_tokens'] : []);
   const urlFor = (model: string) => gemini ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent` : compatible ? config.baseUrl + '/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions';
-  const headers: Record<string, string> = gemini ? { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey } : compatible ? { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` } : { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}`, 'X-Title': 'SubSyncer' };
+  const headers: Record<string, string> = gemini ? { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey } : compatible ? { 'Content-Type': 'application/json', ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}) } : { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}`, 'X-Title': 'SubSyncer' };
   const compatibleBody = () => {
     const tokens = maxTokens ?? openRouterMaxTokens(cues);
     return { model: config.model, ...(compatFixes.has('temperature') ? {} : { temperature: 0.1 }), ...(compatFixes.has('max_completion_tokens') ? { max_completion_tokens: tokens } : { max_tokens: tokens }), ...(compatFixes.has('response_format') ? {} : { response_format: { type: 'json_object' } }), messages: [{ role: 'system', content: prompt }, { role: 'user', content: input }] };

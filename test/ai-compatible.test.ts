@@ -132,3 +132,23 @@ describe('OpenAI-compatible sharing', () => {
     expect((await service.latest()).items).toEqual([]);
   });
 });
+
+describe('OpenAI-compatible without a key', () => {
+  it('is allowed only for this provider and sends no Authorization header', async () => {
+    expect(validateAIConfig({ aiEnabled: true, aiProvider: 'compatible', aiApiKey: '', aiModel: 'm', aiBaseUrl: 'https://api.example.com/v1' }, 'ar')).toMatchObject({ apiKey: '' });
+    expect(() => validateAIConfig({ aiEnabled: true, aiProvider: 'openrouter', aiApiKey: '', aiModel: 'm' }, 'ar')).toThrow(/key/);
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => answer(good));
+    await translateBatch(cues, config({ apiKey: '' }), { fetch, retries: 0 });
+    expect((fetch.mock.calls[0]![1]!.headers as Record<string, string>).Authorization).toBeUndefined();
+  });
+});
+
+describe('retired Arabic dialects', () => {
+  it('a saved Mauritanian, Chadian, Somali, Djiboutian or Comorian dialect falls back to Fusha', () => {
+    for (const code of ['mr', 'td', 'so', 'dj', 'km']) {
+      const ai = validateAIConfig({ aiEnabled: true, aiProvider: 'gemini', aiApiKey: 'k', aiModel: 'auto', aiArabicDialect: code }, 'ar');
+      expect(ai?.dialect, code).toBeUndefined();
+    }
+    expect(() => validateAIConfig({ aiEnabled: true, aiProvider: 'gemini', aiApiKey: 'k', aiModel: 'auto', aiArabicDialect: 'zz' }, 'ar')).toThrow(/dialect/);
+  });
+});

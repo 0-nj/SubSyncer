@@ -1,6 +1,6 @@
 import { geminiKeys, geminiModelChain, isFreeGeminiModel } from './ai-models.js';
 import type { SourceValidation } from './source-validation.js';
-import { arabicDialect } from './arabic-dialects.js';
+import { arabicDialect, RETIRED_ARABIC_DIALECTS } from './arabic-dialects.js';
 import { COMPATIBLE_NAME, compatibleParamFix, listCompatibleModels, normalizeCompatibleBaseUrl } from './ai-compatible.js';
 import { remoteFetch } from './public-fetch.js';
 
@@ -39,7 +39,8 @@ export function validateAIConfig(raw: Record<string, unknown>, targetLanguage: s
   if (raw.aiProvider !== 'gemini' && raw.aiProvider !== 'openrouter' && raw.aiProvider !== 'compatible') throw Error('Choose Gemini, OpenRouter or OpenAI-compatible');
   const baseUrl = raw.aiProvider === 'compatible' ? normalizeCompatibleBaseUrl(raw.aiBaseUrl) : undefined;
   const apiKey = typeof raw.aiApiKey === 'string' ? raw.aiApiKey.trim() : '';
-  if (!apiKey || apiKey.length > 512 || /[\r\n\x00]/.test(apiKey)) throw Error('Enter a valid AI API key');
+  // The OpenAI-compatible key is optional (some services need none); every other provider needs one.
+  if ((!apiKey && raw.aiProvider !== 'compatible') || apiKey.length > 512 || /[\r\n\x00]/.test(apiKey)) throw Error('Enter a valid AI API key');
   const keys = raw.aiProvider === 'gemini' && raw.aiGeminiKeys !== undefined ? geminiKeys([apiKey, ...geminiKeys(raw.aiGeminiKeys).filter(key => key !== apiKey)]) : [];
   const model = typeof raw.aiModel === 'string' ? raw.aiModel.trim() : '';
   if (!model || model.length > 160 || !/^[\w./:-]+$/.test(model)) throw Error('Enter an AI model ID');
@@ -49,7 +50,7 @@ export function validateAIConfig(raw: Record<string, unknown>, targetLanguage: s
   // existing installs migrate smoothly, but always store and use Auto.
   const sourceLanguage = 'auto';
   if (raw.aiSharePublic !== undefined && typeof raw.aiSharePublic !== 'boolean') throw Error('Invalid subtitle sharing setting');
-  if (raw.aiArabicDialect !== undefined && raw.aiArabicDialect !== '' && raw.aiArabicDialect !== 'msa' && !arabicDialect(raw.aiArabicDialect)) throw Error('Invalid Arabic dialect');
+  if (raw.aiArabicDialect !== undefined && raw.aiArabicDialect !== '' && raw.aiArabicDialect !== 'msa' && !arabicDialect(raw.aiArabicDialect) && !RETIRED_ARABIC_DIALECTS.has(String(raw.aiArabicDialect).trim().toLowerCase())) throw Error('Invalid Arabic dialect');
   const dialect = targetLanguage === 'ar' ? arabicDialect(raw.aiArabicDialect)?.code : undefined;
   const arabic={punctuation:raw.arabicPunctuation===true,diacritics:raw.arabicDiacritics===true,numerals:raw.arabicNumerals===true};
   return { ...(targetLanguage==='ar'&&Object.values(arabic).some(Boolean)?{arabic}:{}),provider: raw.aiProvider, apiKey, ...(keys.length > 1 ? { apiKeys: keys } : {}), model, ...(baseUrl ? { baseUrl } : {}), sourceLanguage, targetLanguage, ...(dialect ? { dialect } : {}), sharePublic: true };
@@ -110,7 +111,7 @@ async function validateCompatibleProvider(c: AIConfig, fetcher: typeof fetch): P
   }
   // No model list here: one tiny completion (a few tokens) checks link, key and model together.
   try {
-    const response = await fetcher(baseUrl + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + c.apiKey }, body: JSON.stringify({ model: c.model, max_tokens: 1, messages: [{ role: 'user', content: 'Hi' }] }), signal: AbortSignal.timeout(20000), redirect: 'error' });
+    const response = await fetcher(baseUrl + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(c.apiKey ? { Authorization: 'Bearer ' + c.apiKey } : {}) }, body: JSON.stringify({ model: c.model, max_tokens: 1, messages: [{ role: 'user', content: 'Hi' }] }), signal: AbortSignal.timeout(20000), redirect: 'error' });
     // A 400 about a request field (max_tokens on reasoning models) still means the key and model were accepted.
     const body = response.status === 400 ? (await response.text().catch(() => '')).slice(0, 20000) : (await response.body?.cancel().catch(() => {}), '');
     if (response.ok || (response.status === 400 && compatibleParamFix(body))) return result(true, 'Link, key and model verified. Translation uses your own account at this service.');

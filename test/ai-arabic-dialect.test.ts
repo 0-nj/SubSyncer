@@ -16,8 +16,10 @@ async function promptFor(config:Record<string,unknown>):Promise<string>{
 }
 
 it('lists Fusha plus every Arab League country and Chad',()=>{
- expect(ARABIC_DIALECTS).toHaveLength(23);
- expect(ARABIC_DIALECTS.map(d=>d.code)).toEqual(expect.arrayContaining(['sa','kw','eg','sy','iq','ma','dz','tn','lb','jo','ps','ae','qa','bh','om','ye','sd','ly','mr','so','dj','km','td']));
+ expect(ARABIC_DIALECTS).toHaveLength(18);
+ expect(ARABIC_DIALECTS.map(d=>d.code)).toEqual(expect.arrayContaining(['sa','kw','eg','sy','iq','ma','dz','tn','lb','jo','ps','ae','qa','bh','om','ye','sd','ly']));
+ expect(ARABIC_DIALECTS.map(d=>d.code)).not.toEqual(expect.arrayContaining(['mr']));
+ for(const code of ['mr','td','so','dj','km'])expect(ARABIC_DIALECTS.some(d=>d.code===code)).toBe(false);
 });
 
 it('Fusha keeps the Modern Standard Arabic rules',async()=>{

@@ -1,6 +1,7 @@
 /**
  * Arabic dialects the AI can translate into. Absent / 'msa' = Modern Standard Arabic (Fusha), the default.
- * Every Arab League member plus Chad (Arabic official). Codes are the country's ISO 3166 code.
+ * Arab League members whose people speak an Arabic dialect day to day. Codes are the country's ISO 3166 code.
+ * Mauritania, Chad, Somalia, Djibouti and the Comoros were removed on 2026-12-08: installs that saved one get Fusha.
  */
 export interface ArabicDialect {
   code: string;
@@ -32,14 +33,11 @@ export const ARABIC_DIALECTS: readonly ArabicDialect[] = [
   { code: 'tn', en: 'Tunisian', ar: 'تونس', flag: '🇹🇳', country: 'Tunisia', prompt: 'Tunisian colloquial Arabic (Tounsi)' },
   { code: 'dz', en: 'Algerian', ar: 'الجزائر', flag: '🇩🇿', country: 'Algeria', prompt: 'Algerian colloquial Arabic (Darja of Algiers)' },
   { code: 'ma', en: 'Moroccan', ar: 'المغرب', flag: '🇲🇦', country: 'Morocco', prompt: 'Moroccan colloquial Arabic (Darija)' },
-  { code: 'mr', en: 'Mauritanian', ar: 'موريتانيا', flag: '🇲🇷', country: 'Mauritania', prompt: 'Mauritanian colloquial Arabic (Hassaniya)' },
-  { code: 'td', en: 'Chadian', ar: 'تشاد', flag: '🇹🇩', country: 'Chad', prompt: 'Chadian Arabic' },
-  { code: 'so', en: 'Somali', ar: 'الصومال', flag: '🇸🇴', country: 'Somalia', prompt: 'the simple colloquial Arabic used in Somalia' },
-  { code: 'dj', en: 'Djiboutian', ar: 'جيبوتي', flag: '🇩🇯', country: 'Djibouti', prompt: 'the simple colloquial Arabic used in Djibouti' },
-  { code: 'km', en: 'Comorian', ar: 'جزر القمر', flag: '🇰🇲', country: 'the Comoros', prompt: 'the simple colloquial Arabic used in the Comoros' },
 ];
 const byCode = new Map(ARABIC_DIALECTS.map(d => [d.code, d]));
 /** A known dialect code, or undefined for MSA / anything unknown. */
+/** Dialects no longer offered: a saved one means Fusha, never an invalid setting. */
+export const RETIRED_ARABIC_DIALECTS = new Set(['mr', 'td', 'so', 'dj', 'km']);
 export function arabicDialect(raw: unknown): ArabicDialect | undefined {
   return typeof raw === 'string' ? byCode.get(raw.trim().toLowerCase()) : undefined;
 }

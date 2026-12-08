@@ -23,7 +23,7 @@
   realdebrid:{inputs:['realdebrid-key'],pick:c=>({realdebridApiKey:c.realdebridApiKey})},
   alldebrid:{inputs:['alldebrid-key'],pick:c=>({alldebridApiKey:c.alldebridApiKey})},
   'stream-addon':{inputs:['stream-addons'],pick:c=>({streamAddons:c.streamAddons}),many:true},
-  ai:{inputs:['ai-key','ai-model','ai-provider','ai-enabled','ai-base-url'],pick:c=>c.aiEnabled?{aiProvider:c.aiProvider,aiApiKey:c.aiApiKey,aiGeminiKeys:c.aiGeminiKeys,aiOpenRouterKey:c.aiOpenRouterKey,aiModel:c.aiModel,...(c.aiProvider==='compatible'?{aiBaseUrl:c.aiBaseUrl,aiCompatibleKey:c.aiCompatibleKey}:{})}:{},complete:v=>!!(v.aiApiKey&&v.aiModel&&(v.aiProvider!=='compatible'||v.aiBaseUrl))},
+  ai:{inputs:['ai-key','ai-model','ai-provider','ai-enabled','ai-base-url'],pick:c=>c.aiEnabled?{aiProvider:c.aiProvider,aiApiKey:c.aiApiKey,aiGeminiKeys:c.aiGeminiKeys,aiOpenRouterKey:c.aiOpenRouterKey,aiModel:c.aiModel,...(c.aiProvider==='compatible'?{aiBaseUrl:c.aiBaseUrl,aiCompatibleKey:c.aiCompatibleKey}:{})}:{},complete:v=>!!(v.aiModel&&(v.aiProvider==='compatible'?v.aiBaseUrl:v.aiApiKey))},
  };
  // Checked automatically; the rest (AI) only by Test or Save.
  const AUTO=new Set(['subdl','subsource','opensubtitles','wyzie','titlovi','subsro','jimaku','altyazidb','torbox','premiumize','realdebrid','alldebrid','stream-addon']),AUTO_MAX=4,AUTO_WAIT=1200;
@@ -82,7 +82,7 @@
  }
  function settle(){
   const keyLabel=document.querySelector('[data-ai-key-label]'),provider=$('ai-provider')?.value==='openrouter'?'OpenRouter':$('ai-provider')?.value==='compatible'?'':'Gemini';
-  if(keyLabel)keyLabel.textContent=provider?(ar()?`مفتاح ${provider} API`:`${provider} API key`):(ar()?'مفتاح API للخدمة':'Service API key');
+  if(keyLabel)keyLabel.textContent=provider?(ar()?`مفتاح ${provider} API`:`${provider} API key`):(ar()?'مفتاح API للخدمة (اختياري)':'Service API key (optional)');
   for(const id of ['subdl-key','subsource-key','opensubtitles-key','torbox-key','premiumize-key','realdebrid-key','alldebrid-key']){const el=$(id);if(el)el.placeholder=el.dataset.saved==='1'?w('saved'):w('paste');}
   for(const name of Object.keys(groups))paint(name);
   try{createDisabled();renderActions();}catch{}
