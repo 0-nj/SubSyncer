@@ -30,6 +30,11 @@ export function isAioUsenetStream(url:URL):boolean{
 }
 /** AIOStreams' proxy (`/api/v1/proxy/<token>[/<file>]`): AIOStreams resolves the debrid or Usenet link and downloads the
  *  file itself, so the service sees AIOStreams' address only, for the player and for this read alike. */
+/** TorBox's own CDN servers (nexus-*.enam.tb-cdn.io, *.tb-cdn.st, *.tb-cdn.pw, *.tb-cdn.earth). */
+export function isTorBoxCdn(url:URL):boolean{return url.protocol==='https:'&&/(?:^|\.)tb-cdn\.[a-z]{2,10}$/i.test(url.hostname);}
+/** A TorBox CDN server that has not served a file yet answers its first read with 400 in ~30 ms and the same link
+ *  a second later with 206 (reproduced 2026-12-08: 2 of 8 cold files on enam; prod logged 450 such refusals as final). */
+const COLD_CDN_WAIT_MS=1000,COLD_CDN_TRIES=2;
 export function isAioProxyStream(url:URL):boolean{
   return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&/^\/api\/v1\/proxy\/[A-Za-z0-9._~%-]{8,}(?:\/[^/]{1,300})?$/.test(url.pathname);
 }
@@ -133,7 +138,7 @@ export class VideoReader {
     const failure=settled.find(row=>row.status==='rejected');if(failure?.status==='rejected')throw failure.reason;
     return result;
   }
-  private async readMultipart(ranges:Array<{from:number;to:number}>,url:string,hops=0):Promise<RangeResult[]> {
+  private async readMultipart(ranges:Array<{from:number;to:number}>,url:string,hops=0,cold=0):Promise<RangeResult[]> {
     if(this.controller.signal.aborted)throw new TimingError('Video range unavailable','timeout',true);
     checkCooldown(this.raw,url);
     const target=new URL(url);if(hops>5||!this.allowed(target))throw notTorBoxOrUnsafe(target,hops);
@@ -146,6 +151,7 @@ export class VideoReader {
         if(status>=300&&status<400&&res.headers.location){res.destroy();this.readMultipart(ranges,new URL(res.headers.location,target).href,hops+1).then(resolve,reject);return;}
         if(status===429){const wait=noteRateLimit(this.raw,url,target,String(res.headers['retry-after']??''));res.destroy();reject(new TimingError('Video host rate limited','rate_limited',true,429,wait,target.hostname));return;}
         if(!this.videoAllowed(target)){res.destroy();reject(notTorBoxOrUnsafe(target,hops));return;}
+        if(status===400&&cold<COLD_CDN_TRIES&&isTorBoxCdn(target)){res.destroy();this.coldRetry(target,cold,()=>this.readMultipart(ranges,target.href,hops,cold+1)).then(resolve,reject);return;}
         const type=String(res.headers['content-type']??'');
         if([200,400,416].includes(status)||(status===206&&!/^multipart\/byteranges\b/i.test(type))){res.destroy();reject(new MultipartUnsupported());return;}
         if(status!==206){res.destroy();reject(new TimingError('Video range refused','http_error',status>=500,status,undefined,target.hostname));return;}
@@ -191,7 +197,14 @@ export class VideoReader {
     }).finally(()=>this.pending.delete(key));
     this.pending.set(key,task);return task;
   }
-  private async readOnce(from:number,to:number,url:string,hops:number):Promise<RangeResult> {
+  /** Wait for a cold TorBox CDN server, then read again (stops at the reader's deadline). */
+  private async coldRetry<T>(target:URL,cold:number,run:()=>Promise<T>):Promise<T>{
+    this.onDiagnostic?.({event:'video_timing_retry',stage:'probe',attempt:cold+2,code:'range_refused',retryable:true,status:400,host:target.hostname});
+    await new Promise(done=>{const t=setTimeout(done,COLD_CDN_WAIT_MS);this.controller.signal.addEventListener('abort',()=>{clearTimeout(t);done(undefined);},{once:true});});
+    if(this.controller.signal.aborted)throw new TimingError('Video range unavailable','timeout',true);
+    return run();
+  }
+  private async readOnce(from:number,to:number,url:string,hops:number,cold=0):Promise<RangeResult> {
     checkCooldown(this.raw,url);
     if(this.controller.signal.aborted)throw new TimingError('Video range unavailable','timeout',true);
     if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||to<from||to-from+1>4*1024*1024||hops>5)throw new TimingError('Video range unavailable','range_refused',false);
@@ -208,6 +221,7 @@ export class VideoReader {
         const status=res.statusCode??500;
         if(status===429)noteRateLimit(this.raw,url,target,String(res.headers['retry-after']??''));
         if(status>=300&&status<400&&res.headers.location){res.destroy();this.readOnce(from,to,new URL(res.headers.location,target).href,hops+1).then(resolve,reject);return;}
+        if(status===400&&cold<COLD_CDN_TRIES&&isTorBoxCdn(target)&&this.videoAllowed(target)){res.destroy();this.coldRetry(target,cold,()=>this.readOnce(from,to,target.href,hops,cold+1)).then(resolve,reject);return;}
         // Refuse the response at its headers, before a server ignoring Range sends the video.
         // Proxies (AIOStreams, MediaFlow) may answer a longer range than asked from the right start: only the asked bytes are read.
         const rangeHeader=String(res.headers['content-range']??'').trim();

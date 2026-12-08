@@ -10,6 +10,8 @@ vi.mock('node:https',async()=>{
  })};
 });
 vi.mock('node:http',async()=>({request:(await import('node:https')).request}));
+import {EventEmitter} from 'node:events';
+import {Readable} from 'node:stream';
 import {VideoReader,clearVideoReadCache} from '../src/video-sync/range.js';
 import {timingFailure} from '../src/video-sync/diagnostics.js';
 import {filenameYearConflict} from '../src/video-year.js';
@@ -78,4 +80,28 @@ describe('credit rules (lines prod removed that are speech, lyrics or on-screen 
   expect(adScore('WEATHER MAKER',{edge:false,script:'arabic'}).score).toBeLessThan(3);
   expect(adScore('WEATHER MAKER',{edge:true,script:'arabic'}).score).toBeGreaterThanOrEqual(3);
  });
+});
+
+describe('cold TorBox CDN servers (400 on the first read of a file, 206 a second later)',()=>{
+ it('waits and reads again on a TorBox CDN host',async()=>{
+  const {request}=await import('node:https') as any;
+  let calls=0;const statuses=[400,206];
+  request.mockImplementation((_url:unknown,_opts:any,callback:any)=>{
+   const req=new EventEmitter() as any;
+   req.end=()=>{const status=statuses[Math.min(calls++,statuses.length-1)]!;const res=new Readable({read(){this.push(status===206?Buffer.from('abc'):Buffer.alloc(0));this.push(null);}}) as any;res.statusCode=status;res.headers=status===206?{'content-range':'bytes 0-2/1000'}:{};callback(res);};return req;
+  });
+  const events:any[]=[];
+  reader=new VideoReader('https://nexus-1.enam.tb-cdn.io/dl/file',[],1024,10000,['https://nexus-1.enam.tb-cdn.io'],e=>events.push(e));
+  const got=await reader.read(0,2);
+  expect(got.bytes.toString()).toBe('abc');expect(calls).toBe(2);
+  expect(events).toContainEqual(expect.objectContaining({event:'video_timing_retry',status:400,host:'nexus-1.enam.tb-cdn.io'}));
+  // A server that keeps refusing is given up after two waits.
+  reader.close();clearVideoReadCache();calls=0;statuses.splice(0,2,400,400);
+  reader=new VideoReader('https://nexus-1.enam.tb-cdn.io/dl/file',[],1024,10000,['https://nexus-1.enam.tb-cdn.io']);
+  await expect(reader.read(0,2)).rejects.toThrow('refused');expect(calls).toBe(3);
+  // Any other host: a 400 is final at once.
+  reader.close();clearVideoReadCache();calls=0;
+  reader=new VideoReader('https://cdn.torbox.app/file');
+  await expect(reader.read(0,2)).rejects.toThrow('refused');expect(calls).toBe(1);
+ },15000);
 });
