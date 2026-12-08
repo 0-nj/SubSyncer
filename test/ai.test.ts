@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { AITranslationService, type AIConfig, type AITranslateRequest } from '../src/ai/service.js';
+import { MAX_OUTPUT_TOKENS, REQUIRED_REASONING_HEADROOM_TOKENS } from '../src/ai/provider.js';
 import { parseAISubtitles, sha256, timingHash } from '../src/ai/subtitles.js';
 
 const dirs: string[] = [];
@@ -69,7 +70,10 @@ describe('AI subtitle translation and durable cache', () => {
     const artifact = await service.translate({ ...request, config: { ...config, provider: 'openrouter', model: 'mandatory-reasoning-model' } });
     expect(artifact.cueCount).toBe(2);
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(String(fetcher.mock.calls[1]![1]!.body))).not.toHaveProperty('reasoning');
+    const first = JSON.parse(String(fetcher.mock.calls[0]![1]!.body)), retry = JSON.parse(String(fetcher.mock.calls[1]![1]!.body));
+    // The retry keeps reasoning low and leaves room for it, so hidden reasoning cannot use up the dialogue's tokens.
+    expect(retry.reasoning).toEqual({ effort: 'low' });
+    expect(retry.max_tokens).toBe(Math.min(MAX_OUTPUT_TOKENS, first.max_tokens + REQUIRED_REASONING_HEADROOM_TOKENS));
   });
 
   it('deduplicates simultaneous jobs within one service and across server instances', async () => {

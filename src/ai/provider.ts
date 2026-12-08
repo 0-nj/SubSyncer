@@ -75,6 +75,17 @@ export const MAX_OUTPUT_TOKENS = 16384;
 export function openRouterMaxTokens(cues: Array<Pick<AICue,'text'>>): number {
   return Math.min(MAX_OUTPUT_TOKENS, Math.ceil(estimateOutputTokens(cues) * 1.5) + 512);
 }
+/**
+ * Extra output tokens for a model that refused `reasoning: { enabled: false }` (OpenRouter: "Reasoning is mandatory").
+ * Its hidden reasoning counts against max_tokens, which openRouterMaxTokens sizes for the dialogue alone, so without
+ * headroom every batch ends at the limit (finish_reason "length") and is split until the job fails.
+ */
+export const REQUIRED_REASONING_HEADROOM_TOKENS = 4096;
+/** The retry body for a model whose reasoning cannot be switched off: low effort, and room for it in max_tokens. */
+export function openRouterRequiredReasoning(body: object): Record<string, unknown> {
+  const tokens = typeof (body as { max_tokens?: unknown }).max_tokens === 'number' ? (body as { max_tokens: number }).max_tokens : 0;
+  return { ...body, reasoning: { effort: 'low' }, max_tokens: Math.min(MAX_OUTPUT_TOKENS, tokens + REQUIRED_REASONING_HEADROOM_TOKENS) };
+}
 /** A busy provider (503, per-minute 429) is waited out while the job has time: 5, 10, 20, 40, then 60 s rounds. */
 const BUSY_ROUNDS = 8, BUSY_MIN_LEFT_MS = 60_000;
 export function busyWaitMs(round: number, retryAfterMs = 0, random = Math.random): number {
@@ -407,7 +418,7 @@ Output rules:
       } : {
         ...body, messages:[{role:'system',content:fixPrompt},{role:'user',content:repairInput}],
       }) : {...body};
-      const response = await fetcher(url, { method: 'POST', headers: { ...headers }, body: JSON.stringify(omitReasoning ? (gemini ? {...requestBody,generationConfig:{...(body as any).generationConfig,thinkingConfig:undefined}} : {...requestBody,reasoning:undefined}) : requestBody), signal: controller.signal, redirect: 'error' });
+      const response = await fetcher(url, { method: 'POST', headers: { ...headers }, body: JSON.stringify(omitReasoning ? (gemini ? {...requestBody,generationConfig:{...(body as any).generationConfig,thinkingConfig:undefined}} : openRouterRequiredReasoning(requestBody)) : requestBody), signal: controller.signal, redirect: 'error' });
       if (!response.ok) {
         // Some models require reasoning. A parameter rejection is unbilled;
         // retry once with that model's default instead of changing models.
