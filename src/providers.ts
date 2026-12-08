@@ -96,6 +96,9 @@ function rows(x:any):Item[] {return Array.isArray(x)?x:rowsArray(x?.data??x?.sub
 function rowsArray(x:any):Item[] {return Array.isArray(x)?x:[];}
 export interface ProviderResult {subtitles:RawSubtitle[];errors:string[];stableErrors?:boolean;nextRetryAt?:number;providers?:Array<{name:string;status:'ready'|'loading'|'error';latencyMs?:number;rows?:number;problem?:string}>}
 /** Each adapter enters the same ranking/verification pipeline; credentials never enter a result URL. */
+/** Sources not waited for when the others already answered (see enough in search). */
+const SEARCH_REST_MS=120000;
+const LATE_SOURCES=new Set(['AnimeTosho','AltyaziDB','TsukiHime']);
 type SearchPart={name:string;subtitles:RawSubtitle[];error:string|null;latencyMs:number};
 type SearchState=SearchBatch<SearchPart>;
 export class ProviderHub {
@@ -130,6 +133,8 @@ export class ProviderHub {
  private logins=new Map<string,{expires:number,token:string,base:string}>();
  private subtitlecat:SubtitleCatSource;
  private cooldowns=new Map<string,ProviderError>();
+ /** Search rests after an upstream 429, per source and key (see search). */
+ private searchRests=new Map<string,number>();
  private failureLogged=new Map<string,number>();
  /** Why a source search failed (status/code and the service's own message, cleaned), once per source and reason per ten minutes. */
  private logDownloadFailure(source:string,error:unknown,mediaId?:string){
@@ -513,15 +518,23 @@ export class ProviderHub {
   // a finished search is reused for 5 minutes, so reopening a title costs no daily searches
   if(state?.completedAt && Date.now()-state.completedAt>300000){this.searches.delete(identity);state=undefined;}
   if(!state){
+    // A source that just answered 429 rests two minutes for that key (or for the server, keyless): Wyzie was refused in
+    // about half of all ten-minute windows and SubDL 77 times in 39 h (2026-12-08), each request asking again.
+    const ownKeys:Record<string,string|undefined>={SubDL:c.subdlApiKey,SubSource:c.subsourceApiKey,Wyzie:c.wyzieApiKey,OpenSubtitles:c.opensubtitlesApiKey};
+    const restKey=(name:string)=>name+'|'+createHash('sha256').update(ownKeys[name]??'').digest('hex').slice(0,16);
     state=new SearchBatch(jobs.map(async([name,run]):Promise<SearchPart>=>{
       const started=Date.now();
+      if((this.searchRests.get(restKey(name))??0)>started)return {name,subtitles:[],error:name+searchProblem(name,new ProviderError(429)),latencyMs:0};
       try{
         // SubDL / SubSource spend their budget only when a search actually reaches them (sharedAnswer misses)
         const paid:Record<string,[string,string|undefined]>={OpenSubtitles:['opensubtitles',c.opensubtitlesApiKey],Wyzie:['wyzie',c.wyzieApiKey]};
         const account=paid[name];if(account?.[1])this.searchBudget.reserve(account[0],account[1]);
         return {name,subtitles:await settleSearch(run,timeoutMs),error:null,latencyMs:Date.now()-started};
       }
-      catch(error){this.logSourceFailure(name,error);return {name,subtitles:[],error:name+searchProblem(name,error),latencyMs:Date.now()-started};}
+      catch(error){
+        if(error instanceof ProviderError&&error.status===429&&error.code==='upstream_http'){this.searchRests.set(restKey(name),Date.now()+SEARCH_REST_MS);while(this.searchRests.size>2000)this.searchRests.delete(this.searchRests.keys().next().value!);}
+        this.logSourceFailure(name,error);return {name,subtitles:[],error:name+searchProblem(name,error),latencyMs:Date.now()-started};
+      }
     }));
     this.searches.set(identity,state);
     const current=state;
@@ -532,7 +545,14 @@ export class ProviderHub {
   }
   // Stremio receives a single response; late background rows cannot update its picker.
   // Plenty of rows already in: stop waiting for the slow sources (after SearchBatch's short grace).
-  const enough=(parts:SearchPart[])=>parts.reduce((n,p)=>n+p.subtitles.filter(s=>!others.has(s.lang)).length,0)>=Math.max(1,c.maxResults??8)*3;
+  // Slow sources that rarely add a row (prod 2026-12-08: AnimeTosho p90 8 s on anime with rows 8% of the time, AltyaziDB
+  // over 3 s in 1,168 searches with rows 6%) are not waited for once every other source has answered with something:
+  // they finish in the background and the next request (same search, kept 5 minutes) has their rows.
+  const early=jobs.map(([name])=>name).filter(name=>!LATE_SOURCES.has(name));
+  const enough=(parts:SearchPart[])=>{
+   const rows=parts.reduce((n,p)=>n+p.subtitles.filter(s=>!others.has(s.lang)).length,0);
+   return rows>=Math.max(1,c.maxResults??8)*3||rows>0&&early.length<jobs.length&&early.every(name=>parts.some(p=>p.name===name));
+  };
   const results=c.playbackDeadlineAt ? await state.ready(enough,Math.min(playbackSearchDeadline(c.playbackDeadlineAt),c.searchDeadlineAt??Infinity)) : c.searchDeadlineAt!==undefined?await state.ready(()=>false,c.searchDeadlineAt):await state.pending;
   const loading=jobs.map(([name])=>name).filter(name=>!results.some(r=>r.name===name));
   const providers:NonNullable<ProviderResult['providers']>=results.map(r=>({name:r.name,status:(r.error?'error':'ready') as 'error'|'ready'|'loading',latencyMs:r.latencyMs,rows:r.subtitles.length,...(r.error?{problem:r.error}:{})}));

@@ -365,7 +365,7 @@ Output rules:
   let leftoverCheck = true, repairingLeftovers = 0;
   // Arabic: one more targeted pass for lines with a known flaw (arabic-qa.ts); a line is replaced only by a better one.
   const qualityOptions = options.quality && /^ar(?:-|$)/i.test(config.targetLanguage) ? { dialect: !!config.dialect, terms: options.quality.terms } : undefined;
-  let qualityCheck = !!qualityOptions, repairingQuality = false;
+  let qualityCheck = !!qualityOptions, repairingQuality = false, qualityRetried = false;
   const qualityIssues = new Map<number, string[]>();
   const startQuality = (): boolean => {
     if (!qualityCheck || !qualityOptions) return false;
@@ -486,6 +486,9 @@ Output rules:
     } catch (error) {
       // the second pass for leftover lines is a bonus: if it fails, the first answer stands
       if (repairingQuality) {
+        // One momentary 503/429 cancelled the pass 73 times in 39 h (2026-12-08): one more try two seconds later, if the job has time.
+        const momentary = error instanceof AIProviderError && (error.status === 503 || (error.status === 429 && !error.daily));
+        if (momentary && !qualityRetried && (options.deadlineAt ?? Infinity) - Date.now() > 15000) { qualityRetried = true; await sleep(2000); continue; }
         console.log(JSON.stringify({ event: 'ai_quality_repair_failed', target: config.targetLanguage, cues: activeCues.length, error: error instanceof Error ? error.message : String(error) }));
         return cues.map(cue=>accepted.get(cue.id)!);
       }

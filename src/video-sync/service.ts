@@ -127,7 +127,8 @@ export class VideoTimingService {
     // No video after a full discovery round is not retried within seconds (11k empty lookups in 72 h, 2026-11-19);
     // a title that stays empty after polling is left alone for the quiet period.
     const emptyTtl=failure.code==='no_candidates'&&!failure.retryable?(this.emptyDiscoveries.get(key)?EMPTY_POLL_QUIET_MS:60000):undefined;
-    const ttl=emptyTtl??(failure.status===429?Math.max(30000,failure.retryAfterMs??0):failure.retryable?Math.max(2000,failure.retryAfterMs??0):60000);
+    // A refused key or plan (401/403) does not come right within a minute: one install was refused 149 times a day per video (2026-12-08).
+    const ttl=emptyTtl??(failure.status===401||failure.status===403?15*60000:failure.status===429?Math.max(30000,failure.retryAfterMs??0):failure.retryable?Math.max(2000,failure.retryAfterMs??0):60000);
     this.cache.set(key,{value:null,expires:Date.now()+ttl,failure});
     while(this.cache.size>300)this.cache.delete(this.cache.keys().next().value!);
   }

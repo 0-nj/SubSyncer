@@ -49,6 +49,10 @@ const pending=new Map<string,Promise<any[]>>();
 const AUTH_FAILURE_MS=15*60000;
 const PLAN_FAILURE_MS=6*3600000;
 const authFailures=new Map<string,{until:number;error:unknown}>();
+/** Refusals answered from authFailures (no TorBox call): already logged once, not logged again on every poll. */
+const rememberedFailures=new WeakSet<object>();
+/** "No file in the account" is logged once per account and video for ten minutes, not on each poll (5,220 lines in 39 h, 2026-12-08). */
+const emptyLookupsLogged=new Map<string,number>();
 export const sourceJson=async(url:string,headers:Record<string,string>={},fetcher:typeof fetch=publicFetch as typeof fetch):Promise<any>=>{
   const r=await fetcher(url,{headers:{Accept:'application/json','User-Agent':'SubSyncer/1.5.5',...headers},signal:AbortSignal.timeout(12000)});
   if(!r.ok)throw new TimingError('Timing connection unavailable',r.status===429?'rate_limited':'http_error',r.status===429||r.status>=500,r.status,retryAfterMs(r.headers.get('retry-after')),undefined,await refusalDetail(r));
@@ -131,7 +135,7 @@ async function accountFiles(key:string,fetcher:typeof fetch,fresh=false,onDiagno
     return peek;
   }
   const refused=authFailures.get(identity);
-  if(refused&&refused.until>Date.now())throw refused.error;
+  if(refused&&refused.until>Date.now()){if(refused.error&&typeof refused.error==='object')rememberedFailures.add(refused.error);throw refused.error;}
   if(refused)authFailures.delete(identity);
   const running=pending.get(identity);if(running)return running;
   const task=(async()=>{
@@ -338,13 +342,23 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
     const inventory=await accountFiles(config.torboxApiKey,fetcher,fresh,report);
     const candidates=inventory.filter(f=>matchesFile(f,hint));
     options.onDiagnostic?.({event:'video_timing_discovery',stage:'discovery',source:'torbox',operation:'account_lookup',attempt:fresh?2:1,received:inventory.length,candidates:candidates.length});
-    if(!candidates.length)options.onDiagnostic?.({event:'video_timing_failure',stage:'discovery',source:'torbox',operation:'account_lookup',code:'no_candidates',retryable:true,candidates:0});
+    if(!candidates.length){
+      const logKey=hash('empty:'+config.torboxApiKey+':'+(hint.videoHash??'')+':'+(hint.filename??'')+':'+(hint.videoSize??''));
+      if((emptyLookupsLogged.get(logKey)??0)<=Date.now()){
+        emptyLookupsLogged.set(logKey,Date.now()+600000);while(emptyLookupsLogged.size>2000)emptyLookupsLogged.delete(emptyLookupsLogged.keys().next().value!);
+        options.onDiagnostic?.({event:'video_timing_failure',stage:'discovery',source:'torbox',operation:'account_lookup',code:'no_candidates',retryable:true,candidates:0});
+      }
+    }
     candidates.sort((a,b)=>Number(b.hash===hint.videoHash)-Number(a.hash===hint.videoHash));
     for(const file of candidates.slice(0,2))try{
       const link=await torboxLink(config.torboxApiKey,file,fetcher);
       if(link)found.push(link);
     }catch(error){report({event:'video_timing_failure',stage:'discovery',source:'torbox',operation:'download_link',...timingFailure(error)});}
-  }catch(error){report({event:'video_timing_failure',stage:'discovery',source:'torbox',operation:'account_lookup',...timingFailure(error)});}
+  }catch(error){
+    const failure={event:'video_timing_failure' as const,stage:'discovery' as const,source:'torbox' as const,operation:'account_lookup',...timingFailure(error)};
+    if(error&&typeof error==='object'&&rememberedFailures.has(error)){if(!lastFailure)lastFailure={code:failure.code,retryable:failure.retryable,status:failure.status,retryAfterMs:failure.retryAfterMs};}
+    else report(failure);
+  }
   };
   // AIOStreams is asked at the same time as TorBox, not after it: a Usenet play is never in the TorBox account, and the
   // subtitle list has only a few seconds. A failed early answer is asked again in the loop below.
@@ -472,15 +486,21 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
   if(!found.length&&lastFailure)throw new TimingError('Timing sources unavailable',lastFailure.code,lastFailure.retryable,lastFailure.status,lastFailure.retryAfterMs);
   return found.slice(0,3);
 }
+class PlanRestricted extends Error {}
 export async function validateTimingConnections(config:Config,fetcher:typeof fetch=publicFetch as typeof fetch):Promise<Array<{id:string;name:string;valid:boolean;required:boolean;message:string}>> {
   const rows:Array<{id:string;name:string;valid:boolean;required:boolean;message:string}>=[];
   const check=async(id:string,name:string,run:()=>Promise<void>)=>{
-    try{await run();rows.push({id,name,valid:true,required:true,message:'Connected for video timing'});}catch{rows.push({id,name,valid:false,required:true,message:'Could not validate the timing connection. Check your key or manifest URL.'});}
+    try{await run();rows.push({id,name,valid:true,required:true,message:'Connected for video timing'});}catch(error){rows.push({id,name,valid:false,required:true,message:error instanceof PlanRestricted?error.message:'Could not validate the timing connection. Check your key or manifest URL.'});}
   };
   if(config.premiumizeApiKey)await check('premiumize','Premiumize video timing',async()=>{const data=await premiumize('/account/info',config.premiumizeApiKey!,fetcher);if(!data.customer_id)throw Error();});
   if(homeServer()&&config.realdebridApiKey)await check('realdebrid','Real-Debrid video timing',async()=>{const data=await sourceJson(RD_API+'/user',{Authorization:'Bearer '+config.realdebridApiKey},fetcher);if(!data?.username)throw Error();});
   if(homeServer()&&config.alldebridApiKey)await check('alldebrid','AllDebrid video timing',async()=>{const data=await allDebrid('/v4/user',config.alldebridApiKey!,fetcher);if(!data?.user?.username)throw Error();});
-  if(config.torboxApiKey)await check('torbox','TorBox video timing',async()=>{const data=await sourceJson('https://api.torbox.app/v1/api/user/me',{Authorization:'Bearer '+config.torboxApiKey},fetcher);if(data.success!==true||!data.data)throw Error();});
+  if(config.torboxApiKey)await check('torbox','TorBox video timing',async()=>{
+    const data=await sourceJson('https://api.torbox.app/v1/api/user/me',{Authorization:'Bearer '+config.torboxApiKey},fetcher);if(data.success!==true||!data.data)throw Error();
+    // user/me answers on every plan, but the file lists (what timing reads) need API access: one install was refused 328 times in 39 h (2026-12-08).
+    try{await sourceJson('https://api.torbox.app/v1/api/torrents/mylist?limit=1',{Authorization:'Bearer '+config.torboxApiKey},fetcher);}
+    catch(error){if(error instanceof TimingError&&/PLAN_RESTRICTED/i.test(error.detail??''))throw new PlanRestricted('Your TorBox plan has no API access, so video timing cannot read your files. Upgrade the plan or remove the key.');}
+  });
   for(const [i,url] of (config.streamAddons??[]).entries())await check('stream-addon-'+(i+1),'Streaming addon '+(i+1),async()=>{const data=await sourceJson(url,{},fetcher);if(!data.resources?.some((r:any)=>r==='stream'||r?.name==='stream'))throw Error();});
   return rows;
 }

@@ -209,9 +209,13 @@ export class VideoReader {
         if(status===429)noteRateLimit(this.raw,url,target,String(res.headers['retry-after']??''));
         if(status>=300&&status<400&&res.headers.location){res.destroy();this.readOnce(from,to,new URL(res.headers.location,target).href,hops+1).then(resolve,reject);return;}
         // Refuse the response at its headers, before a server ignoring Range sends the video.
-        const range=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(res.headers['content-range']??''));
-        if(status!==206||!this.videoAllowed(target)||!range||Number(range[1])!==from||Number(range[2])>to||!Number.isSafeInteger(Number(range[3]))){
-          const refuse=(detail?:string)=>reject(new TimingError(status===429?'Video host rate limited':'Video range refused',status===429?'rate_limited':status>=500?'http_error':'range_refused',status===429||status>=500,status,retryAfterMs(String(res.headers['retry-after']??'')),target.hostname,detail));
+        // Proxies (AIOStreams, MediaFlow) may answer a longer range than asked from the right start: only the asked bytes are read.
+        const rangeHeader=String(res.headers['content-range']??'').trim();
+        const range=/^bytes (\d+)-(\d+)\/(\d+)$/i.exec(rangeHeader);
+        if(status!==206||!this.videoAllowed(target)||!range||Number(range[1])!==from||Number(range[2])<from||!Number.isSafeInteger(Number(range[3]))){
+          // Without a stated reason, the answer's own headers say what was wrong (no links or keys in them).
+          const headerDetail=status<300&&status!==429?`content-range ${rangeHeader.slice(0,60)||'missing'}${rangeHeader&&!range?' (unreadable)':''}`:[res.headers['content-type']&&`type ${String(res.headers['content-type']).slice(0,40)}`,res.headers['content-length']!==undefined&&`length ${String(res.headers['content-length']).slice(0,12)}`,res.headers['server']&&`server ${String(res.headers['server']).slice(0,30)}`].filter(Boolean).join(', ')||undefined;
+          const refuse=(detail?:string)=>reject(new TimingError(status===429?'Video host rate limited':'Video range refused',status===429?'rate_limited':status>=500?'http_error':'range_refused',status===429||status>=500,status,retryAfterMs(String(res.headers['retry-after']??'')),target.hostname,detail??headerDetail));
           // A 4xx says why in a short body (TorBox's CDN answered 400 to 15 first reads on prod 2026-12-05, reason unknown):
           // read it only when the server states a small length, and keep 1 KB of it for the log.
           const length=Number(res.headers['content-length']);
@@ -222,13 +226,14 @@ export class VideoReader {
             return;
           }
           res.destroy();refuse();return;}
-        const expected=Number(range[2])-from+1, size=Number(range[3]);
+        const end=Math.min(Number(range[2]),to),sent=Number(range[2])-from+1,expected=end-from+1, size=Number(range[3]);
         if(expected<=0||size<=0||Number(range[2])>=size||this.used+expected>this.maxBytes){res.destroy();reject(new TimingError('Video read budget exceeded','read_budget',false));return;}
         this.used+=expected;
-        let received=0;const chunks:Buffer[]=[];
-        res.on('data',(chunk:Buffer)=>{received+=chunk.length;if(received>expected){res.destroy(new TimingError('Oversized video range','range_refused',false));return;}chunks.push(chunk);});
-        res.on('error',error=>reject(error instanceof TimingError?error:new TimingError('Video range interrupted','range_interrupted',true)));
-        res.on('end',()=>received===expected?resolve({bytes:Buffer.concat(chunks),size,url:target.href}):reject(new TimingError('Incomplete video range','range_interrupted',true)));
+        let received=0,done=false;const chunks:Buffer[]=[];
+        const finish=()=>{if(done)return;done=true;res.destroy();resolve({bytes:Buffer.concat(chunks).subarray(0,expected),size,url:target.href});};
+        res.on('data',(chunk:Buffer)=>{if(done)return;received+=chunk.length;if(received>sent){done=true;res.destroy();reject(new TimingError('Oversized video range','range_refused',false,206,undefined,target.hostname,'body longer than content-range'));return;}chunks.push(chunk);if(received>=expected)finish();});
+        res.on('error',error=>{if(done)return;done=true;reject(error instanceof TimingError?error:new TimingError('Video range interrupted','range_interrupted',true));});
+        res.on('end',()=>{if(done)return;if(received>=expected)finish();else{done=true;reject(new TimingError('Incomplete video range','range_interrupted',true));}});
       });req.on('error',()=>reject(new TimingError('Video range unavailable',this.controller.signal.aborted?'timeout':'network_error',!this.controller.signal.aborted)));req.end();
     });
   }

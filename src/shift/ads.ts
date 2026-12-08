@@ -645,6 +645,8 @@ function cardName(line: string): boolean {
 function cardLeftover(line: string): boolean {
   const plain = plainText(line);
   if (!plain) return false;
+  // Lyrics are wrapped in notes, not a card's decoration ("♪ ستكون هناك مواجهة ♪" in an end song, 2026-12-08).
+  if (/^[♪♫🎵🎶]|[♪♫🎵🎶]$/u.test(plain)) return false;
   if (/^([^\p{L}\p{N}\s]\S{0,2})\s*.{2,60}?\s*\1$/u.test(plain) || DECORATED_NAME.test(plain)) return true;
   return /^(?:proudly\s+)?presents?$|^brings\s+you$|^in\s+association\s+with$|^يقدم(?:ون)?(?:\s+لكم)?$/i.test(plain);
 }
@@ -718,7 +720,8 @@ function logCreditOnce(content:string,at:number,text:string,rule:string,edge=fal
 const HEADING_END=/(?:[:：]|بواسطة|من\s+قبل|\bby)\s*[=*~-]*$|^[:：]|^(?:تمت\s+)?(?:ال)?ترجم[ةه](?:\s*و\s*\S+)*$/i;
 /** A short line that can only be the name under a heading: no sentence punctuation, no dialogue dash, few words. */
 function headingName(plain:string):boolean {
-  return plain.length>0&&plain.length<=40&&plain.split(/\s+/).length<=4&&!/[.?!؟…،,"]|^[-–—]/.test(plain);
+  // Brackets mark a speaker ("(كريس) ما هذا": dialogue taken as a name, 2026-12-08), not a credit name.
+  return plain.length>0&&plain.length<=40&&plain.split(/\s+/).length<=4&&!/[.?!؟…،,"()[\]]|^[-–—]/.test(plain);
 }
 /** A name card waits this long at most after its heading cue. */
 const HEADING_NAME_GAP_SECONDS = 3;
@@ -789,6 +792,9 @@ export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:stri
   if(ctx.script){const counts=scriptCounts(plain),total=[...counts.values()].reduce((a,b)=>a+b,0);
     if(total>=4&&(counts.get(ctx.script)??0)/total<0.2)add(1,'script');}
   if(/^[-–—]/.test(plain))add(-2,'dash');
+  // Mid-file, a line seen in other files written in another alphabet is on-screen text as often as a credit
+  // ("WEATHER MAKER", "BY HWANG DONG-MAN" in an Arabic file, 2026-12-08): it needs a sign of its own to go.
+  if(!ctx.edge&&score>=SCORE_REMOVE&&reasons.every(r=>r==='learned'||r==='script')&&!/[@#©|_\d]/.test(plain))score=SCORE_SUSPECT;
   if(/[?؟]\s*$/.test(plain))add(-1,'question');
   if(words>=10)add(-1,'long');
   if(spoken)add(-1,'sentence');
