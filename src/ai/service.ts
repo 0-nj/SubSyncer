@@ -12,6 +12,7 @@ import type { AIArtifact, AIConfig, AILatestPage, AILatestQuery, AIMetadata, AIT
 import { balanceLines, persianLetters } from './arabic-qa.js';
 import { learnNames, nameWords, namesIn, showOf, ShowNames } from './names.js';
 import { oracleHints } from './oracle.js';
+import { shiftedRanges } from './alignment.js';
 import { termHint, termPacksFor, termsFor, termsInCues, type Term } from './terms/genre-terms.js';
 
 /** What a job adds to each batch's prompt besides the title and cast: film terms, name spellings, oracle hints. */
@@ -117,7 +118,7 @@ export class AITranslationService {
     const sent = title.hints?.size ? batch.map(cue => title.hints!.has(cue.id) ? { ...cue, hint: title.hints!.get(cue.id)! } : cue) : batch;
     // A batch that would not be split on an omission accepts a few unusable cues instead of failing the job.
     const splits = (length: number) => length >= 8 && depth < 2;
-    try { return await this.providerWork.run(() => translateBatch(sent, config, { ...this.options, ...job, context, quality: { terms: found.map(f => f.term) }, deadlineAt: deadline, acceptOmissions: !splits(batch.length) }), { deadline }); }
+    try { return await this.realign(batch, await this.providerWork.run(() => translateBatch(sent, config, { ...this.options, ...job, context, quality: { terms: found.map(f => f.term) }, deadlineAt: deadline, acceptOmissions: !splits(batch.length) }), { deadline }), cues, config, title, deadline, depth, job); }
     catch (error) {
       // A long batch whose answer keeps dropping, repeating or blanking cues is asked for again as two smaller halves.
       const split = error instanceof AITruncatedError ? depth < 6 : (error instanceof AITimeoutError && depth < 2) || (error instanceof AIOmissionError && splits(batch.length));
@@ -126,6 +127,28 @@ export class AITranslationService {
       const first = await this.translateSplitting(batch.slice(0, middle), cues, config, title, deadline, depth + 1, job);
       return [...first, ...await this.translateSplitting(batch.slice(middle), cues, config, title, deadline, depth + 1, job)];
     }
+  }
+  /** A run of lines answered one cue off (alignment.ts) is translated again on its own; the new lines are kept only if
+   *  they fit their own cues better. Best effort: a failed retry keeps the first answer. */
+  private async realign(batch: AICue[], text: string[], cues: AICue[], config: AIConfig, title: JobContext, deadline: number, depth: number, job: Pick<AIProviderOptions,'keyState'|'onModel'>): Promise<string[]> {
+    if (depth >= 2) return text;
+    const ranges = shiftedRanges(batch, text);
+    if (!ranges.length) return text;
+    const fixed = [...text];
+    for (const [first, last] of ranges) {
+      const from = Math.max(0, first - 2), to = Math.min(batch.length - 1, last + 2), part = batch.slice(from, to + 1);
+      const before = shiftedRanges(batch, fixed).length;
+      try {
+        const again = await this.translateSplitting(part, cues, config, title, deadline, depth + 1, job);
+        const trial = [...fixed]; again.forEach((line, i) => { trial[from + i] = line; });
+        const better = shiftedRanges(batch, trial).length < before;
+        if (better) again.forEach((line, i) => { fixed[from + i] = line; });
+        console.log(JSON.stringify({ event: 'ai_shifted_lines', model: config.model, cues: part.length, fixed: better }));
+      } catch (error) {
+        console.log(JSON.stringify({ event: 'ai_shifted_lines', model: config.model, cues: part.length, fixed: false, error: error instanceof Error ? error.message : String(error) }));
+      }
+    }
+    return fixed;
   }
   /** Publish an owner's private result without another AI call once it qualifies and passes the content filter. */
   private async promote(own: AIArtifact, publicKey: string, publicScope: string, ownerHash: string): Promise<AIArtifact> {

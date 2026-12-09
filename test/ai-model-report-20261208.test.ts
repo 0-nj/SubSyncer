@@ -154,3 +154,38 @@ describe('models that refuse "reasoning off"', () => {
 it('does not recommend Claude Haiku 5.5 for translation', () => {
   expect(OPENROUTER_RECOMMENDED_IDS).not.toContain('anthropic/claude-haiku-5.5');
 });
+
+describe('lines one place off with every ID and src right (GLM, Spanish source, 2026-12-09)', () => {
+  // varied line lengths, as in real dialogue
+  const words = ['Yes.', 'Where were you last night?', 'I told you, I was at home with my mother.', 'No.', 'Then why is your car still warm?',
+    'Because I drove to the shop.', 'Which shop?', 'The one by the station, the one that never closes.', 'Fine.', 'Sit down, we need to talk about Martha.'];
+  const source = Array.from({ length: 60 }, (_, i) => cue(i + 1, words[(i * 7) % words.length]! + (i % 3 ? '' : ' Right now.')));
+  const arabic = (text: string) => 'ع'.repeat(Math.round(text.length * 0.9));
+  const aligned = source.map(c => arabic(c.text));
+  const shifted = aligned.map((t, i) => i >= 20 && i < 45 ? aligned[i - 1]! : t);
+  it('finds the shifted run and nothing in an aligned batch', async () => {
+    const { shiftedRanges } = await import('../src/ai/alignment.js');
+    expect(shiftedRanges(source, aligned)).toEqual([]);
+    const ranges = shiftedRanges(source, shifted);
+    expect(ranges.length).toBeGreaterThan(0);
+    expect(ranges[0]![0]).toBeGreaterThanOrEqual(10);
+    expect(ranges.at(-1)![1]).toBeLessThanOrEqual(54);
+    expect(shiftedRanges(source.slice(0, 15), shifted.slice(0, 15))).toEqual([]);
+  });
+  it('translates the run again and keeps the realigned lines', async () => {
+    const requests: number[] = [];
+    const fetcher = (async (_u: string, init: RequestInit) => {
+      const cues: Array<{ id: number; text: string }> = JSON.parse(JSON.parse(String(init.body)).messages[1].content).cues;
+      requests.push(cues.length);
+      const first = requests.length === 1;
+      return orAnswer(cues.map(c => ({ id: c.id, src: c.text.split(' ')[0]!, text: first ? shifted[c.id - 1]! : aligned[c.id - 1]! })));
+    }) as unknown as typeof fetch;
+    const service = new AITranslationService({ cacheDir: await mkdtemp(join(tmpdir(), 'report-shift-')), fetch: fetcher, sleep: async () => {} });
+    const srt = source.map((c, i) => `${i + 1}\n00:00:${String(i).padStart(2, '0')},000 --> 00:00:${String(i).padStart(2, '0')},900\n${c.text}`).join('\n\n') + '\n';
+    const result = await service.translate({ subtitle: srt, config: { ...config, targetLanguage: 'fr' }, scope: 's' });
+    expect(requests[0]).toBe(60);
+    expect(requests.length).toBeGreaterThan(1);
+    const lines = result.srt.trim().split(/\n\s*\n/).map(block => block.split('\n').slice(2).join('\n'));
+    expect(lines).toEqual(aligned);
+  });
+});
