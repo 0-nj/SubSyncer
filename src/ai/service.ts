@@ -27,8 +27,8 @@ const finishCue = (config: AIConfig, source: AICue, text: string) => soundOnlyCu
 export type { AIArtifact, AIConfig, AITranslateRequest, AILatestPage, AILatestQuery, AIMetadata, AIProvider } from './types.js';
 
 export interface AIServiceOptions extends AICacheOptions, AIProviderOptions {
-  /** Pass 0 show card for Arabic jobs (show-card.ts). On by default; a service given its own fetch (tests, tools)
-   *  asks for it only when this is true, so canned provider answers are not spent on it. */
+  /** Pass 0 show card (show-card.ts): made only when the install turned it on (AIConfig.showCard, off by default);
+   *  false here turns it off for every job. */
   showCard?: boolean;
 }
 function metadata(raw: AIMetadata | undefined, apiKeys: string[]): AIMetadata {
@@ -225,7 +225,7 @@ export class AITranslationService {
       // Pass 0 (Arabic): the model reads the episode's lines about people once and the show card joins the context of
       // every batch after the first. Batch 0 starts at the same time without it (2026-12-09: waiting added 8–39 s a job);
       // a job of one batch makes no card.
-      const cardFor = chunks.length > 1 && arabicTarget && (this.options.showCard ?? !this.options.fetch) && chunks.some((_, index) => index > 0 && !checkpoint.completed[String(index)]);
+      const cardFor = chunks.length > 1 && arabicTarget && config.showCard === true && this.options.showCard !== false && chunks.some((_, index) => index > 0 && !checkpoint.completed[String(index)]);
       const cardReady = cardFor ? showCard(cues, config, { title: request.metadata?.title, characters: request.characters, hints, voices: jobContext.voices }, { fetch: this.options.fetch, deadlineAt: Math.min(deadline, Date.now() + SHOW_CARD_TIMEOUT_MS) }).catch(() => undefined) : undefined;
       const useCard = async () => {
         const card = await cardReady;

@@ -45,3 +45,7 @@ Gemini and OpenRouter request/response tests verify the prompt, translation-only
 - **Card in parallel.** Batch 0 starts with the card request and does without it; the later batches wait for it. A job of one batch makes no card.
 - **Short repair context.** Every repair sends five lines either side of each cue it asks for as `sourceContext`, not the whole batch.
 - **Hint check by rule** (`src/ai/hint-gender.ts`). Forms that cannot mean anything else: Hebrew אתה (you, a man) and את + a word ending ת (you, a woman; not before ה); Polish -łeś/-łaś, -łem/-łam; Russian/Ukrainian ты/ти/я next to -л/-в or -ла; Croatian/Serbian si/sam next to -ao/-io/-eo/-uo/-ro or -la (not in Czech text, where si is "for oneself"); Czech jsi/jsem next to -l or -la. A hint that contradicts the model's "g", or its "you" ending when it gave no "g", sends the line to the quality repair.
+
+## Show card is an install choice (2026-12-09)
+
+The card is made only when the install turned on **Read the whole episode first** in the AI section of setup (`aiShowCard`, Arabic installs only, off by default). It is more accurate (mostly gender and "you" forms) but a job takes longer and costs about a third more on the install's own AI account. The server's built-in AI key never makes a card. Hints, the hint check and the other quality passes run either way.

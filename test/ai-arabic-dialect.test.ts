@@ -59,4 +59,7 @@ it('setup saves a dialect only for Arabic installs',()=>{
  expect(validateUserConfig({language:'ar',...ai,aiArabicDialect:'KW'}).aiArabicDialect).toBe('kw');
  expect(validateUserConfig({language:'ar',aiArabicDialect:'eg'}).aiArabicDialect).toBe('eg');
  expect(validateUserConfig({language:'fr',...ai,aiArabicDialect:'sa'}).aiArabicDialect).toBeUndefined();
+ expect(validateUserConfig({language:'ar',...ai}).aiShowCard).toBeUndefined();
+ expect(validateUserConfig({language:'ar',...ai,aiShowCard:true}).aiShowCard).toBe(true);
+ expect(validateUserConfig({language:'fr',...ai,aiShowCard:true}).aiShowCard).toBeUndefined();
 });

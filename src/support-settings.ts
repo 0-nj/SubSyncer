@@ -11,7 +11,7 @@ export interface SupportSettings {
  language:string;resultLocale:string;resultFormat:string;maxResults?:number;
  sources:string[];addons:string[];
  sync:string[];streamAddons:string[];streamWrapper:boolean;
- ai:{enabled:boolean;provider?:string;model?:string;dialect?:string};
+ ai:{enabled:boolean;provider?:string;model?:string;dialect?:string;showCard?:boolean};
  secondaryLanguage?:string;dual?:string;digits?:string;options:string[];homeServer:boolean;
 }
 const host=(url:string)=>{try{return new URL(url).hostname.slice(0,80);}catch{return 'invalid link';}};
@@ -27,7 +27,7 @@ export function supportSettings(c:UserConfig):SupportSettings {
   sources,addons:(c.upstreams??[]).filter(u=>!u.startsWith(INCLUDED_OPENSUBTITLES)).map(host).slice(0,12),
   sync:([['TorBox',c.torboxApiKey],['Premiumize',c.premiumizeApiKey],['Real-Debrid',c.realdebridApiKey],['AllDebrid',c.alldebridApiKey]] as const).filter(([,v])=>set(v)).map(([n])=>n),
   streamAddons:(c.streamAddons??[]).map(host).slice(0,8),streamWrapper:c.streamWrapper===true,
-  ai:c.aiEnabled?{enabled:true,provider:c.aiProvider,model:typeof c.aiModel==='string'?c.aiModel.slice(0,80):undefined,...(c.aiArabicDialect?{dialect:c.aiArabicDialect}:{})}:{enabled:false},
+  ai:c.aiEnabled?{enabled:true,provider:c.aiProvider,model:typeof c.aiModel==='string'?c.aiModel.slice(0,80):undefined,...(c.aiArabicDialect?{dialect:c.aiArabicDialect}:{}),...(c.aiShowCard?{showCard:true}:{})}:{enabled:false},
   ...(c.secondaryLanguage?{secondaryLanguage:c.secondaryLanguage}:{}),...(c.dualLanguage?{dual:c.dualLanguage}:{}),...(c.digits?{digits:c.digits}:{}),options,homeServer:homeServer(),
  };
 }

@@ -29,7 +29,7 @@ export interface UserConfig extends UrlConfig {
  torboxApiKey?:string;premiumizeApiKey?:string;
  /** Home servers only (homeServer()): read with the viewer's own key, from the viewer's own IP address. */
  realdebridApiKey?:string;alldebridApiKey?:string;streamAddons?:string[];streamWrapper?:boolean;streamOwnSort?:boolean;streamOwnFormat?:boolean;digits?:'arabic'|'latin';hideProviderAi?:boolean;
- aiEnabled?:boolean; aiProvider?:'gemini'|'openrouter'|'compatible'; aiApiKey?:string; aiGeminiKeys?:string[]; aiOpenRouterKey?:string; /** OpenAI-compatible provider: its base URL and key. */ aiBaseUrl?:string; aiCompatibleKey?:string; aiModel?:string; aiSourceLanguage?:string; aiSharePublic?:boolean; /** Arabic installs: AI dialect country code; unset = Fusha. */aiArabicDialect?:string;
+ aiEnabled?:boolean; aiProvider?:'gemini'|'openrouter'|'compatible'; aiApiKey?:string; aiGeminiKeys?:string[]; aiOpenRouterKey?:string; /** OpenAI-compatible provider: its base URL and key. */ aiBaseUrl?:string; aiCompatibleKey?:string; aiModel?:string; aiSourceLanguage?:string; aiSharePublic?:boolean; /** Arabic installs: AI dialect country code; unset = Fusha. */aiArabicDialect?:string; /** Arabic installs: AI reads the episode first (show card); off by default. */aiShowCard?:boolean;
  communityToken?: 'shared'; subtitlecat?: boolean;
  language: string; resultLocale: string; subdlApiKey?:string; subsourceApiKey?:string;
  wyzieApiKey?:string; titloviUsername?:string; titloviPassword?:string; subsroApiKey?:string; jimakuApiKey?:string; altyazidbApiKey?:string; opensubtitlesApiKey?:string; opensubtitlesUsername?:string; opensubtitlesPassword?:string;
@@ -111,6 +111,8 @@ export function validateUserConfig(raw:unknown): UserConfig {
  if(ai?.provider==='openrouter')c.aiOpenRouterKey=ai.apiKey;
  if(ai?.provider==='compatible'){c.aiCompatibleKey=ai.apiKey;c.aiBaseUrl=ai.baseUrl;}
  if(ai?.dialect)c.aiArabicDialect=ai.dialect;
+ if(r.aiShowCard!==undefined&&typeof r.aiShowCard!=='boolean')throw Error('Invalid AI setting');
+ if(language==='ar'&&r.aiShowCard===true)c.aiShowCard=true;
  else if(!ai&&language==='ar'&&arabicDialect(r.aiArabicDialect))c.aiArabicDialect=arabicDialect(r.aiArabicDialect)!.code;
  if(ai) Object.assign(c,{aiEnabled:true,aiProvider:ai.provider,aiApiKey:ai.apiKey,aiModel:ai.model,aiSourceLanguage:ai.sourceLanguage,aiSharePublic:ai.sharePublic});
  else {

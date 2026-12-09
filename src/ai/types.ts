@@ -11,6 +11,8 @@ export interface AIConfig {
   arabic?:import('../shift/arabic.js').ArabicOptions;
   /** Arabic dialect country code (sa, eg, …); absent = Modern Standard Arabic. Dialect files stay private. */
   dialect?: string;
+  /** Arabic: read the episode once first for who is who (show-card.ts); the install's choice, off by default. */
+  showCard?: boolean;
 }
 export interface AIMetadata {
   title?: string;

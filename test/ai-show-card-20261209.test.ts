@@ -1,4 +1,5 @@
 // 2026-12-09: Hebrew-first hint chain, gender from names, and the Pass 0 show card (Honey S01E05 report follow-up).
+import { validateAIConfig } from '../src/ai-config.js';
 import { describe, expect, it } from 'vitest';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -163,8 +164,8 @@ describe('the show card', () => {
       return orText(JSON.stringify({ translations: input.cues.map((c: any) => ({ id: c.id, text: 'هي خطيبتي' })) }));
     }) as unknown as typeof fetch;
     const subtitle = Array.from({ length: 200 }, (_, i) => `${i + 1}\n00:${String(Math.floor(i * 3 / 60)).padStart(2, '0')}:${String(i * 3 % 60).padStart(2, '0')},000 --> 00:${String(Math.floor(i * 3 / 60)).padStart(2, '0')}:${String(i * 3 % 60).padStart(2, '0')},900\nKamilla is my fiancée, line ${i + 1}.\n`).join('\n');
-    const service = new AITranslationService({ cacheDir: await mkdtemp(join(tmpdir(), 'card-service-')), fetch: fetcher, sleep: async () => {}, showCard: true });
-    await service.translate({ subtitle, config: { ...config, model: 'test/card-service' }, scope: 's', characters: 'Mikhail (m)' });
+    const service = new AITranslationService({ cacheDir: await mkdtemp(join(tmpdir(), 'card-service-')), fetch: fetcher, sleep: async () => {} });
+    await service.translate({ subtitle, config: { ...config, model: 'test/card-service', showCard: true }, scope: 's', characters: 'Mikhail (m)' });
     const batches = bodies.filter(b => !b.messages[0].content.startsWith('You prepare a show card')).map(b => JSON.parse(b.messages[1].content));
     expect(bodies.filter(b => b.messages[0].content.startsWith('You prepare a show card'))).toHaveLength(1);
     expect(batches).toHaveLength(2);
@@ -174,18 +175,30 @@ describe('the show card', () => {
     expect(batches[1].context.characters).toBe('Mikhail (m), Kamilla Akhmedova (f), Martha (m)');
     expect(batches[1].context.names).toEqual(['Kamilla → كاميلا']);
   });
+  it('is off unless the install turns it on, and only for Arabic', async () => {
+    const bodies: any[] = [];
+    const fetcher = (async (_u: string, init: RequestInit) => { const body = JSON.parse(String(init.body)); bodies.push(body); const input = JSON.parse(body.messages[1].content); return orText(JSON.stringify({ translations: input.cues.map((c: any) => ({ id: c.id, text: 'هي خطيبتي' })) })); }) as unknown as typeof fetch;
+    const subtitle = Array.from({ length: 200 }, (_, i) => `${i + 1}\n00:${String(Math.floor(i * 3 / 60)).padStart(2, '0')}:${String(i * 3 % 60).padStart(2, '0')},000 --> 00:${String(Math.floor(i * 3 / 60)).padStart(2, '0')}:${String(i * 3 % 60).padStart(2, '0')},900\nKamilla is my fiancée, line ${i + 1}.\n`).join('\n');
+    const service = new AITranslationService({ cacheDir: await mkdtemp(join(tmpdir(), 'card-off-')), fetch: fetcher, sleep: async () => {} });
+    await service.translate({ subtitle, config: { ...config, model: 'test/card-off' }, scope: 's' });
+    expect(bodies.some(b => b.messages[0].content.startsWith('You prepare a show card'))).toBe(false);
+    expect(validateAIConfig({ aiEnabled: true, aiProvider: 'openrouter', aiApiKey: 'k', aiModel: 'a/b' }, 'ar')!.showCard).toBeUndefined();
+    expect(validateAIConfig({ aiEnabled: true, aiProvider: 'openrouter', aiApiKey: 'k', aiModel: 'a/b', aiShowCard: true }, 'ar')!.showCard).toBe(true);
+    expect(validateAIConfig({ aiEnabled: true, aiProvider: 'openrouter', aiApiKey: 'k', aiModel: 'a/b', aiShowCard: true }, 'fr')!.showCard).toBeUndefined();
+    expect(() => validateAIConfig({ aiEnabled: true, aiProvider: 'openrouter', aiApiKey: 'k', aiModel: 'a/b', aiShowCard: 'yes' }, 'ar')).toThrow();
+  });
   it('service: no card for a job of one batch', async () => {
     const bodies: any[] = [];
     const fetcher = (async (_u: string, init: RequestInit) => { const body = JSON.parse(String(init.body)); bodies.push(body); const input = JSON.parse(body.messages[1].content); return orText(JSON.stringify({ translations: input.cues.map((c: any) => ({ id: c.id, text: 'هي خطيبتي' })) })); }) as unknown as typeof fetch;
-    const service = new AITranslationService({ cacheDir: await mkdtemp(join(tmpdir(), 'card-one-')), fetch: fetcher, sleep: async () => {}, showCard: true });
-    await service.translate({ subtitle: '1\n00:00:01,000 --> 00:00:02,000\nKamilla is my fiancée.\n', config: { ...config, model: 'test/card-one' }, scope: 's' });
+    const service = new AITranslationService({ cacheDir: await mkdtemp(join(tmpdir(), 'card-one-')), fetch: fetcher, sleep: async () => {} });
+    await service.translate({ subtitle: '1\n00:00:01,000 --> 00:00:02,000\nKamilla is my fiancée.\n', config: { ...config, model: 'test/card-one', showCard: true }, scope: 's' });
     expect(bodies).toHaveLength(1);
   });
   it('service: no card for a target other than Arabic', async () => {
     let calls = 0;
     const fetcher = (async (_u: string, init: RequestInit) => { calls++; const input = JSON.parse(JSON.parse(String(init.body)).messages[1].content); return orText(JSON.stringify({ translations: input.cues.map((c: any) => ({ id: c.id, text: 'Bonjour' })) })); }) as unknown as typeof fetch;
-    const service = new AITranslationService({ cacheDir: await mkdtemp(join(tmpdir(), 'card-fr-')), fetch: fetcher, sleep: async () => {}, showCard: true });
-    await service.translate({ subtitle: '1\n00:00:01,000 --> 00:00:02,000\nHello.\n', config: { ...config, targetLanguage: 'fr' }, scope: 's' });
+    const service = new AITranslationService({ cacheDir: await mkdtemp(join(tmpdir(), 'card-fr-')), fetch: fetcher, sleep: async () => {} });
+    await service.translate({ subtitle: '1\n00:00:01,000 --> 00:00:02,000\nHello.\n', config: { ...config, targetLanguage: 'fr', showCard: true }, scope: 's' });
     expect(calls).toBe(1);
   });
 });
