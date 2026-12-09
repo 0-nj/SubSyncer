@@ -100,6 +100,7 @@ export class MediaWorkflow {
   this.metadata=options.metadata??new LibraryMetadata();this.browseMetadata=options.browseMetadata??(options.metadata?options.metadata:new LibraryMetadata());this.tvdb=options.tvdb??new TVDBMetadata();this.service=options.service??new AITranslationService({cacheDir:process.env.AI_CACHE_DIR??'./data/ai-subtitles'});
   this.ai.setQueueResolver((config,target)=>this.queueSource(config,target));
   this.ai.setOracleResolver?.((config,target)=>this.oracleSource(config,target));
+  this.ai.setVoiceResolver?.((config,target)=>this.timing.voiceTrack(config,target.extras??{},target.type,target.mediaId));
   this.syncActivity=new SyncActivity(join(options.syncBudgetDir??join(process.env.CONFIG_DIR??'./data/configs','..','sync-usage'),'..','sync-activity'),id=>this.syncLibrary.get(id,{pending:true})?.body);
   this.syncBudget=new SyncDailyBudget(options.syncBudgetDir??join(process.env.CONFIG_DIR??'./data/configs','..','sync-usage'));
   this.requests=new SubtitleRequests(options.requestsDir??join(process.env.CONFIG_DIR??'./data/configs','..','subtitle-requests'));

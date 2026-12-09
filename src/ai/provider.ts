@@ -1,5 +1,5 @@
 import { arabicDialect } from '../arabic-dialects.js';
-import { arabicProblems } from './arabic-qa.js';
+import { arabicProblems, conversationFlips } from './arabic-qa.js';
 import type { Term } from './terms/genre-terms.js';
 import { geminiKeys, geminiModelChain, markGeminiModelGone } from '../ai-models.js';
 import type { AIConfig } from './types.js';
@@ -343,6 +343,8 @@ ${arabicStyle}- Diacritics: none, except one mark on a word-final ت or ك where
 ${arabicInterjections}- context.terms, when present, explains film and TV terms used in these cues: translate that sense with one of the Arabic renderings given after →, never with the words after "not:".
 - context.names, when present, gives the spelling already used for these names in earlier episodes: write each name exactly that way.
 - A cue may carry "hint": the same moment in a Hebrew, Polish, Russian, Ukrainian, Croatian, Serbian or Czech subtitle made by someone who watched the video. These languages mark gender where English does not, so use the hint only to tell the gender and number of the speaker and of whoever is addressed: Hebrew "you" and present tense (את / אתה, יודעת / יודע, אתן / אתם), Slavic past tense (zrobiłaś / zrobiłeś, знала / знал, rekla / rekao, udělala / udělal). Take the meaning from text and never translate the hint.
+- A cue may carry "who": who speaks it and to whom, from a reading of the whole episode before translation. It is a careful guess: prefer it to guessing yourself, but the line's own words, a hint or a voice win when they clearly disagree.
+- A cue may carry "voice": how the voice heard during the line sounds, measured from the video's audio: "low" (almost always a man) or "high" (a woman, or a child). It tells only who speaks, never who is addressed; music or someone talking over the line can mislead it, so clear words in the lines win over it.
 - When one sentence runs across two cues, keep its key word or reveal (a name, the surprise) in the later cue; do not move it earlier.
 ` : '';
   // Arabic: the model states whom each gendered line is between, which the quality pass checks against the cast (arabic-qa.ts).
@@ -361,7 +363,7 @@ Translation rules:
 - Use nearby dialogue to resolve implied subjects, pronouns, and grammatical gender only when supported by context, especially when translating into Arabic.
 - A line may start with a speaker label in capitals, such as "JOHN:" or "NURSE:" (captions for the deaf). It names who says that line: use it to choose the gender and number forms for the speaker and, with the replies and names around it, for whoever is addressed. Never write the label in the translation.
 - context.characters, when present, lists named characters with their gender (m/f) from the cast list. Use it for a person named in a line or called by name (a first name, surname or nickname may stand for the full name). It does not tell who speaks a line. For anyone not listed, tell the gender from the lines and the name: pronouns (he/she), titles (Mr./Mrs./Miss, sir/ma'am), how others address them, a clearly gendered first name (Kamilla, Maria, John) or surname form (Akhmedova, Ivanova, Petrov; -ova/-eva/-ina are women). Treat the gender as unknown only when none of these settles it.
-- context.show, when present, is a show card made by reading the whole episode before translation: each person with gender and how sure (high, medium), their role, relationships and notes. Use it to tell gender and who is who; context.characters wins where they differ, and the card does not tell who speaks a given line.
+- context.show, when present, is a show card made by reading the whole episode before translation: each person with gender and how sure (high, medium), their role, relationships and notes. Use it to tell gender and who is who; context.characters wins where they differ, and the card does not tell who speaks a given line. The card is background only: never add to a line a word, description or explanation that is in the card but not in that line.
 - Before a line with "you", an order, or the speaker talking about themselves, decide who speaks, who is addressed, their gender and how many (one, two or a group). Whoever answers on the next line (by label or by name) is usually the person the line was said to; a name called in the line is the person addressed. Do not assume the speaker addresses whoever spoke last.
 - Titles and forms of address show gender: Mr./Mrs./Miss/Ms., sir, ma'am, madam, lady, son, girl, brother, sister, husband, wife.
 - Once the lines show a person's gender, keep it for that person in every later line of the batch.
@@ -382,7 +384,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
 - Do not include timestamps, explanations, notes, markdown, additional cues, or numbering within translated text.
 - Preserve line breaks inside JSON strings using escaped \\n.`;
   const context=boundedContext(options.context);
-  const cueInput = (list: AICue[]) => list.map(cue => ({ id: cue.id, text: cue.text, ...(cue.hint ? { hint: cue.hint.slice(0, 160) } : {}) }));
+  const cueInput = (list: AICue[]) => list.map(cue => ({ id: cue.id, text: cue.text, ...(cue.hint ? { hint: cue.hint.slice(0, 160) } : {}), ...(cue.who ? { who: cue.who.slice(0, 80) } : {}), ...(cue.voice ? { voice: cue.voice } : {}) }));
   const input = JSON.stringify({ context, cues: cueInput(cues) });
   const gemini = config.provider === 'gemini';
   // `auto` walks this chain as a ring, moving on once a model's daily quota is used up on every key; a model skipped
@@ -428,7 +430,15 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
   const qualityOptions = options.quality && /^ar(?:-|$)/i.test(config.targetLanguage) ? { dialect: !!config.dialect, terms: options.quality.terms, characters: options.context?.characters } : undefined;
   // the model's "g" (speaker>addressee) per cue, checked by the quality pass against the cast and the Arabic itself
   const acceptedGender = new Map<number, string>();
-  const problemsOf = (cue: AICue, text: string, gender = acceptedGender.get(cue.id)) => arabicProblems(cue.text, text, { ...qualityOptions, gender });
+  // a line whose "g" turns a person round against the line before (conversationFlips), judged with this answer's "g"
+  const flipOf = (cue: AICue, gender: string | undefined): string[] => {
+    const i = cues.findIndex(c => c.id === cue.id);
+    if (i <= 0) return [];
+    const near = new Map(acceptedGender); if (gender) near.set(cue.id, gender); else near.delete(cue.id);
+    const flag = conversationFlips(cues.slice(i - 1, i + 1), near).get(cue.id);
+    return flag ? [flag] : [];
+  };
+  const problemsOf = (cue: AICue, text: string, gender = acceptedGender.get(cue.id)) => qualityOptions ? [...arabicProblems(cue.text, text, { ...qualityOptions, gender, voice: cue.voice }), ...(text.trim() ? flipOf(cue, gender) : [])] : [];
   let qualityCheck = !!qualityOptions, repairingQuality = false, qualityRetried = false;
   const qualityIssues = new Map<number, string[]>();
   const startQuality = (): boolean => {

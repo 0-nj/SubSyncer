@@ -32,7 +32,8 @@ describe('hint languages', () => {
   it('takes the first file that lines up and moves past one that does not', () => {
     const picked = pickOracle(source, [{ language: 'he', subtitle: JSON.stringify(otherRelease) }, { language: 'pl', subtitle: JSON.stringify(polish) }, { language: 'ru', subtitle: JSON.stringify(aligned) }], parse)!;
     expect(picked.language).toBe('pl');
-    expect(picked.tried).toEqual(['he', 'pl']);
+    expect(picked.tried).toEqual(['he', 'pl', 'ru']);
+    expect(picked.used).toEqual(['pl', 'ru']);
     expect(picked.hints.get(2)).toBe('Jesteś gotowa?');
     expect(pickOracle(source, [{ language: 'he', subtitle: JSON.stringify(aligned) }], parse)!.hints.get(2)).toBe('את מוכנה?');
   });

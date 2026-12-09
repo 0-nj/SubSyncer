@@ -6,6 +6,14 @@ Current version: `subsyncer-dialogue-only-json-v8-show-card`. Changes after the 
 - **Gender from names.** The prompt no longer says that anyone outside the cast list has unknown gender: pronouns, titles, how others address someone, a clearly gendered first name (Kamilla) or a surname form (Akhmedova; -ova/-eva/-ina are women) settle it; unknown only when none does.
 - **Hint languages** (`src/ai/oracle.ts`): Hebrew, then Polish, Russian, Ukrainian, Croatian, Serbian, Czech. Hebrew marks gender in almost every "you" and in the present tense; the Slavic languages in the past tense. Spanish and Portuguese (adjectives only, and pro-drop) are no longer asked for. Up to five files (two per language) are fetched; the first that lines up with the source and gives hints for at least a tenth of the personal lines is used; none that does, no hints. `ai_oracle_hints` logs the language used and the ones tried.
 
+## v8 additions (2026-12-09, second round)
+
+- **Speaker map.** The show card also returns `speakers` ("id:S>A;…", numbers into its people list); each cue then carries `who` ("Martha (f) → Aaron (m)"). The prompt treats it as a careful guess that the line's words, a hint or a voice outrank. The card may use up to 8192 output tokens and 60 s.
+- **Voice** (self-hosted, `VOICE_GENDER=true`): `src/video-sync/voice-pitch.ts` decodes the whole audio to 8 kHz and finds the pitch every 20 ms; `src/ai/voice.ts` lines the subtitle up (±60 s, 25/23.976 fps) and calls single-speaker lines `low` (<150 Hz) or `high` (>180 Hz). The cue carries `voice`; the quality pass flags a high voice speaking as a man and a low one as a woman.
+- **Conversation flips.** In the quality pass, a line said within 1.5 s of the one before must keep its "g" (same speaker) or reverse it (the reply); anything else ("m>f" then "m>m") is re-asked.
+- **Two hint files.** Lines the first aligned hint file misses are filled from the next aligned file.
+- **Card is background only**: the prompt forbids adding card words to a line (Haiku added descriptions after the card came in). **Titles**: "Miss/Mrs/Mr Name" must have آنسة/السيدة/السيد in the Arabic.
+
 # Translation prompt v7
 
 Version `subsyncer-dialogue-only-json-v7-src-gender` (`AI_PROMPT_VERSION` in `src/ai/provider.ts`). These changes follow a 2026-12-08 comparison of five models on one 660-line episode.

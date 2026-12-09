@@ -12,12 +12,14 @@ import type { AIArtifact, AIConfig, AILatestPage, AILatestQuery, AIMetadata, AIT
 import { balanceLines, persianLetters } from './arabic-qa.js';
 import { learnNames, nameWords, namesIn, showOf, ShowNames } from './names.js';
 import { pickOracle } from './oracle.js';
-import { cardText, mergeCharacters, mergeNames, showCard, SHOW_CARD_TIMEOUT_MS } from './show-card.js';
+import { cardSpeakers, cardText, mergeCharacters, mergeNames, showCard, SHOW_CARD_TIMEOUT_MS } from './show-card.js';
+import { cueVoices } from './voice.js';
 import { shiftedRanges } from './alignment.js';
 import { termHint, termPacksFor, termsFor, termsInCues, type Term } from './terms/genre-terms.js';
 
 /** What a job adds to each batch's prompt besides the title and cast: film terms, name spellings, oracle hints. */
-type JobContext = { title?: string; characters?: string; terms?: Term[]; names?: Record<string, string>; hints?: Map<number, string>; show?: string };
+type JobContext = { title?: string; characters?: string; terms?: Term[]; names?: Record<string, string>; hints?: Map<number, string>; show?: string;
+  /** voice per cue (self-hosted servers, voice.ts) and who speaks to whom (show card) */ voices?: Map<number, 'low' | 'high'>; who?: Map<number, string> };
 /** AI Arabic lines: Persian letters fixed and long lines split in two (arabic-qa.ts); other languages unchanged. */
 const finishLine = (config: AIConfig, text: string) => /^ar(?:-|$)/i.test(config.targetLanguage) && text ? balanceLines(persianLetters(text)) : text;
 /** A cue that is only a sound description is dropped even when the model translated it (Haiku kept all 72, 2026-12-08). */
@@ -120,7 +122,10 @@ export class AITranslationService {
     const start = batch[0]!.id - 1, before = cues.slice(Math.max(0, start - 6), start), after = cues.slice(start + batch.length, start + batch.length + 6);
     const found = termsInCues(title.terms ?? [], batch, [...before, ...after]), names = title.names ? namesIn(title.names, batch) : [];
     const context = { title: title.title, characters: title.characters, ...(title.show ? { show: title.show } : {}), before, after, ...(found.length ? { terms: found.map(f => termHint(f.term)) } : {}), ...(names.length ? { names } : {}) };
-    const sent = title.hints?.size ? batch.map(cue => title.hints!.has(cue.id) ? { ...cue, hint: title.hints!.get(cue.id)! } : cue) : batch;
+    const sent = title.hints?.size || title.voices?.size || title.who?.size ? batch.map(cue => {
+      const hint = title.hints?.get(cue.id), voice = title.voices?.get(cue.id), who = title.who?.get(cue.id);
+      return hint || voice || who ? { ...cue, ...(hint ? { hint } : {}), ...(voice ? { voice } : {}), ...(who ? { who } : {}) } : cue;
+    }) : batch;
     // A batch that would not be split on an omission accepts a few unusable cues instead of failing the job.
     const splits = (length: number) => length >= 8 && depth < 2;
     try { return await this.realign(batch, await this.providerWork.run(() => translateBatch(sent, config, { ...this.options, ...job, context, quality: { terms: found.map(f => f.term) }, deadlineAt: deadline, acceptOmissions: !splits(batch.length) }), { deadline }), cues, config, title, deadline, depth, job); }
@@ -179,8 +184,11 @@ export class AITranslationService {
     const oracles = request.oracle ? (Array.isArray(request.oracle) ? request.oracle : [request.oracle]).filter(o => typeof o?.subtitle === 'string').slice(0, 8) : [];
     const picked = arabicTarget && oracles.length ? pickOracle(cues, oracles, text => parseAISubtitles(normalizeSubtitle(text))) : undefined;
     if (picked?.hints.size) hints = picked.hints;
-    if (picked) console.log(JSON.stringify({ event: 'ai_oracle_hints', mediaId: meta.mediaId, language: picked.language || null, tried: picked.tried, cues: hints?.size ?? 0 }));
-    const jobContext: JobContext = { title: request.metadata?.title, characters: request.characters,
+    if (picked) console.log(JSON.stringify({ event: 'ai_oracle_hints', mediaId: meta.mediaId, language: picked.language || null, used: picked.used ?? [], tried: picked.tried, cues: hints?.size ?? 0 }));
+    // Self-hosted servers: the voice heard on each line, low or high (voice.ts).
+    const voices = arabicTarget && request.voice ? cueVoices(cues, request.voice) : undefined;
+    if (request.voice) console.log(JSON.stringify({ event: 'ai_voice_hints', mediaId: meta.mediaId, cues: voices?.size ?? 0, high: [...(voices?.values() ?? [])].filter(v => v === 'high').length }));
+    const jobContext: JobContext = { title: request.metadata?.title, characters: request.characters, ...(voices?.size ? { voices } : {}),
       ...(arabicTarget ? { terms: termsFor(termPacksFor(request.titleFacts), request.titleFacts) } : {}),
       ...(show ? { names: this.names.get(show, config.targetLanguage) } : {}), ...(hints?.size ? { hints } : {}) };
     const privateKey = artifactKey({ subtitle: request.subtitle, scopeHash: privateScope, config, metadata: meta });
@@ -216,12 +224,14 @@ export class AITranslationService {
       const chunks = batches(cues);
       // Pass 0 (Arabic): the model reads the whole episode once and the show card joins every batch's context.
       if (arabicTarget && (this.options.showCard ?? !this.options.fetch) && chunks.some((_, index) => !checkpoint.completed[String(index)])) {
-        const card = await showCard(cues, config, { title: request.metadata?.title, characters: request.characters, hints }, { fetch: this.options.fetch, deadlineAt: Math.min(deadline, Date.now() + SHOW_CARD_TIMEOUT_MS) }).catch(() => undefined);
+        const card = await showCard(cues, config, { title: request.metadata?.title, characters: request.characters, hints, voices: jobContext.voices }, { fetch: this.options.fetch, deadlineAt: Math.min(deadline, Date.now() + SHOW_CARD_TIMEOUT_MS) }).catch(() => undefined);
         if (card) {
           const show = cardText(card), characters = mergeCharacters(jobContext.characters, card);
           if (show) jobContext.show = show;
           if (characters) jobContext.characters = characters;
           jobContext.names = mergeNames(jobContext.names, card);
+          const who = cardSpeakers(card, new Set(cues.map(cue => cue.id)));
+          if (who.size) jobContext.who = who;
         }
       }
       // Keys refused or out of daily quota stay known to every batch of this job; record the model each batch really used.

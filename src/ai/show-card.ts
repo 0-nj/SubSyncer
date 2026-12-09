@@ -13,14 +13,16 @@ import type { AIConfig } from './types.js';
 import type { AICue } from './subtitles.js';
 
 export type CardPerson = { name: string; arabic?: string; gender: 'm' | 'f' | '?'; sure: 'high' | 'medium' | 'low'; evidence?: string; role?: string };
-export type ShowCard = { characters: CardPerson[]; relationships: string[]; notes: string[] };
+/** speakers: cue id → [speaker, addressee] as 1-based indexes into characters; 0 someone else, -1 a group. */
+export type ShowCard = { characters: CardPerson[]; relationships: string[]; notes: string[]; speakers?: Map<number, [number, number]> };
 
-export const SHOW_CARD_TIMEOUT_MS = 45_000;
+export const SHOW_CARD_TIMEOUT_MS = 60_000;
+const CARD_TOKENS = 8192;
 const MAX_DIALOGUE_CHARACTERS = 60_000, MAX_PEOPLE = 30, CARD_TEXT = 1500;
 const CACHE_MS = 24 * 3600_000; // a failure only 10 minutes
 const cache = new Map<string, { card: ShowCard | null; at: number }>();
 
-const PROMPT = `You prepare a show card for a translator who will turn this episode's subtitles into Arabic a few hundred lines at a time. Read the whole dialogue first (one line per cue: "id: text", sometimes with [hint: …], the same moment in a Hebrew or Slavic subtitle whose verbs show gender).
+const PROMPT = `You prepare a show card for a translator who will turn this episode's subtitles into Arabic a few hundred lines at a time. Read the whole dialogue first (one line per cue: "id: text", sometimes with [hint: …], the same moment in a Hebrew or Slavic subtitle whose verbs show gender, and [voice: low/high], the pitch of the voice heard: low is almost always a man, high a woman or a child).
 List the people who speak or are spoken about, at most ${MAX_PEOPLE}, most important first. For each give:
 - "name": as written in the dialogue (full name if it appears);
 - "arabic": the usual Arabic spelling of that name;
@@ -30,11 +32,12 @@ List the people who speak or are spoken about, at most ${MAX_PEOPLE}, most impor
 - "role": who they are to the others (fiancée of Mikhail, police detective, mother of Tom), short.
 The cast list in the input, when present, is right about gender; copy it, never contradict it.
 Also give "relationships" (at most 10 short lines: "Mikhail and Kamilla are engaged") and "notes" (at most 8 short lines that help with gender and address: who talks to whom in long scenes, a group of only women, a character who is addressed formally).
-Never guess beyond the dialogue. Return only JSON: {"characters":[…],"relationships":[…],"notes":[…]}.`;
+Then "speakers": who speaks each line and to whom, as one string "id:S>A;id:S>A;…", where S and A are the 1-based numbers of people in your characters list, 0 for someone not in the list and g for a group. Follow the scenes: in a two-person exchange the lines usually alternate, and a line answering a question is said by the person asked. Give only lines where you can tell; leave out narration, signs, songs and lines you cannot place.
+Never guess beyond the dialogue. Return only JSON: {"characters":[…],"relationships":[…],"notes":[…],"speakers":"…"}.`;
 
 /** Dialogue for the card: every cue as "id: text", evenly thinned when the episode is very long. */
-export function cardDialogue(cues: AICue[], hints?: Map<number, string>): string {
-  const lines = cues.map(cue => `${cue.id}: ${cue.text.replace(/\s*\n\s*/g, ' / ')}${hints?.has(cue.id) ? ` [hint: ${hints.get(cue.id)!.slice(0, 120)}]` : ''}`);
+export function cardDialogue(cues: AICue[], hints?: Map<number, string>, voices?: Map<number, 'low' | 'high'>): string {
+  const lines = cues.map(cue => `${cue.id}: ${cue.text.replace(/\s*\n\s*/g, ' / ')}${hints?.has(cue.id) ? ` [hint: ${hints.get(cue.id)!.slice(0, 120)}]` : ''}${voices?.has(cue.id) ? ` [voice: ${voices.get(cue.id)}]` : ''}`);
   let total = lines.reduce((sum, line) => sum + line.length + 1, 0);
   if (total <= MAX_DIALOGUE_CHARACTERS) return lines.join('\n');
   const keep = Math.max(1, Math.floor(lines.length * MAX_DIALOGUE_CHARACTERS / total));
@@ -59,7 +62,21 @@ export function parseShowCard(raw: string): ShowCard | undefined {
     characters.push({ name, gender, sure, ...(arabic && /[؀-ۿ]/.test(arabic) ? { arabic } : {}), ...(text(row?.evidence, 120) ? { evidence: text(row.evidence, 120) } : {}), ...(text(row?.role, 80) ? { role: text(row.role, 80) } : {}) });
   }
   const list = (value: unknown, n: number) => Array.isArray(value) ? value.map(v => text(v, 160)).filter(Boolean).slice(0, n) : [];
-  return { characters, relationships: list(data.relationships, 10), notes: list(data.notes, 8) };
+  const speakers = new Map<number, [number, number]>();
+  const who = (value: string) => value === 'g' || value === 'G' ? -1 : Number(value);
+  if (typeof data.speakers === 'string') for (const m of data.speakers.slice(0, 40_000).matchAll(/(\d{1,5})\s*:\s*(\d{1,2}|g)\s*>\s*(\d{1,2}|g)/gi)) {
+    const id = Number(m[1]), s = who(m[2]!), a = who(m[3]!);
+    if (s <= characters.length && a <= characters.length && !(s === a && s > 0)) speakers.set(id, [s, a]);
+  }
+  return { characters, relationships: list(data.relationships, 10), notes: list(data.notes, 8), ...(speakers.size ? { speakers } : {}) };
+}
+
+/** The speaker map as each cue's "who": "Martha (f) → Aaron (m)"; a person of unknown gender has no letter. */
+export function cardSpeakers(card: ShowCard, ids: Set<number>): Map<number, string> {
+  const out = new Map<number, string>();
+  const name = (n: number) => n === -1 ? 'a group' : n === 0 ? 'someone else' : (p => `${p.name}${p.gender !== '?' && p.sure !== 'low' ? ` (${p.gender})` : ''}`)(card.characters[n - 1]!);
+  for (const [id, [s, a]] of card.speakers ?? []) if (ids.has(id) && (s > 0 || a > 0)) out.set(id, `${name(s)} → ${name(a)}`);
+  return out;
 }
 
 /** The card as the translation prompt's context.show: one line per person, then relationships and notes. */
@@ -100,8 +117,8 @@ export function mergeNames(names: Record<string, string> | undefined, card: Show
 }
 
 /** One request with the user's model and key; undefined on any failure or timeout. Kept 24 h per subtitle and model. */
-export async function showCard(cues: AICue[], config: AIConfig, input: { title?: string; characters?: string; hints?: Map<number, string> }, options: { fetch?: typeof fetch; deadlineAt?: number } = {}): Promise<ShowCard | undefined> {
-  const dialogue = cardDialogue(cues, input.hints);
+export async function showCard(cues: AICue[], config: AIConfig, input: { title?: string; characters?: string; hints?: Map<number, string>; voices?: Map<number, 'low' | 'high'> }, options: { fetch?: typeof fetch; deadlineAt?: number } = {}): Promise<ShowCard | undefined> {
+  const dialogue = cardDialogue(cues, input.hints, input.voices);
   const key = createHash('sha256').update(JSON.stringify([config.provider, config.baseUrl ?? '', config.model, input.title ?? '', input.characters ?? '', dialogue])).digest('hex');
   const now = Date.now(), kept = cache.get(key);
   if (kept && now - kept.at < (kept.card ? CACHE_MS : 10 * 60_000)) return kept.card ?? undefined;
@@ -111,9 +128,9 @@ export async function showCard(cues: AICue[], config: AIConfig, input: { title?:
   const url = gemini ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent` : compatible ? config.baseUrl + '/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions';
   const headers: Record<string, string> = gemini ? { 'Content-Type': 'application/json', 'x-goog-api-key': (config.apiKeys ?? [config.apiKey])[0] ?? config.apiKey } : { 'Content-Type': 'application/json', ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}), ...(compatible ? {} : { 'X-Title': 'SubSyncer' }) };
   const thinking = geminiThinkingConfig(model);
-  const chat = { model, temperature: 0.1, max_tokens: 4096, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: PROMPT }, { role: 'user', content: user }] };
+  const chat = { model, temperature: 0.1, max_tokens: CARD_TOKENS, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: PROMPT }, { role: 'user', content: user }] };
   // A model that refuses to switch reasoning off (as the translation learns, provider.ts) is asked with it on.
-  const bodyFor = (reasoning: boolean) => gemini ? { systemInstruction: { parts: [{ text: PROMPT }] }, contents: [{ role: 'user', parts: [{ text: user }] }], generationConfig: { temperature: 0.1, maxOutputTokens: 4096, responseMimeType: 'application/json', ...(thinking && !reasoning ? { thinkingConfig: thinking } : {}) } }
+  const bodyFor = (reasoning: boolean) => gemini ? { systemInstruction: { parts: [{ text: PROMPT }] }, contents: [{ role: 'user', parts: [{ text: user }] }], generationConfig: { temperature: 0.1, maxOutputTokens: CARD_TOKENS, responseMimeType: 'application/json', ...(thinking && !reasoning ? { thinkingConfig: thinking } : {}) } }
     : compatible ? chat : reasoning ? openRouterRequiredReasoning(chat) : { ...chat, reasoning: { enabled: false } };
   let reasoning = !compatible && needsReasoning(config.provider, model);
   const controller = new AbortController();
@@ -139,6 +156,6 @@ export async function showCard(cues: AICue[], config: AIConfig, input: { title?:
   } finally { clearTimeout(timer); }
   cache.set(key, { card: card ?? null, at: now });
   while (cache.size > 300) cache.delete(cache.keys().next().value!);
-  if (card) console.log(JSON.stringify({ event: 'ai_show_card', provider: config.provider, model, ms: Date.now() - started, people: card.characters.length, sure: card.characters.filter(p => p.sure === 'high' && p.gender !== '?').length }));
+  if (card) console.log(JSON.stringify({ event: 'ai_show_card', provider: config.provider, model, ms: Date.now() - started, people: card.characters.length, speakers: card.speakers?.size ?? 0, sure: card.characters.filter(p => p.sure === 'high' && p.gender !== '?').length }));
   return card;
 }

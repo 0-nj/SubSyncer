@@ -38,6 +38,8 @@ export interface AITranslateRequest {
   /** Subtitles of the same title in ORACLE_LANGUAGES order for gender and number hints (oracle.ts): the first that lines
    *  up is used. One object is taken as a list of one. Never stored. */
   oracle?: { language: string; subtitle: string } | Array<{ language: string; subtitle: string }>;
+  /** The video's voice pitch (VOICE_GENDER, self-hosted servers only; ai/voice.ts). Never stored. */
+  voice?: import('./voice.js').VoiceTrack;
   /** Publish to the shared catalog (trusted sources only); the filter or per-owner cap can still keep it private. */
   sharePublic?: boolean;
   beforeGenerate?: () => void | Promise<void>;

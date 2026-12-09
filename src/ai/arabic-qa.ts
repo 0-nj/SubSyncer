@@ -123,7 +123,49 @@ export function genderProblems(source: string, arabic: string, g: string | undef
   return out;
 }
 
-export interface ProblemOptions { dialect?: boolean; terms?: Term[]; /** the model's "g" for this cue */ gender?: string; /** context.characters */ characters?: string }
+export interface ProblemOptions { dialect?: boolean; terms?: Term[]; /** the model's "g" for this cue */ gender?: string; /** context.characters */ characters?: string;
+  /** the voice heard during the line (voice.ts, self-hosted servers only) */ voice?: 'low' | 'high' }
+
+/** "Miss Akhmedova?" answered آنية ("vessel", Gemini 3.8 Flash, 2026-12-09): a title before a name must be there in Arabic. */
+const TITLES: Array<[RegExp, RegExp, string]> = [
+  [/\bMiss\s+\p{Lu}/u, /آنس|انس/, 'آنسة'],
+  [/\b(?:Mrs|Ms)\.?\s+\p{Lu}/u, /سيد|مدام|مدموازيل|انس/, 'السيدة'],
+  [/\bMr\.?\s+\p{Lu}/u, /سيد|سير|استاذ/, 'السيد'],
+];
+export function titleProblems(source: string, arabic: string): string[] {
+  const folded = foldArabic(arabic);
+  for (const [re, ar, word] of TITLES) if (re.test(source) && !ar.test(folded)) return [`the title "${re.exec(source)![0].split(/\s/)[0]}" before the name is missing or misspelled: write ${word}`];
+  return [];
+}
+
+/** The voice heard during a line against the speaker in the model's "g": a high voice speaking as a man, or a low one as a woman. */
+export function voiceProblems(voice: 'low' | 'high' | undefined, g: string | undefined): string[] {
+  const speaker = /^([mfp?])>/.exec((g ?? '').replace(/\s+/g, ''))?.[1];
+  if (voice === 'high' && speaker === 'm') return ['the voice heard in this line is high (a woman, or a child): check that the speaker is not a woman'];
+  if (voice === 'low' && speaker === 'f') return ['the voice heard in this line is low (a man): check that the speaker is not a man'];
+  return [];
+}
+
+/**
+ * Two people talking: one line is "m>f" and the next, said within a second and a half, must be the same speaker again
+ * ("m>f") or the reply ("f>m"). Anything else ("m>m" after "m>f") turns a person's gender round mid-exchange, the error
+ * reviewers found most often in the bugged-flat scene (2026-12-09). Lines with two speakers are skipped; the later line
+ * is flagged, since the earlier one may be the right one.
+ */
+export function conversationFlips(cues: Array<{ id: number; start: number; end: number; text: string }>, genders: Map<number, string>): Map<number, string> {
+  const out = new Map<number, string>();
+  const parse = (id: number) => /^([mf])>([mf])$/.exec((genders.get(id) ?? '').replace(/\s+/g, ''));
+  const twoSpeakers = (text: string) => text.split('\n').filter(line => /^\s*(?:<[^<>]*>)*\s*[-–]/.test(line)).length >= 2;
+  for (let i = 1; i < cues.length; i++) {
+    const a = cues[i - 1]!, b = cues[i]!;
+    if (b.start - a.end > 1500 || twoSpeakers(a.text) || twoSpeakers(b.text)) continue;
+    const x = parse(a.id), y = parse(b.id);
+    if (!x || !y) continue;
+    const same = x[1] === y[1] && x[2] === y[2], reply = x[1] === y[2] && x[2] === y[1];
+    if (!same && !reply) out.set(b.id, `the line before is ${x[1]}>${x[2]} (speaker>addressee) and this one ${y[1]}>${y[2]}: in a two-person exchange this line is said by the same person again (${x[1]}>${x[2]}) or is the reply (${x[2]}>${x[1]}); check who speaks to whom`);
+  }
+  return out;
+}
 /** Short English reasons for the repair pass; empty when the line looks right. */
 export function arabicProblems(source: string, arabic: string, options: ProblemOptions = {}): string[] {
   const out: string[] = [], plain = arabic.replace(/<[^<>]*>|\{[^{}]*\}/g, ' '), folded = foldArabic(plain);
@@ -148,7 +190,7 @@ export function arabicProblems(source: string, arabic: string, options: ProblemO
   if (other && !OTHER_SCRIPT.test(source)) out.push(`letters of another alphabet ("${other[0]}") inside the Arabic: write the whole word in Arabic letters`);
   const acronyms = [...new Set([...plain.matchAll(LATIN_ACRONYM)].map(m => m[0]).filter(word => new RegExp(`(?<![A-Za-z0-9])${word}(?![A-Za-z0-9])`).test(source)))];
   if (acronyms.length) out.push(`acronym ${acronyms.join(', ')} left in Latin letters: write it in Arabic, by meaning or spelled out in Arabic letters`);
-  out.push(...genderProblems(source, arabic, options.gender, options.characters));
+  out.push(...genderProblems(source, arabic, options.gender, options.characters), ...titleProblems(source, plain), ...voiceProblems(options.voice, options.gender));
   for (const term of options.terms ?? []) {
     if (!termUsed(term, source)) continue;
     const bad = forbiddenUsed(term, plain);

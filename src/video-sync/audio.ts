@@ -45,12 +45,12 @@ export function windowSecondsFor(size:number,durationSeconds:number,windows:numb
  const seconds=Math.min(AUDIO_WINDOW_SECONDS,Math.floor(budget/(size/durationSeconds*windows*1.3)));
  return seconds>=AUDIO_MIN_WINDOW_SECONDS?seconds:0;
 }
-const FORMATS='matroska,webm,mov,mp4';
+export const FORMATS='matroska,webm,mov,mp4';
 
 /** ffprobe and ffmpeg read the video only through this loopback bridge to the bounded, DNS-checked reader. */
-export async function sampleSpeech(reader:Pick<VideoReader,'read'|'remainingBytes'>,raw:string,size:number,deadline=Infinity,options:AudioOptions={}):Promise<SpeechReference|null>{
+export async function videoBridge(reader:Pick<VideoReader,'read'>,raw:string,size:number,chunkBytes?:number):Promise<{url:string;close:()=>Promise<void>}>{
  // ffmpeg stops reading at a window's end; whatever the bridge has fetched past that is wasted, so pieces stay small.
- const chunk=Math.max(64*1024,Math.min(4*1024*1024,options.chunkBytes??2*1024*1024));
+ const chunk=Math.max(64*1024,Math.min(4*1024*1024,chunkBytes??2*1024*1024));
  const route='/'+randomBytes(24).toString('hex');
  const server=createServer(async(req,res)=>{
   if(req.url!==route||!['GET','HEAD'].includes(req.method||'')){res.writeHead(404);res.end();return;}
@@ -69,6 +69,12 @@ export async function sampleSpeech(reader:Pick<VideoReader,'read'|'remainingByte
  });
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  const url='http://127.0.0.1:'+(server.address() as AddressInfo).port+route;
+ return {url,close:async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}};
+}
+
+/** Voice starts in audio windows of the video (see AUDIO_FIRST_POINTS). */
+export async function sampleSpeech(reader:Pick<VideoReader,'read'|'remainingBytes'>,raw:string,size:number,deadline=Infinity,options:AudioOptions={}):Promise<SpeechReference|null>{
+ const bridge=await videoBridge(reader,raw,size,options.chunkBytes),url=bridge.url;
  const run=(command:string,args:string[],maxBuffer:number,timeoutMs:number)=>new Promise<Buffer>(resolve=>{
   const left=Math.min(timeoutMs,deadline-Date.now());if(left<=0||options.signal?.aborted){resolve(Buffer.alloc(0));return;}
   execFile(command,['-v','error','-protocol_whitelist','http,tcp','-format_whitelist',FORMATS,...args],{encoding:'buffer',timeout:left,maxBuffer,windowsHide:true,...(options.signal?{signal:options.signal}:{})},
@@ -114,5 +120,5 @@ export async function sampleSpeech(reader:Pick<VideoReader,'read'|'remainingByte
   windows.sort((a,b)=>a[0]-b[0]);onsets.sort((a,b)=>a-b);
   options.onWindows?.(tried,windows.length,onsets.length);
   return windows.length>=3&&onsets.length>=12?{windows,onsets,duration,tried,heardWindows:windows.length}:null;
- }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
+ }finally{await bridge.close();}
 }

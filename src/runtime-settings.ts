@@ -63,6 +63,10 @@ export function audioOnly():boolean{
  const saved=runtimeOverrides().audioOnly;
  return typeof saved==='boolean'?saved:process.env.AUDIO_ONLY?.trim().toLowerCase()==='true';
 }
+/** Self-hosted servers only (2026-12-09): AI Arabic translation hears the video's whole audio once and tells the model
+ *  whether each line's voice is low or high (video-sync/voice.ts). Reads the whole file, so off unless VOICE_GENDER=true;
+ *  the public addon leaves it off. */
+export function voiceGender():boolean{return process.env.VOICE_GENDER?.trim().toLowerCase()==='true';}
 export function audioSync():boolean{
  const saved=runtimeOverrides().audioSync;
  return audioOnly()||(typeof saved==='boolean'?saved:process.env.AUDIO_SYNC?.trim().toLowerCase()==='true');

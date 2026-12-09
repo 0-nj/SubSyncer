@@ -87,6 +87,12 @@ It reads six 30-second audio windows spread over the video (five more when those
 
 Audio is stored with the video, so a 30-second window costs about 30 seconds of the file: often 100–500 MB in all. That runs after the subtitle list answers; the timing is ready a minute or two later, for the next list and for the download. Limits: `AUDIO_SYNC_MAX_BYTES` per video (768 MiB) and `AUDIO_SYNC_DAILY_BYTES` per day (20 GiB). Audio results stay with the installation that read them and are not shared.
 
+### Voice gender for AI Arabic (self-hosted only)
+
+Arabic changes its words for the gender of who speaks and who is addressed, and English often does not say. With `VOICE_GENDER=true` in `.env`, an AI Arabic translation of a video you play first hears the video's whole audio once, measures the pitch of the voice on each line and tells the model "low" (almost always a man) or "high" (a woman or a child). The model and the quality check use it for the speaker only, never for who is addressed.
+
+It reads the **whole** file (up to `VOICE_GENDER_MAX_GB`, 8 GB) through your own debrid or AIOStreams connection, and decodes the audio on this server (a minute or two of CPU for an episode). The translation waits for it up to `VOICE_GENDER_WAIT_MS` (4 minutes) and then goes on without it. The result stays in memory for 24 hours for that video and installation. Off by default; the public addon leaves it off.
+
 ## Build from source
 
 Node.js 22.13+ (24 recommended) and pnpm 10.32.1:

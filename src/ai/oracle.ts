@@ -71,16 +71,24 @@ export function oracleOffset(source: AICue[], oracle: AICue[]): number | undefin
 
 /**
  * The first candidate (in ORACLE_LANGUAGES order) whose file lines up with the source and gives hints for at least a
- * tenth of the lines where gender can matter; a file of another release that does not line up counts as no file.
+ * tenth of the lines where gender can matter; a file of another release that does not line up counts as no file. Lines
+ * that file has no hint for are filled from the next file that lines up (two files at most): Russian may miss a line
+ * Croatian has.
  */
-export function pickOracle(source: AICue[], candidates: OracleSource[], parse: (text: string) => AICue[]): { language: string; hints: Map<number, string>; tried: string[] } | undefined {
-  const personal = source.filter(cue => PERSONAL.test(cue.text)).length, tried: string[] = [];
+export function pickOracle(source: AICue[], candidates: OracleSource[], parse: (text: string) => AICue[]): { language: string; hints: Map<number, string>; tried: string[]; used?: string[] } | undefined {
+  const personal = source.filter(cue => PERSONAL.test(cue.text)).length, tried: string[] = [], used: string[] = [];
+  let hints: Map<number, string> | undefined;
   for (const candidate of candidates) {
     tried.push(candidate.language);
-    let hints: Map<number, string>;
-    try { hints = oracleHints(source, parse(candidate.subtitle)); } catch { continue; }
-    if (hints.size && hints.size >= personal * 0.1) return { language: candidate.language, hints, tried };
+    let found: Map<number, string>;
+    try { found = oracleHints(source, parse(candidate.subtitle)); } catch { continue; }
+    if (!found.size || found.size < personal * 0.1) continue;
+    used.push(candidate.language);
+    if (!hints) { hints = found; continue; }
+    for (const [id, hint] of found) if (!hints.has(id)) hints.set(id, hint);
+    break;
   }
+  if (hints) return { language: used[0]!, hints, tried, used };
   return tried.length ? { language: '', hints: new Map(), tried } : undefined;
 }
 
