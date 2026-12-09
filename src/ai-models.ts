@@ -66,7 +66,6 @@ export const OPENROUTER_RECOMMENDED_IDS = [
   'google/gemini-3.8-flash',
   'google/gemini-3.5-flash-lite',
   'openai/gpt-5.4-mini',
-  'anthropic/claude-haiku-5.5',
   'deepseek/deepseek-v4.1-flash',
   'qwen/qwen3.8-flash',
   'anthropic/claude-sonnet-5.5',

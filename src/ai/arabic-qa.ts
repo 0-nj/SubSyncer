@@ -4,7 +4,8 @@
  *  - persianLetters: ک → ك, ی → ي/ى (the model sometimes types Persian letters)
  *  - balanceLines:   lines over 42 characters split into two, bottom line the longer, never after a preposition
  *  - arabicProblems: what a second pass should fix (dialect words in Fusha, translationese, lost dual, "2 أيام",
- *                    English left in the line, a term translated word for word)
+ *                    English left in the line, a term translated word for word, letters of another script or a Latin
+ *                    acronym inside the Arabic, "you" forms that contradict the model's own "g" or the cast list)
  */
 import { foldArabic, forbiddenUsed, termUsed, type Term } from './terms/genre-terms.js';
 
@@ -62,7 +63,67 @@ const ARABIC_DUAL = /(?:انتما|هما|كما|تما)(?![ء-ي])|[ء-ي]{2,}(
 /** English words an Arabic line should not keep: lowercase words (names, brands and acronyms are capitalised). */
 const LATIN_LEFTOVER = /(?<![A-Za-z])[a-z][a-z'-]{2,}(?![A-Za-z])/;
 
-export interface ProblemOptions { dialect?: boolean; terms?: Term[] }
+/** Letters of a script that never belongs in an Arabic line (Haiku wrote غريتا أبشتراイター, 2026-12-08). */
+const OTHER_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Cyrillic}\p{Script=Hebrew}\p{Script=Greek}\p{Script=Thai}\p{Script=Devanagari}\u30fc]+/u;
+/** An acronym copied from the source in Latin letters (CIA, MI6, FBI). */
+const LATIN_ACRONYM = /(?<![A-Za-z0-9])[A-Z][A-Z0-9]{1,5}(?![A-Za-z0-9])/g;
+
+/** "Martha Schmitt (f), Aaron (m)" → each name word with its gender; a word both genders share (a family name) is left out. */
+export function castGenderWords(characters: string | undefined): Map<string, 'm' | 'f'> {
+  const found = new Map<string, 'm' | 'f' | null>();
+  for (const part of (characters ?? '').split(/,\s*/)) {
+    const match = /^(.+?)\s*\((m|f)\)$/.exec(part.trim());
+    if (!match) continue;
+    for (const word of match[1]!.split(/[\s.]+/)) {
+      if (word.length < 3 || !/^\p{Lu}/u.test(word) || TITLE_WORDS.has(word.toLowerCase())) continue;
+      const had = found.get(word);
+      found.set(word, had === undefined || had === match[2] ? match[2] as 'm' | 'f' : null);
+    }
+  }
+  return new Map([...found].filter((entry): entry is [string, 'm' | 'f'] => entry[1] !== null));
+}
+const TITLE_WORDS = new Set('mr mrs miss ms dr doctor sir lady lord colonel general captain major officer agent detective professor father mother sister brother aunt uncle king queen prince princess'.split(' '));
+const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** A listed name called in the line ("Martha, wait", "Where are you, Martha?"): that person is the one addressed. */
+function addressedByName(source: string, cast: Map<string, 'm' | 'f'>): [string, 'm' | 'f'] | undefined {
+  const plain = source.replace(/<[^<>]*>|\{[^{}]*\}/g, ' ').replace(/\s+/g, ' ').trim();
+  for (const [name, gender] of cast) {
+    const n = escapeRe(name);
+    if (new RegExp(`(?:^|[.!?]\\s+)(?:[-–]\\s*)?(?:Oh,?\\s+|Hey,?\\s+)?${n}\\s*(?:!|,(?!\\s*(?:and|or|\\p{Lu}[\\p{L}'-]*\\s*(?:,|and\\b|or\\b))))|,\\s*${n}\\s*[.!?…]*$`, 'u').test(plain)) return [name, gender];
+  }
+  return undefined;
+}
+/** The speaker label at the start of the cue ("MARTHA:"), if it names a listed character. */
+function labelledSpeaker(source: string, cast: Map<string, 'm' | 'f'>): [string, 'm' | 'f'] | undefined {
+  const label = /^\s*(?:[-–]\s*)?([A-Z][A-Z .'-]{1,24}):/.exec(source.replace(/<[^<>]*>|\{[^{}]*\}/g, ''))?.[1];
+  if (!label) return undefined;
+  for (const [name, gender] of cast) if (label.split(/\s+/).some(word => word === name.toUpperCase())) return [name, gender];
+  return undefined;
+}
+/** Second-person endings the prompt asks the model to mark when gender is ambiguous: ـكَ ـتَ (a man), ـكِ ـتِ (a woman). */
+const YOU_MASCULINE = /[\u062a\u0643]\u064e(?![\u0621-\u064a])/, YOU_FEMININE = /[\u062a\u0643]\u0650(?![\u0621-\u064a])/;
+const genderWord = (g: 'm' | 'f') => g === 'f' ? 'a woman: use feminine forms (أنتِ، لكِ، اذهبي)' : 'a man: use masculine forms (أنتَ، لكَ، اذهب)';
+/** Problems with whom the line is between: the model's own "g" against the cast list and against its own "you" endings. */
+export function genderProblems(source: string, arabic: string, g: string | undefined, characters: string | undefined): string[] {
+  // a cue with two speakers ("- …" on each line) has no single speaker or addressee
+  if (source.split('\n').filter(line => /^\s*(?:<[^<>]*>)*\s*[-–]/.test(line)).length >= 2) return [];
+  const out: string[] = [], cast = castGenderWords(characters);
+  const stated = /^([mfp?])>([mfp?])$/.exec((g ?? '').replace(/\s+/g, ''));
+  let addressee = stated?.[2] as 'm' | 'f' | 'p' | '?' | undefined;
+  const called = cast.size ? addressedByName(source, cast) : undefined;
+  if (called) {
+    if (addressee && addressee !== called[1] && addressee !== 'p') out.push(`${called[0]}, who is addressed in this line, is ${genderWord(called[1])}`);
+    addressee = called[1];
+  }
+  const speaker = cast.size ? labelledSpeaker(source, cast) : undefined;
+  if (speaker && stated && stated[1] !== '?' && stated[1] !== speaker[1]) out.push(`the speaker ${speaker[0]} is ${genderWord(speaker[1])} when speaking about herself or himself`);
+  const plain = arabic.replace(/<[^<>]*>|\{[^{}]*\}/g, ' ');
+  if (!out.length && addressee === 'f' && YOU_MASCULINE.test(plain) && !YOU_FEMININE.test(plain)) out.push(`"you" is written for a man, but the person addressed is ${genderWord('f')}`);
+  if (!out.length && addressee === 'm' && YOU_FEMININE.test(plain) && !YOU_MASCULINE.test(plain)) out.push(`"you" is written for a woman, but the person addressed is ${genderWord('m')}`);
+  return out;
+}
+
+export interface ProblemOptions { dialect?: boolean; terms?: Term[]; /** the model's "g" for this cue */ gender?: string; /** context.characters */ characters?: string }
 /** Short English reasons for the repair pass; empty when the line looks right. */
 export function arabicProblems(source: string, arabic: string, options: ProblemOptions = {}): string[] {
   const out: string[] = [], plain = arabic.replace(/<[^<>]*>|\{[^{}]*\}/g, ' '), folded = foldArabic(plain);
@@ -83,6 +144,11 @@ export function arabicProblems(source: string, arabic: string, options: ProblemO
   const latin = arabicLetters >= (arabicLetters + latinLetters) * 0.6 || (latinWords <= 2 && arabicLetters >= 3) ? LATIN_LEFTOVER.exec(plain.replace(/https?:\S+/g, '')) : null;
   // only a word copied from the source counts: anything else may be a name the model wrote in lower case
   if (latin && new RegExp(`(?<![A-Za-z])${latin[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z])`, 'i').test(source)) out.push(`English word "${latin[0]}" left in the Arabic: translate it`);
+  const other = OTHER_SCRIPT.exec(plain);
+  if (other && !OTHER_SCRIPT.test(source)) out.push(`letters of another alphabet ("${other[0]}") inside the Arabic: write the whole word in Arabic letters`);
+  const acronyms = [...new Set([...plain.matchAll(LATIN_ACRONYM)].map(m => m[0]).filter(word => new RegExp(`(?<![A-Za-z0-9])${word}(?![A-Za-z0-9])`).test(source)))];
+  if (acronyms.length) out.push(`acronym ${acronyms.join(', ')} left in Latin letters: write it in Arabic, by meaning or spelled out in Arabic letters`);
+  out.push(...genderProblems(source, arabic, options.gender, options.characters));
   for (const term of options.terms ?? []) {
     if (!termUsed(term, source)) continue;
     const bad = forbiddenUsed(term, plain);

@@ -1,6 +1,16 @@
-# Translation prompt v4
+# Translation prompt v7
 
-Current version: `subsyncer-dialogue-only-json-v4` (`AI_PROMPT_VERSION` in `src/ai/provider.ts`). v4 translates dialogue only: a cue that holds nothing but SDH/accessibility notes comes back with empty text and the explicit marker `"skip":"sdh"`, and real dialogue must never be skipped. A batch that leaves out a cue without that marker is rejected, and only the missing cues are asked for again. The rest of v3 below still applies.
+Current version: `subsyncer-dialogue-only-json-v7-src-gender` (`AI_PROMPT_VERSION` in `src/ai/provider.ts`). These changes follow a 2026-12-08 comparison of five models on one 660-line episode.
+
+- **`src` on every row.** Each row repeats the first word of its cue's source text. A row whose `src` is not in its own cue but starts a cue up to three lines away is treated as another line's text under the wrong ID. Only those rows are asked for again, and the batch is split if they keep coming back wrong. A missing or translated `src` is not held against a row. Log event: `ai_misplaced_cues`.
+- **`g` on gendered Arabic rows.** The format is speaker `>` addressee, each `m`, `f`, `p` (two or more) or `?`. The Arabic quality pass (`genderProblems` in `src/ai/arabic-qa.ts`) checks `g` against the cast list when a listed name is called in the line ("Martha, …" or "…, Martha?") or labels the speaker ("MARTHA:"). It also checks `g` against the marked "you" endings ـكَ/ـتَ (man) and ـكِ/ـتِ (woman). A flagged line is translated again with the problem named, and the new answer is kept only if it has fewer problems.
+- **Prompt rules.** Titles and forms of address are gender clues (Mr./Ms., sir, ma'am…). Once the lines show a person's gender, it stays the same through the batch. Acronyms are written in Arabic (CIA = المخابرات الأمريكية, MI6 = إم آي 6).
+- **Quality pass.** It also flags letters of another alphabet inside an Arabic line (غريتا أبشتراイター) and acronyms copied in Latin letters.
+- **Sound descriptions.** A cue that is only `[brackets]`, UPPER-CASE `(parentheses)`, ♪, or `MUSIC:`/`SFX:` lines is dropped from the file even when the model translated it (`soundOnlyCue`). Lower-case parentheses may be dialogue, so the model's `skip` decides those.
+
+## v4
+
+v4 translates dialogue only: a cue that holds nothing but SDH/accessibility notes comes back with empty text and the explicit marker `"skip":"sdh"`, and real dialogue must never be skipped. A batch that leaves out a cue without that marker is rejected, and only the missing cues are asked for again. The rest of v3 below still applies.
 
 ## v3
 

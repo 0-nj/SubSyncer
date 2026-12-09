@@ -7,7 +7,7 @@ import type { AICue } from './subtitles.js';
 import { adMemory } from '../shift/ad-memory.js';
 import { compatibleFetch, compatibleParamFix, localAIAllowed, normalizeCompatibleBaseUrl, openAIReasoningModel, type CompatibleFix } from '../ai-compatible.js';
 
-export const AI_PROMPT_VERSION = 'subsyncer-dialogue-only-json-v6-cast';
+export const AI_PROMPT_VERSION = 'subsyncer-dialogue-only-json-v7-src-gender';
 export class AIProviderError extends Error {
   constructor(message: string, readonly status?: number, readonly retryAt?:number, /** a per-day quota (Gemini names it) */ readonly daily=false,
     /** What the provider's error body blames: the key (invalid, expired, refused) or the model (unknown, no access). */ readonly kind?:'key'|'model') { super(message); this.name = 'AIProviderError'; }
@@ -24,6 +24,11 @@ export class AITimeoutError extends AIProviderError {
 /** `auto` models that just timed out: for a few minutes batches start at the next model in the chain. */
 const SLOW_MODEL_MS = 5 * 60_000;
 const slowUntil = new Map<string, number>();
+/** Models that refused "reasoning off" (OpenRouter "Reasoning is mandatory", Gemini thinking): later batches and jobs
+ *  start with the low-reasoning body instead of paying a refused round trip each time. Kept a day. */
+const REASONING_REQUIRED_MS = 24 * 3600_000;
+const reasoningRequired = new Map<string, number>();
+const needsReasoning = (provider: string, model: string) => (reasoningRequired.get(provider + '\n' + model) ?? 0) > Date.now();
 /** Part of an answer was unusable: missing, duplicated or unmarked empty cues. The good cues are kept and only the
  *  rest is asked for again; after the retries the service splits the batch (smaller requests answer cleanly). */
 export class AIOmissionError extends AIProviderError {
@@ -32,11 +37,24 @@ export class AIOmissionError extends AIProviderError {
     super(message); this.name = 'AIOmissionError';
   }
 }
-/** A cue with only accessibility annotations ([door slams], (SIGHS), ♪, NAME:): nothing spoken to translate. */
+/** A line that only names the music or sound (UK broadcast captions): "MUSIC: Swan Lake by Tchaikovsky", "SFX: Door slams". */
+const SOUND_LABEL_LINE = /^\s*[-–—]?\s*(?:MUSIC|SOUND|SOUNDS|SFX|NOISE)(?:\s+[A-Z]+)?\s*:.*$/gm;
+/** A cue with only accessibility annotations ([door slams], (SIGHS), ♪, NAME:, MUSIC: …): nothing spoken to translate. */
 export function sdhOnlyCue(text: string): boolean {
-  const rest = text.replace(/<[^<>]*>|\{[^{}]*\}/g, ' ').replace(/\[[^\[\]\n]*\]|\([^()\n]*\)|[♪♫#*]/g, ' ')
+  const clean = text.replace(/<[^<>]*>|\{[^{}]*\}/g, ' '), labelled = SOUND_LABEL_LINE.test(clean);
+  SOUND_LABEL_LINE.lastIndex = 0;
+  const rest = clean.replace(SOUND_LABEL_LINE, ' ').replace(/\[[^\[\]\n]*\]|\([^()\n]*\)|[♪♫#*]/g, ' ')
     .replace(/^\s*[-–—]?\s*[\p{Lu}\d .'-]{2,30}:\s*$/gmu, ' ').replace(/[-–—.,!?…\s]/g, '');
-  return rest === '' && /[\[\]()♪♫]/.test(text);
+  return rest === '' && (labelled || /[\[\]()♪♫]/.test(text));
+}
+/**
+ * Stricter than sdhOnlyCue, for dropping a cue whatever the model answered: [brackets], UPPER-CASE (parentheses), ♪ and
+ * MUSIC:/SFX: lines only. Lower-case "(…)" may be whispered or off-screen dialogue, so the model decides those.
+ */
+export function soundOnlyCue(text: string): boolean {
+  const clean = text.replace(/<[^<>]*>|\{[^{}]*\}/g, ' ');
+  if (/\((?=[^()\n]*\p{Ll})[^()\n]*\)/u.test(clean)) return false;
+  return sdhOnlyCue(text);
 }
 /**
  * A cue the model may answer as an ad or subtitle credit (skip "ad"): short (12 words at most) and not a question.
@@ -105,7 +123,7 @@ export function geminiErrorKind(status: number, body: string): 'key' | 'model' |
 }
 /** Conservative output estimate: ~0.6 tokens per source character plus a per-cue JSON envelope. */
 export function estimateOutputTokens(cues: Array<Pick<AICue,'text'>>): number {
-  return cues.reduce((sum, cue) => sum + Math.ceil(cue.text.length * 0.6) + 12, 0) + 16;
+  return cues.reduce((sum, cue) => sum + Math.ceil(cue.text.length * 0.6) + 18, 0) + 16;
 }
 /** Request timeout grows with the expected output; tests and callers may pin it. */
 export function batchTimeoutMs(cues: Array<Pick<AICue,'text'>>): number {
@@ -188,7 +206,23 @@ export function dropCopiedSpeakers(source: string, translated: string): string {
   if (!labels.size) return translated;
   return translated.split('\n').map(line => line.replace(/^(\s*(?:<[^<>]*>)*\s*(?:[-–]\s*)?)([^:\n]{2,25}):[ \t]+(?=\S)/, (all, lead: string, label: string) => labels.has(label.trim()) ? lead : all)).join('\n');
 }
-function validateOutput(text: string, cues: AICue[], ads?: Set<number>): string[] {
+/** Lower-case words of a cue, without tags or punctuation. */
+const cueWords = (text: string) => plainText(text).toLowerCase().split(/\s+/).map(word => word.replace(/[^\p{L}\p{N}']/gu, '')).filter(Boolean);
+/**
+ * A row whose "src" (the cue's first word, echoed by the model) is not in its own cue but starts a neighbouring one:
+ * the model put another line's text under this ID. Haiku shifted 54 lines that way, every ID still present (2026-12-08).
+ * A missing or unrecognisable "src" (left out, or written translated) says nothing and is not held against the row.
+ */
+export function misplacedRow(src: unknown, id: number, all: AICue[]): boolean {
+  if (typeof src !== 'string') return false;
+  const key = cueWords(src)[0];
+  const own = all.find(cue => cue.id === id);
+  if (!key || !own || cueWords(own.text).includes(key)) return false;
+  return all.some(cue => cue.id !== id && Math.abs(cue.id - id) <= 3 && cueWords(cue.text).slice(0, 3).includes(key));
+}
+interface OutputNotes { ads?: Set<number>; /** the model's "g" per cue */ genders?: Map<number, string>; /** IDs answered with another cue's text */ misplaced?: number[] }
+function validateOutput(text: string, cues: AICue[], notes: OutputNotes = {}, all: AICue[] = cues): string[] {
+  const ads = notes.ads;
   let parsed: any;
   try { parsed = JSON.parse(text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')); }
   catch { throw new AIProviderError('AI returned malformed translation JSON'); }
@@ -202,6 +236,8 @@ function validateOutput(text: string, cues: AICue[], ads?: Set<number>): string[
     // The first usable answer for a cue counts; strays, repeats and unknown IDs are dropped and the gaps asked for again.
     if (!row || !Number.isInteger(row.id) || !expected.has(row.id) || seen.has(row.id) || typeof row.text !== 'string') { badRows++; continue; }
     seen.add(row.id);
+    if (misplacedRow(row.src, row.id, all)) { notes.misplaced?.push(row.id); invalidOmissions.push(row.id); continue; }
+    if (typeof row.g === 'string' && row.g.length <= 8) notes.genders?.set(row.id, row.g);
     // A model may keep an arrow from the source line ("Go left --> right"); '-->' would break the cue timing line,
     // and refusing it made every retry of that batch fail the same way (and bill again). Swap it for a plain arrow.
     const translated = dropCopiedSpeakers(cues.find(cue => cue.id === row.id)!.text, row.text.replace(/\r\n?/g, '\n').replace(/-->/g, '→').trim()).trim();
@@ -296,10 +332,14 @@ export async function translateBatch(cues: AICue[], config: AIConfig, options: A
 - Do not end a line with a full stop; ؟ and ! stay attached to the last word.
 ${arabicStyle}- Diacritics: none, except one mark on a word-final ت or ك where the gender or person would otherwise be ambiguous (لكَ / لكِ، أنتَ / أنتِ، قلتُ / قلتَ / قلتِ، أخبرتكِ).
 - Translate slang and idioms by meaning (piece of cake = سهل جداً; smoke someone = يقتله). "ladies", "girls" or "baby" said to men in mockery stay masculine. Brand names are written in Arabic letters, never translated (Camel = كاميل).
+- Acronyms and abbreviations are written in Arabic too, never in Latin letters: by meaning when Arabic viewers know it that way (CIA = المخابرات الأمريكية، FBI = المباحث الفيدرالية، TV = التلفاز), otherwise spelled out in Arabic letters (MI6 = إم آي 6).
 ${arabicInterjections}- context.terms, when present, explains film and TV terms used in these cues: translate that sense with one of the Arabic renderings given after →, never with the words after "not:".
 - context.names, when present, gives the spelling already used for these names in earlier episodes: write each name exactly that way.
 - A cue may carry "hint": the same moment in a Spanish, Portuguese, Russian or Polish subtitle. Use it only to tell the gender and number of the speaker and of whoever is addressed (lista / listo, ustedes, знала / знал, zrobiłaś / zrobiłeś); take the meaning from text and never translate the hint.
 - When one sentence runs across two cues, keep its key word or reveal (a name, the surprise) in the later cue; do not move it earlier.
+` : '';
+  // Arabic: the model states whom each gendered line is between, which the quality pass checks against the cast (arabic-qa.ts).
+  const genderOutput = /^ar(?:-|$)/i.test(config.targetLanguage) ? `- For a cue whose Arabic forms depend on who speaks or who is addressed, also add "g": the speaker's gender, ">", then the addressee's: m, f, p (two or more people) or ? (unknown), for example "f>m". Leave "g" out of cues where gender plays no part.
 ` : '';
   const prompt = `You are a professional subtitle translator for film and TV.
 ${sourceInstruction}
@@ -315,6 +355,8 @@ Translation rules:
 - A line may start with a speaker label in capitals, such as "JOHN:" or "NURSE:" (captions for the deaf). It names who says that line: use it to choose the gender and number forms for the speaker and, with the replies and names around it, for whoever is addressed. Never write the label in the translation.
 - context.characters, when present, lists named characters with their gender (m/f) from the cast list. Use it for a person named in a line or called by name (a first name, surname or nickname may stand for the full name). It does not tell who speaks a line, and anyone not listed has unknown gender.
 - Before a line with "you", an order, or the speaker talking about themselves, decide who speaks, who is addressed, their gender and how many (one, two or a group). Whoever answers on the next line (by label or by name) is usually the person the line was said to; a name called in the line is the person addressed. Do not assume the speaker addresses whoever spoke last.
+- Titles and forms of address show gender: Mr./Mrs./Miss/Ms., sir, ma'am, madam, lady, son, girl, brother, sister, husband, wife.
+- Once the lines show a person's gender, keep it for that person in every later line of the batch.
 - For Arabic, pay particular attention to masculine/feminine forms, singular/plural agreement, and who is speaking or being addressed. When context is ambiguous, prefer natural wording that avoids an unsupported assumption. Do not invent identities or relationships.
 - Follow the supplied glossary for names and recurring terminology. Use established Arabic names where available; otherwise transliterate consistently. Choose meanings appropriate to the current context.
 - Preserve inline formatting, punctuation intent, and existing line breaks where practical.
@@ -326,9 +368,9 @@ ${arabicPunctuation}- Leave dialogue already in the target language unchanged.
 - Context cues are reference only. Translate only the entries in cues.
 
 Output rules:
-- Return only a valid JSON object containing "translations", an array of objects with "id" and "text".
+- Return only a valid JSON object containing "translations", an array of objects with "id", "src" and "text". "src" is the first word of that cue's source text, copied exactly as it is written there; it shows which cue the text belongs to.
 - Return exactly one result for every supplied cue ID, preserving IDs and input order. Dialogue requires nonempty text. Only SDH-only cues and ad/credit cues may have empty text, and they must explicitly include "skip":"sdh" or "skip":"ad".
-- Do not return a glossary or any other fields except the optional "skip" marker on empty SDH-only or ad results.
+${genderOutput}- Do not return a glossary or any other fields except "src", ${genderOutput ? 'the optional "g", ' : ''}and the optional "skip" marker on empty SDH-only or ad results.
 - Do not include timestamps, explanations, notes, markdown, additional cues, or numbering within translated text.
 - Preserve line breaks inside JSON strings using escaped \\n.`;
   const context=boundedContext(options.context);
@@ -353,7 +395,7 @@ Output rules:
   };
   const bodyFor = (model: string) => gemini ? {
     systemInstruction: { parts: [{ text: prompt }] }, contents: [{ role: 'user', parts: [{ text: input }] }],
-    generationConfig: { temperature: 0.1, maxOutputTokens: MAX_OUTPUT_TOKENS, ...(geminiThinkingConfig(model) ? { thinkingConfig: geminiThinkingConfig(model) } : {}), responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { translations: { type: 'ARRAY', items: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, text: { type: 'STRING' }, skip: { type: 'STRING', enum: ['sdh', 'ad'] } }, required: ['id', 'text'] } } }, required: ['translations'] } },
+    generationConfig: { temperature: 0.1, maxOutputTokens: MAX_OUTPUT_TOKENS, ...(geminiThinkingConfig(model) ? { thinkingConfig: geminiThinkingConfig(model) } : {}), responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { translations: { type: 'ARRAY', items: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, src: { type: 'STRING' }, text: { type: 'STRING' }, g: { type: 'STRING' }, skip: { type: 'STRING', enum: ['sdh', 'ad'] } }, required: ['id', 'text'], propertyOrdering: ['id', 'src', 'text', 'g', 'skip'] } } }, required: ['translations'] } },
   } : compatible ? compatibleBody() : { model: config.model, temperature: 0.1, max_tokens: maxTokens ?? openRouterMaxTokens(cues), reasoning: { enabled: false }, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: prompt }, { role: 'user', content: input }] };
   const keys = gemini ? geminiKeys(config.apiKeys ?? [config.apiKey]) : [config.apiKey];
   // Refused keys are skipped for the rest of the job; a model is used up for the day once every usable key hit its daily quota.
@@ -363,10 +405,10 @@ Output rules:
   const tried = new Set<string>([models[modelIndex]!]);
   const nextModel = () => { for (let step = 1; step < models.length; step++) { const i = (modelIndex + step) % models.length; if (!tried.has(models[i]!) && !exhausted(models[i]!)) return i; } return -1; };
   let keyIndex = Math.max(0, goodKey());
-  const moveTo = (index: number) => { modelIndex = index; tried.add(models[index]!); keyIndex = Math.max(0, goodKey()); omitReasoning = false; };
+  const moveTo = (index: number) => { modelIndex = index; tried.add(models[index]!); keyIndex = Math.max(0, goodKey()); omitReasoning = !compatible && needsReasoning(config.provider, models[index]!); };
   // A key that answered busy (503/429) is not "rejected" because another key then was; busy rounds wait the provider out.
   let transient: AIProviderError | undefined, busyRounds = 0, omissionRounds = 0;
-  let omitReasoning = false;
+  let omitReasoning = !compatible && needsReasoning(config.provider, models[modelIndex]!);
   const timeoutMs = options.timeoutMs ?? batchTimeoutMs(cues);
   const retries = Math.max(0, Math.min(options.retries ?? 2, 3));
   let activeCues = cues;
@@ -375,13 +417,16 @@ Output rules:
   // lines left in the source language get one targeted second pass (see untranslatedCues)
   let leftoverCheck = true, repairingLeftovers = 0;
   // Arabic: one more targeted pass for lines with a known flaw (arabic-qa.ts); a line is replaced only by a better one.
-  const qualityOptions = options.quality && /^ar(?:-|$)/i.test(config.targetLanguage) ? { dialect: !!config.dialect, terms: options.quality.terms } : undefined;
+  const qualityOptions = options.quality && /^ar(?:-|$)/i.test(config.targetLanguage) ? { dialect: !!config.dialect, terms: options.quality.terms, characters: options.context?.characters } : undefined;
+  // the model's "g" (speaker>addressee) per cue, checked by the quality pass against the cast and the Arabic itself
+  const acceptedGender = new Map<number, string>();
+  const problemsOf = (cue: AICue, text: string, gender = acceptedGender.get(cue.id)) => arabicProblems(cue.text, text, { ...qualityOptions, gender });
   let qualityCheck = !!qualityOptions, repairingQuality = false, qualityRetried = false;
   const qualityIssues = new Map<number, string[]>();
   const startQuality = (): boolean => {
     if (!qualityCheck || !qualityOptions) return false;
     qualityCheck = false;
-    for (const cue of cues) { const problems = arabicProblems(cue.text, accepted.get(cue.id) ?? '', qualityOptions); if (problems.length) qualityIssues.set(cue.id, problems); }
+    for (const cue of cues) { const problems = problemsOf(cue, accepted.get(cue.id) ?? ''); if (problems.length) qualityIssues.set(cue.id, problems); }
     if (!qualityIssues.size) return false;
     activeCues = cues.filter(cue => qualityIssues.has(cue.id)); repairingQuality = true; repairingLeftovers = 0; repairingOmissions = false;
     return true;
@@ -408,7 +453,7 @@ Output rules:
     let dailyLimit = false;
     let retryDelay = Math.min(1000 * 2 ** attempt, 5000);
     try {
-      const repairPrompt = prompt + '\nRepair the requested cue IDs from their original source text. Your previous response left them out, repeated them, used empty text without a valid SDH omission marker, or an invalid skip field. Translate every spoken line into the target language. For a cue containing ONLY accessibility annotations, return {"id":ID,"text":"","skip":"sdh"}; for a cue that is only an ad or subtitle credit, {"id":ID,"text":"","skip":"ad"}. For dialogue, return {"id":ID,"text":"translated dialogue"} without any skip field. Never omit dialogue to fix a formatting error. sourceContext is reference only; return results only for cues.';
+      const repairPrompt = prompt + '\nRepair the requested cue IDs from their original source text. Your previous response left them out, repeated them, put another cue\'s text under their ID, used empty text without a valid SDH omission marker, or an invalid skip field. Translate every spoken line into the target language. For a cue containing ONLY accessibility annotations, return {"id":ID,"text":"","skip":"sdh"}; for a cue that is only an ad or subtitle credit, {"id":ID,"text":"","skip":"ad"}. For dialogue, return {"id":ID,"text":"translated dialogue"} without any skip field. Never omit dialogue to fix a formatting error. sourceContext is reference only; return results only for cues.';
       const leftoverPrompt = prompt + `\nYour previous response left the requested cue IDs untranslated, still in the source language. Translate each of them fully into ${config.targetLanguage} now. Keep only proper names, brands and acronyms as they are. sourceContext is reference only; return results only for cues.`;
       const repairInput = JSON.stringify({ context, sourceContext: cues.map(({id,text})=>({id,text})), cues: cueInput(activeCues), ...(repairingQuality ? { fix: activeCues.map(cue => ({ id: cue.id, previous: accepted.get(cue.id) ?? '', problem: (qualityIssues.get(cue.id) ?? []).join('; ') })) } : {}) });
       const qualityPrompt = prompt + `\nYour previous translation of the requested cue IDs has a problem, named for each cue in fix (its previous text and the problem). Translate each of these cues again from its source text and fix that problem; keep what was already right. sourceContext is reference only; return results only for cues.`;
@@ -434,7 +479,12 @@ Output rules:
           errorBody = await boundedBody(response);
           let message = '';
           try { message = JSON.parse(errorBody)?.error?.message ?? ''; } catch {}
-          if (typeof message === 'string' && /reasoning|thinking/i.test(message)) { omitReasoning = true; continue; }
+          if (typeof message === 'string' && /reasoning|thinking/i.test(message)) {
+            omitReasoning = true;
+            reasoningRequired.set(config.provider + '\n' + model, Date.now() + REASONING_REQUIRED_MS);
+            while (reasoningRequired.size > 200) reasoningRequired.delete(reasoningRequired.keys().next().value!);
+            continue;
+          }
         }
         // OpenRouter answers 402 when the credit cannot cover max_tokens and names what it can: ask once for that.
         if (!gemini && response.status === 402 && !affordRetried) {
@@ -467,8 +517,14 @@ Output rules:
       const text = await boundedBody(response);
       let data: unknown;
       try { data = JSON.parse(text); } catch { throw new AIProviderError('AI provider returned invalid JSON'); }
-      const ads = new Set<number>();
-      const translated = validateOutput(outputText(data, config.provider), activeCues, ads);
+      const ads = new Set<number>(), genders = new Map<number, string>(), misplaced: number[] = [];
+      let translated: string[];
+      try { translated = validateOutput(outputText(data, config.provider), activeCues, { ads, genders, misplaced }, cues); }
+      finally {
+        if (misplaced.length) console.log(JSON.stringify({ event: 'ai_misplaced_cues', provider: config.provider, model, cues: misplaced.length, repair: repairingOmissions || repairingLeftovers || repairingQuality }));
+        // a quality repair's own "g" is judged with its answer below; other answers' "g" is kept for the quality pass
+        if (!repairingQuality) for (const [id, g] of genders) acceptedGender.set(id, g);
+      }
       // Lines the model called ads teach the shared ad memory (shift/ad-memory.ts); quality repairs never blank a line.
       if (ads.size && !repairingQuality) {
         for (const cue of activeCues) if (ads.has(cue.id)) adMemory().aiAd(cue.text);
@@ -477,7 +533,7 @@ Output rules:
       // A leftover repair may improve a line but never blank it: a spoken line kept in the source language beats a lost one.
       let improved = 0;
       activeCues.forEach((cue,index)=>{
-        if (repairingQuality) { const text = translated[index]; if (text?.trim() && arabicProblems(cue.text, text, qualityOptions).length < (qualityIssues.get(cue.id)?.length ?? 0)) { accepted.set(cue.id, text); improved++; } return; }
+        if (repairingQuality) { const text = translated[index]; if (text?.trim() && problemsOf(cue, text, genders.get(cue.id) ?? acceptedGender.get(cue.id)).length < (qualityIssues.get(cue.id)?.length ?? 0)) { accepted.set(cue.id, text); improved++; } return; }
         if (!repairingLeftovers || translated[index]) accepted.set(cue.id,translated[index]!);
       });
       if (repairingQuality) {

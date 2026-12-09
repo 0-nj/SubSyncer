@@ -5,7 +5,7 @@ import {normalizeSubtitle} from '../shift/formats.js';
 import { randomBytes } from 'node:crypto';
 import { WorkLimiter } from '../work-limit.js';
 import { AIArtifactCache, type AICacheOptions } from './cache.js';
-import { AI_PROMPT_VERSION, AIOmissionError, AITimeoutError, AITruncatedError, estimateOutputTokens, translateBatch, validateAIConfig, type AIProviderOptions } from './provider.js';
+import { AI_PROMPT_VERSION, AIOmissionError, AITimeoutError, AITruncatedError, estimateOutputTokens, soundOnlyCue, translateBatch, validateAIConfig, type AIProviderOptions } from './provider.js';
 import { publicRejection } from './public-filter.js';
 import { parseAISubtitles, renderAISrt, sha256, timingHash, type AICue } from './subtitles.js';
 import type { AIArtifact, AIConfig, AILatestPage, AILatestQuery, AIMetadata, AITranslateRequest } from './types.js';
@@ -18,6 +18,8 @@ import { termHint, termPacksFor, termsFor, termsInCues, type Term } from './term
 type JobContext = { title?: string; characters?: string; terms?: Term[]; names?: Record<string, string>; hints?: Map<number, string> };
 /** AI Arabic lines: Persian letters fixed and long lines split in two (arabic-qa.ts); other languages unchanged. */
 const finishLine = (config: AIConfig, text: string) => /^ar(?:-|$)/i.test(config.targetLanguage) && text ? balanceLines(persianLetters(text)) : text;
+/** A cue that is only a sound description is dropped even when the model translated it (Haiku kept all 72, 2026-12-08). */
+const finishCue = (config: AIConfig, source: AICue, text: string) => soundOnlyCue(source.text) ? '' : finishLine(config, text);
 export type { AIArtifact, AIConfig, AITranslateRequest, AILatestPage, AILatestQuery, AIMetadata, AIProvider } from './types.js';
 
 export interface AIServiceOptions extends AICacheOptions, AIProviderOptions {}
@@ -101,7 +103,7 @@ export class AITranslationService {
     const pending = this.translateSplitting(first, cues, config, title, deadlineAt);
     this.previews.set(this.previewKey(first, config, context), { text: pending, expires: now + 1800000 });
     const text = await pending;
-    const output = first.map((cue, i) => ({ ...cue, text: finishLine(config, text[i]!) })).filter(cue => cue.text.trim());
+    const output = first.map((cue, i) => ({ ...cue, text: finishCue(config, cue, text[i]!) })).filter(cue => cue.text.trim());
     return output.length ? formatArabic(renderAISrt(output), { ...config.arabic, genderMarks: true, punctuation: false, display: false }) : undefined;
   }
   private readonly names: ShowNames;
@@ -203,7 +205,7 @@ export class AITranslationService {
             const text=saved??await this.takePreview(batch,config,{scope:request.scope,title:request.metadata?.title,characters:request.characters})??await this.translateSplitting(batch,cues,config,jobContext,deadline,0,{keyState,onModel:model=>used.add(model)});
             if(!saved){checkpoint.providersUsed??=[];for(const model of used.size?[...used]:[config.model])if(!checkpoint.providersUsed.some(p=>p.provider===config.provider&&p.model===model))checkpoint.providersUsed.push({provider:config.provider,model});checkpoint.completed[String(batchIndex)]=text;checkpoints.put(checkpointKey,checkpoint);completed++;}
             request.onProgress?.({completed,total:chunks.length,provider:config.provider,model:config.model});
-            for (let i = 0; i < batch.length; i++) translated[batch[i]!.id - 1]!.text = finishLine(config, text[i]!);done.add(batchIndex);partial();if(single)return;
+            for (let i = 0; i < batch.length; i++) translated[batch[i]!.id - 1]!.text = finishCue(config, batch[i]!, text[i]!);done.add(batchIndex);partial();if(single)return;
           } catch (error) { failed = true; throw error; }
         }
       };
