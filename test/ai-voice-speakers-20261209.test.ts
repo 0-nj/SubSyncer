@@ -65,6 +65,23 @@ describe('conversation flips', () => {
   });
 });
 
+describe('on-screen text is dialogue', () => {
+  it('does not accept an sdh skip for a plain sentence', async () => {
+    const { plainSentenceCue } = await import('../src/ai/provider.js');
+    expect(plainSentenceCue('No evidence of the dog\nknown as Moppel in the apartment')).toBe(true);
+    expect(plainSentenceCue('[door slams]')).toBe(false);
+    expect(plainSentenceCue('HORN BLARES')).toBe(false);
+    expect(plainSentenceCue('Swan Lake\nby Tchaikovsky')).toBe(false);
+    expect(plainSentenceCue('MARTHA: (on tape) we have to go now')).toBe(false);
+    const bodies: any[] = [];
+    const fetcher = (async (_u: string, init: RequestInit) => { const body = JSON.parse(String(init.body)); bodies.push(body);
+      return orText(JSON.stringify({ translations: bodies.length === 1 ? [{ id: 1, text: '', skip: 'sdh' }] : [{ id: 1, text: 'لا دليل على وجود الكلب' }] })); }) as unknown as typeof fetch;
+    const out = await translateBatch([cue(1, 1, 'No evidence of the dog known as Moppel.')], config, { fetch: fetcher, sleep: async () => {} });
+    expect(out).toEqual(['لا دليل على وجود الكلب']);
+    expect(bodies[0].messages[0].content).toContain('it is never "sdh"');
+  });
+});
+
 describe('title words', () => {
   it('wants آنسة for "Miss Name"', () => {
     expect(titleProblems('Miss Akhmedova?', 'آنية أحمدوفا؟')).toHaveLength(1);
@@ -76,9 +93,10 @@ describe('title words', () => {
 
 describe('speaker map', () => {
   const card = parseShowCard(JSON.stringify({ characters: [{ name: 'Martha', gender: 'f', sure: 'high' }, { name: 'Aaron', gender: 'm', sure: 'high' }, { name: 'Voice', gender: 'm', sure: 'low' }],
-    speakers: '259:1>2; 260:2>1;261:1>g;262:0>3;263:2>2;264:9>1;bad' }))!;
+    speakers: '259:1>2; 260:2>1;261:1>g;262:0>3;263:2>2;264:9>1;265:?>1;bad' }))!;
   it('reads "id:S>A" and drops impossible rows', () => {
-    expect([...card.speakers!.entries()]).toEqual([[259, [1, 2]], [260, [2, 1]], [261, [1, -1]], [262, [0, 3]]]);
+    expect([...card.speakers!.entries()]).toEqual([[259, [1, 2]], [260, [2, 1]], [261, [1, -1]], [262, [0, 3]], [265, [-2, 1]]]);
+    expect(cardSpeakers(card, new Set([265])).get(265)).toBe('unknown → Martha (f)');
   });
   it('writes each line\'s "who" with sure genders only', () => {
     const who = cardSpeakers(card, new Set([259, 261, 262]));

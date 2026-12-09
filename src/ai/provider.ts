@@ -55,6 +55,16 @@ export function sdhOnlyCue(text: string): boolean {
  * Stricter than sdhOnlyCue, for dropping a cue whatever the model answered: [brackets], UPPER-CASE (parentheses), ♪ and
  * MUSIC:/SFX: lines only. Lower-case "(…)" may be whispered or off-screen dialogue, so the model decides those.
  */
+/**
+ * A plain sentence (three or more lower-case words, no [brackets], (parentheses), ♪ or NAME: label) is never accepted as an
+ * "sdh" skip: GPT-6 Luna Pro dropped an on-screen Stasi report that way ("No evidence of the dog known as Moppel…",
+ * 2026-12-09). The row goes back for repair like any other empty answer.
+ */
+export function plainSentenceCue(text: string): boolean {
+  const clean = text.replace(/<[^<>]*>|\{[^{}]*\}/g, ' ');
+  if (/[\[\]()♪♫#*]/.test(clean) || /^\s*[-–—]?\s*[\p{Lu}\d .'-]{2,30}:/mu.test(clean)) return false;
+  return (clean.match(/(?<![\p{L}'])\p{Ll}[\p{L}']*/gu) ?? []).length >= 3;
+}
 export function soundOnlyCue(text: string): boolean {
   const clean = text.replace(/<[^<>]*>|\{[^{}]*\}/g, ' ');
   if (/\((?=[^()\n]*\p{Ll})[^()\n]*\)/u.test(clean)) return false;
@@ -249,7 +259,7 @@ function validateOutput(text: string, cues: AICue[], notes: OutputNotes = {}, al
     // and refusing it made every retry of that batch fail the same way (and bill again). Swap it for a plain arrow.
     const translated = dropCopiedSpeakers(cues.find(cue => cue.id === row.id)!.text, row.text.replace(/\r\n?/g, '\n').replace(/-->/g, '→').trim()).trim();
     const ad = row.skip === 'ad' && aiAdCandidate(cues.find(cue => cue.id === row.id)!.text);
-    const skipped = row.skip === 'sdh' || ad;
+    const skipped = (row.skip === 'sdh' && !plainSentenceCue(cues.find(cue => cue.id === row.id)!.text)) || ad;
     if ((row.skip !== undefined && !skipped) || (skipped && translated !== '') || (!translated && !skipped)) {
       invalidOmissions.push(row.id);
       if (!translated) blank.push(row.id);
@@ -373,6 +383,7 @@ Translation rules:
 ${arabicPunctuation}- Leave dialogue already in the target language unchanged.
 - Translate spoken dialogue only. Remove existing SDH annotations, sound descriptions, music labels and speaker-name labels; do not translate or add them.
 - For mixed cues, translate all spoken dialogue and omit only the annotations. Preserve meaningful dialogue in parentheses, spoken names, numeric dialogue and sung lyrics; do not mistake them for annotations.
+- Text that is part of the story is dialogue even when nobody is on screen saying it: a report, letter, message or document read aloud or shown on screen, on-screen captions and signs, a voice on a tape or phone. Translate it; it is never "sdh".
 - If a cue contains only non-dialogue SDH/accessibility annotations, return its ID with text "" and skip "sdh". Never skip actual dialogue or use skip for uncertain, difficult or untranslated dialogue.
 - If a cue is not part of the film but an ad or credit added by whoever made or shared the subtitle file (a website or download site, social handle, email, Telegram or forum promo, "subtitles by", "translated by", "synced by", a release group or fansub team name), return its ID with text "" and skip "ad". Never use "ad" for anything said or shown in the film itself, including names, sound descriptions or the film's own titles and credits.
 - Context cues are reference only. Translate only the entries in cues.
