@@ -137,23 +137,28 @@ export async function showCard(cues: AICue[], config: AIConfig, input: { title?:
   const timer = setTimeout(() => controller.abort(), Math.max(1, Math.min(SHOW_CARD_TIMEOUT_MS, (options.deadlineAt ?? Infinity) - now)));
   const started = Date.now();
   let card: ShowCard | undefined;
-  try {
+  // one more try for an answer that is not a card (GPT-6 Luna Pro, once in four episodes, 2026-12-09) or a busy
+  // provider, while at least half of the time is left; refused keys and bad requests are not asked again
+  for (let attempt = 0; attempt < 2 && !card; attempt++) try {
     const fetcher = options.fetch ?? (compatible ? compatibleFetch() : fetch);
     let response = await fetcher(url, { method: 'POST', headers, body: JSON.stringify(bodyFor(reasoning)), signal: controller.signal, redirect: 'error' });
     if (response.status === 400 && !compatible && !reasoning) {
       const error = await response.text().catch(() => '');
-      if (!/reasoning|thinking/i.test(error)) throw Error('status 400');
+      if (!/reasoning|thinking/i.test(error)) throw Object.assign(Error('status 400'), { final: true });
       reasoning = true; markReasoningRequired(config.provider, model);
       response = await fetcher(url, { method: 'POST', headers, body: JSON.stringify(bodyFor(true)), signal: controller.signal, redirect: 'error' });
     }
-    if (!response.ok) { await response.body?.cancel().catch(() => {}); throw Error(`status ${response.status}`); }
+    if (!response.ok) { await response.body?.cancel().catch(() => {}); throw Object.assign(Error(`status ${response.status}`), { final: response.status < 500 && response.status !== 429 }); }
     const raw = await response.text();
     if (raw.length > 400_000) throw Error('too large');
     card = parseShowCard(outputText(JSON.parse(raw), config.provider));
     if (!card) throw Error('not a card');
   } catch (error) {
-    console.log(JSON.stringify({ event: 'ai_show_card_failed', provider: config.provider, model, ms: Date.now() - started, error: error instanceof Error ? error.message.slice(0, 120) : 'error' }));
-  } finally { clearTimeout(timer); }
+    const again = attempt === 0 && !(error as { final?: boolean }).final && !controller.signal.aborted && Date.now() - started < SHOW_CARD_TIMEOUT_MS / 2;
+    console.log(JSON.stringify({ event: 'ai_show_card_failed', provider: config.provider, model, ms: Date.now() - started, retry: again, error: error instanceof Error ? error.message.slice(0, 120) : 'error' }));
+    if (!again) break;
+  }
+  clearTimeout(timer);
   cache.set(key, { card: card ?? null, at: now });
   while (cache.size > 300) cache.delete(cache.keys().next().value!);
   if (card) console.log(JSON.stringify({ event: 'ai_show_card', provider: config.provider, model, ms: Date.now() - started, people: card.characters.length, speakers: card.speakers?.size ?? 0, sure: card.characters.filter(p => p.sure === 'high' && p.gender !== '?').length }));

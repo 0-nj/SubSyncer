@@ -121,6 +121,16 @@ describe('the show card', () => {
     const bad = (async () => new Response('busy', { status: 503 })) as unknown as typeof fetch;
     expect(await showCard([cue(1, 1, 'Other episode.')], config, {}, { fetch: bad })).toBeUndefined();
   });
+  it('asks once more after an answer that is not a card', async () => {
+    let calls = 0;
+    const fetcher = (async () => orText(++calls === 1 ? '{"oops":' : JSON.stringify(CARD))) as unknown as typeof fetch;
+    expect((await showCard([cue(1, 1, 'Retry episode.')], { ...config, model: 'test/retry-card' }, {}, { fetch: fetcher }))!.characters).toHaveLength(5);
+    expect(calls).toBe(2);
+    let refused = 0;
+    const bad = (async () => { refused++; return new Response('no', { status: 401 }); }) as unknown as typeof fetch;
+    expect(await showCard([cue(1, 1, 'Refused episode.')], { ...config, model: 'test/refused-card' }, {}, { fetch: bad })).toBeUndefined();
+    expect(refused).toBe(1);
+  });
   it('asks again with reasoning on when the model refuses to switch it off', async () => {
     const bodies: any[] = [];
     const fetcher = (async (_u: string, init: RequestInit) => { const body = JSON.parse(String(init.body)); bodies.push(body);
