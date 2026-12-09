@@ -11,33 +11,52 @@ import { compatibleFetch } from '../ai-compatible.js';
 import { geminiThinkingConfig, markReasoningRequired, needsReasoning, openRouterRequiredReasoning, outputText } from './provider.js';
 import type { AIConfig } from './types.js';
 import type { AICue } from './subtitles.js';
+import { hintGender, hintGenderTag } from './hint-gender.js';
 
 export type CardPerson = { name: string; arabic?: string; gender: 'm' | 'f' | '?'; sure: 'high' | 'medium' | 'low'; evidence?: string; role?: string };
 /** speakers: cue id → [speaker, addressee] as 1-based indexes into characters; 0 someone else, -1 a group, -2 not settled. */
 export type ShowCard = { characters: CardPerson[]; relationships: string[]; notes: string[]; speakers?: Map<number, [number, number]> };
 
 export const SHOW_CARD_TIMEOUT_MS = 60_000;
-const CARD_TOKENS = 8192;
+// a short answer: roles of a few words, little evidence, speakers only for settled lines (2026-12-09: 6k-token cards took 40 s)
+const CARD_TOKENS = 4096;
 const MAX_DIALOGUE_CHARACTERS = 60_000, MAX_PEOPLE = 30, CARD_TEXT = 1500;
 const CACHE_MS = 24 * 3600_000; // a failure only 10 minutes
 const cache = new Map<string, { card: ShowCard | null; at: number }>();
 
-const PROMPT = `You prepare a show card for a translator who will turn this episode's subtitles into Arabic a few hundred lines at a time. Read the whole dialogue first (one line per cue: "id: text", sometimes with [hint: …], the same moment in a Hebrew or Slavic subtitle whose verbs show gender, and [voice: low/high], the pitch of the voice heard: low is almost always a man, high a woman or a child).
+const PROMPT = `You prepare a show card for a translator who will turn this episode's subtitles into Arabic a few hundred lines at a time. Read the dialogue first: the lines of the episode that name or describe people, one per cue ("id: text"; ids are not consecutive), sometimes with [hint: speaker f, addressee m], what the verb forms of a Hebrew or Slavic subtitle of the same moment show, and [voice: low/high], the pitch of the voice heard: low is almost always a man, high a woman or a child.
 List the people who speak or are spoken about, at most ${MAX_PEOPLE}, most important first. For each give:
 - "name": as written in the dialogue (full name if it appears);
 - "arabic": the usual Arabic spelling of that name;
 - "gender": "m", "f" or "?";
 - "sure": "high" when the lines settle it (he/she, his/her, Mr./Mrs./Miss, sir/ma'am, husband/wife, a hint verb form), "medium" when only the name suggests it (a clearly gendered first name such as Kamilla or John, a surname form such as Akhmedova or Ivanova: -ova/-eva/-ina are women), "low" otherwise;
-- "evidence": cue ids and the words that show it, short;
-- "role": who they are to the others (fiancée of Mikhail, police detective, mother of Tom), short.
+- "evidence": one cue id and at most four words that show it;
+- "role": who they are to the others in at most five words (fiancée of Mikhail, police detective, mother of Tom).
 The cast list in the input, when present, is right about gender; copy it, never contradict it.
-Also give "relationships" (at most 10 short lines: "Mikhail and Kamilla are engaged") and "notes" (at most 8 short lines that help with gender and address: who talks to whom in long scenes, a group of only women, a character who is addressed formally).
+Also give "relationships" (at most 6 short lines: "Mikhail and Kamilla are engaged") and "notes" (at most 4 short lines that help with gender and address: who talks to whom in long scenes, a group of only women, a character who is addressed formally).
 Then "speakers": who speaks each line and to whom, as one string "id:S>A;id:S>A;…", where S and A are the 1-based numbers of people in your characters list, 0 for someone not in the list, g for a group and ? for a side the dialogue does not settle. Give a line only when the dialogue itself settles who speaks or who is addressed: the line calls someone by name or title, the speaker is named or labelled, the line answers a question put to a named person, or a hint marks the gender. Never fill in a line from turn-taking alone or from who is likely in the scene: a wrong entry does more harm than a missing one (2026-12-09: guessed turns made a woman speak as a man). Leave out narration, signs, songs and every line you cannot settle.
-Never guess beyond the dialogue. Return only JSON: {"characters":[…],"relationships":[…],"notes":[…],"speakers":"…"}.`;
+Keep the whole answer short. Never guess beyond the dialogue. Return only JSON: {"characters":[…],"relationships":[…],"notes":[…],"speakers":"…"}.`;
 
-/** Dialogue for the card: every cue as "id: text", evenly thinned when the episode is very long. */
+/** Words that show a person: pronouns, titles, family and address words (English sources; see personLine). */
+const PEOPLE = /\b(?:he|she|him|her|his|hers|himself|herself|mr|mrs|miss|ms|sir|ma'am|madam|lady|gentleman|man|woman|boy|girl|guy|gal|husband|wife|son|daughter|brother|sister|mother|father|mom|mum|dad|uncle|aunt|grandma|grandpa|baby|fianc[ée]e?|boyfriend|girlfriend|bro|dude|buddy|honey|sweetheart|darling|king|queen|prince|princess|lord|officer|detective|doctor|dr)\b/i;
+/** A capitalised word that does not start a sentence: usually a name ("Walter, Junior...", "see you, Hank"). */
+const NAME = /(?<![.!?…]\s*|^\s*(?:[-–]\s*)?|\n\s*(?:[-–]\s*)?)\b\p{Lu}\p{Ll}{2,}/u;
+/** A line the card needs: it names or describes a person; any line of a source whose script these patterns do not read. */
+function personLine(text: string): boolean { return PEOPLE.test(text) || NAME.test(text); }
+
+/**
+ * Dialogue for the card: "id: text" for the lines that tell about people (a name, a pronoun, a title, a hint verb form
+ * or a voice), not the whole episode (2026-12-09: 30k input tokens a card, 140 of 675 lines kept in Breaking Bad).
+ * Hints come as what they settle ("[hint: addressee f]"), not as text. Evenly thinned when still very long.
+ */
 export function cardDialogue(cues: AICue[], hints?: Map<number, string>, voices?: Map<number, 'low' | 'high'>): string {
-  const lines = cues.map(cue => `${cue.id}: ${cue.text.replace(/\s*\n\s*/g, ' / ')}${hints?.has(cue.id) ? ` [hint: ${hints.get(cue.id)!.slice(0, 120)}]` : ''}${voices?.has(cue.id) ? ` [voice: ${voices.get(cue.id)}]` : ''}`);
+  const latin = cues.filter(cue => /[A-Za-z]/.test(cue.text)).length >= cues.length / 2;
+  const lines: string[] = [];
+  for (const cue of cues) {
+    const found = hintGenderTag(hintGender(hints?.get(cue.id))), voice = voices?.get(cue.id);
+    if (latin && !found && !voice && !personLine(cue.text)) continue;
+    lines.push(`${cue.id}: ${cue.text.replace(/\s*\n\s*/g, ' / ')}${found ? ` [hint: ${found}]` : ''}${voice ? ` [voice: ${voice}]` : ''}`);
+  }
   let total = lines.reduce((sum, line) => sum + line.length + 1, 0);
   if (total <= MAX_DIALOGUE_CHARACTERS) return lines.join('\n');
   const keep = Math.max(1, Math.floor(lines.length * MAX_DIALOGUE_CHARACTERS / total));
@@ -119,6 +138,7 @@ export function mergeNames(names: Record<string, string> | undefined, card: Show
 /** One request with the user's model and key; undefined on any failure or timeout. Kept 24 h per subtitle and model. */
 export async function showCard(cues: AICue[], config: AIConfig, input: { title?: string; characters?: string; hints?: Map<number, string>; voices?: Map<number, 'low' | 'high'> }, options: { fetch?: typeof fetch; deadlineAt?: number } = {}): Promise<ShowCard | undefined> {
   const dialogue = cardDialogue(cues, input.hints, input.voices);
+  if (!dialogue) return undefined; // no line tells about anyone
   const key = createHash('sha256').update(JSON.stringify([config.provider, config.baseUrl ?? '', config.model, input.title ?? '', input.characters ?? '', dialogue])).digest('hex');
   const now = Date.now(), kept = cache.get(key);
   if (kept && now - kept.at < (kept.card ? CACHE_MS : 10 * 60_000)) return kept.card ?? undefined;

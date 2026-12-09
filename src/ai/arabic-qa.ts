@@ -8,6 +8,7 @@
  *                    acronym inside the Arabic, "you" forms that contradict the model's own "g" or the cast list)
  */
 import { foldArabic, forbiddenUsed, termUsed, type Term } from './terms/genre-terms.js';
+import { hintGender } from './hint-gender.js';
 
 /** Common words that end in alef maqsura: a Persian ی at their end is ى, elsewhere ي. */
 const MAQSURA = new Set(('على إلى حتى متى لدى سوى مستوى معنى مستشفى أعلى أدنى أقصى أقوى أولى أخرى كبرى صغرى فتى موسيقى ' +
@@ -123,8 +124,30 @@ export function genderProblems(source: string, arabic: string, g: string | undef
   return out;
 }
 
+/**
+ * The hint's own gender forms (hint-gender.ts) against the model's "g" and its "you" endings: a hint that plainly says
+ * "you, a man" under a line the model gave to a woman is sent back (GPT-6 Luna Pro, Breaking Bad 1x01, 2026-12-09).
+ */
+export function hintProblems(source: string, arabic: string, hint: string | undefined, g: string | undefined): string[] {
+  if (!hint || source.split('\n').filter(line => /^\s*(?:<[^<>]*>)*\s*[-–]/.test(line)).length >= 2) return [];
+  const found = hintGender(hint);
+  if (!found.speaker && !found.addressee) return [];
+  const stated = /^([mfp?])>([mfp?])$/.exec((g ?? '').replace(/\s+/g, ''));
+  const out: string[] = [];
+  const who = (x: 'm' | 'f') => x === 'f' ? 'a woman' : 'a man';
+  if (found.addressee && stated && (stated[2] === 'm' || stated[2] === 'f') && stated[2] !== found.addressee) out.push(`the hint's verb forms show the person addressed is ${who(found.addressee)}, but g says ${stated[2]}: use ${genderWord(found.addressee)} unless the hint belongs to another line`);
+  if (found.speaker && stated && (stated[1] === 'm' || stated[1] === 'f') && stated[1] !== found.speaker) out.push(`the hint's verb forms show the speaker is ${who(found.speaker)}, but g says ${stated[1]}: the speaker is ${who(found.speaker)} unless the hint belongs to another line`);
+  if (!out.length && found.addressee) {
+    const plain = arabic.replace(/<[^<>]*>|\{[^{}]*\}/g, ' ');
+    const wrong = found.addressee === 'f' ? YOU_MASCULINE.test(plain) && !YOU_FEMININE.test(plain) : YOU_FEMININE.test(plain) && !YOU_MASCULINE.test(plain);
+    if (wrong) out.push(`"you" is written for ${found.addressee === 'f' ? 'a man' : 'a woman'}, but the hint's verb forms show the person addressed is ${genderWord(found.addressee)}`);
+  }
+  return out;
+}
+
 export interface ProblemOptions { dialect?: boolean; terms?: Term[]; /** the model's "g" for this cue */ gender?: string; /** context.characters */ characters?: string;
-  /** the voice heard during the line (voice.ts, self-hosted servers only) */ voice?: 'low' | 'high' }
+  /** the voice heard during the line (voice.ts, self-hosted servers only) */ voice?: 'low' | 'high';
+  /** the same moment in a Hebrew or Slavic subtitle (oracle.ts) */ hint?: string }
 
 /** "Miss Akhmedova?" answered آنية ("vessel", Gemini 3.8 Flash, 2026-12-09): a title before a name must be there in Arabic. */
 const TITLES: Array<[RegExp, RegExp, string]> = [
@@ -191,6 +214,8 @@ export function arabicProblems(source: string, arabic: string, options: ProblemO
   const acronyms = [...new Set([...plain.matchAll(LATIN_ACRONYM)].map(m => m[0]).filter(word => new RegExp(`(?<![A-Za-z0-9])${word}(?![A-Za-z0-9])`).test(source)))];
   if (acronyms.length) out.push(`acronym ${acronyms.join(', ')} left in Latin letters: write it in Arabic, by meaning or spelled out in Arabic letters`);
   out.push(...genderProblems(source, arabic, options.gender, options.characters), ...titleProblems(source, plain), ...voiceProblems(options.voice, options.gender));
+  // the hint is checked only when the cast list and the line itself found nothing: one reason per line is enough
+  if (!out.some(p => /addressed|speaker/.test(p))) out.push(...hintProblems(source, arabic, options.hint, options.gender));
   for (const term of options.terms ?? []) {
     if (!termUsed(term, source)) continue;
     const bad = forbiddenUsed(term, plain);

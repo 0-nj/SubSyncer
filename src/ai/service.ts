@@ -222,18 +222,21 @@ export class AITranslationService {
       const scope=sha256(request.scope);checkpoint.chargedScopes??=[];
       if(request.beforeGenerate&&!checkpoint.chargedScopes.includes(scope)){await request.beforeGenerate();checkpoint.chargedScopes.push(scope);checkpoints.put(checkpointKey,checkpoint);}
       const chunks = batches(cues);
-      // Pass 0 (Arabic): the model reads the whole episode once and the show card joins every batch's context.
-      if (arabicTarget && (this.options.showCard ?? !this.options.fetch) && chunks.some((_, index) => !checkpoint.completed[String(index)])) {
-        const card = await showCard(cues, config, { title: request.metadata?.title, characters: request.characters, hints, voices: jobContext.voices }, { fetch: this.options.fetch, deadlineAt: Math.min(deadline, Date.now() + SHOW_CARD_TIMEOUT_MS) }).catch(() => undefined);
-        if (card) {
-          const show = cardText(card), characters = mergeCharacters(jobContext.characters, card);
-          if (show) jobContext.show = show;
-          if (characters) jobContext.characters = characters;
-          jobContext.names = mergeNames(jobContext.names, card);
-          const who = cardSpeakers(card, new Set(cues.map(cue => cue.id)));
-          if (who.size) jobContext.who = who;
-        }
-      }
+      // Pass 0 (Arabic): the model reads the episode's lines about people once and the show card joins the context of
+      // every batch after the first. Batch 0 starts at the same time without it (2026-12-09: waiting added 8–39 s a job);
+      // a job of one batch makes no card.
+      const cardFor = chunks.length > 1 && arabicTarget && (this.options.showCard ?? !this.options.fetch) && chunks.some((_, index) => index > 0 && !checkpoint.completed[String(index)]);
+      const cardReady = cardFor ? showCard(cues, config, { title: request.metadata?.title, characters: request.characters, hints, voices: jobContext.voices }, { fetch: this.options.fetch, deadlineAt: Math.min(deadline, Date.now() + SHOW_CARD_TIMEOUT_MS) }).catch(() => undefined) : undefined;
+      const useCard = async () => {
+        const card = await cardReady;
+        if (!card) return;
+        const show = cardText(card), characters = mergeCharacters(jobContext.characters, card);
+        if (show) jobContext.show = show;
+        if (characters) jobContext.characters = characters;
+        jobContext.names = mergeNames(jobContext.names, card);
+        const who = cardSpeakers(card, new Set(cues.map(cue => cue.id)));
+        if (who.size) jobContext.who = who;
+      };
       // Keys refused or out of daily quota stay known to every batch of this job; record the model each batch really used.
       const keyState = { bad: new Set<string>(), daily: new Set<string>() };
       let next = 0;
@@ -253,7 +256,8 @@ export class AITranslationService {
           try {
             const saved=checkpoint.completed[String(batchIndex)];
             const used=new Set<string>();
-            const text=saved??await this.takePreview(batch,config,{scope:request.scope,title:request.metadata?.title,characters:request.characters})??await this.translateSplitting(batch,cues,config,jobContext,deadline,0,{keyState,onModel:model=>used.add(model)});
+            // batch 0 runs on a copy, so the card that arrives meanwhile never changes a batch half-way
+            const text=saved??await this.takePreview(batch,config,{scope:request.scope,title:request.metadata?.title,characters:request.characters})??await this.translateSplitting(batch,cues,config,single?{...jobContext}:jobContext,deadline,0,{keyState,onModel:model=>used.add(model)});
             if(!saved){checkpoint.providersUsed??=[];for(const model of used.size?[...used]:[config.model])if(!checkpoint.providersUsed.some(p=>p.provider===config.provider&&p.model===model))checkpoint.providersUsed.push({provider:config.provider,model});checkpoint.completed[String(batchIndex)]=text;checkpoints.put(checkpointKey,checkpoint);completed++;}
             request.onProgress?.({completed,total:chunks.length,provider:config.provider,model:config.model});
             for (let i = 0; i < batch.length; i++) translated[batch[i]!.id - 1]!.text = finishCue(config, batch[i]!, text[i]!);done.add(batchIndex);partial();if(single)return;
@@ -261,6 +265,7 @@ export class AITranslationService {
         }
       };
       await worker(true);
+      await useCard();
       const results = await Promise.allSettled([worker(), worker()]);
       const failure = results.find(result => result.status === 'rejected');
       if (failure?.status === 'rejected') throw failure.reason;

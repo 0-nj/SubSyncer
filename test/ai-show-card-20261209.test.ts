@@ -106,10 +106,18 @@ describe('the show card', () => {
     expect(text).toContain("Kamilla Akhmedova (كاميلا أحمدوفا): woman, high; Mikhail's fiancée");
     expect(text).toContain('Alex: gender unknown');
     expect(text).toContain('Mikhail and Kamilla are engaged');
-    const long = Array.from({ length: 3000 }, (_, i) => cue(i + 1, i, 'A rather long line of dialogue, said by someone.'));
-    const dialogue = cardDialogue(long, new Map([[1, 'את מוכנה?']]));
+    const long = Array.from({ length: 3000 }, (_, i) => cue(i + 1, i, 'A rather long line of dialogue, said by Walter to someone.'));
+    const dialogue = cardDialogue(long, new Map([[1, 'את יודעת?']]));
     expect(dialogue.length).toBeLessThanOrEqual(60_000);
-    expect(dialogue.startsWith('1: A rather long line of dialogue, said by someone. [hint: את מוכנה?]')).toBe(true);
+    expect(dialogue.startsWith('1: A rather long line of dialogue, said by Walter to someone. [hint: addressee f]')).toBe(true);
+  });
+  it('sends the card only the lines about people, with what each hint settles', () => {
+    const cues = [cue(1, 1, 'Chemicals.'), cue(2, 2, 'Walter, Junior...'), cue(3, 3, "I don't want him\ndicking you around."), cue(4, 4, 'Okay, see you.'), cue(5, 5, 'Fine.'), cue(6, 6, 'What?')];
+    const hints = new Map([[4, 'אתה בא?'], [5, 'בסדר.']]);
+    expect(cardDialogue(cues, hints, new Map([[6, 'high' as const]]))).toBe("2: Walter, Junior...\n3: I don't want him / dicking you around.\n4: Okay, see you. [hint: addressee m]\n6: What? [voice: high]");
+    // a source in a script the patterns do not read is sent whole
+    expect(cardDialogue([cue(1, 1, 'Привет.'), cue(2, 2, 'Пока.')])).toBe('1: Привет.\n2: Пока.');
+    expect(cardDialogue([cue(1, 1, 'Chemicals.')])).toBe('');
   });
   it('asks once per subtitle and model, and gives nothing on a failure', async () => {
     let calls = 0;
@@ -119,45 +127,59 @@ describe('the show card', () => {
     await showCard(cues, config, {}, { fetch: ok });
     expect(calls).toBe(1);
     const bad = (async () => new Response('busy', { status: 503 })) as unknown as typeof fetch;
-    expect(await showCard([cue(1, 1, 'Other episode.')], config, {}, { fetch: bad })).toBeUndefined();
+    expect(await showCard([cue(1, 1, 'Other episode, Walter.')], config, {}, { fetch: bad })).toBeUndefined();
   });
   it('asks once more after an answer that is not a card', async () => {
     let calls = 0;
     const fetcher = (async () => orText(++calls === 1 ? '{"oops":' : JSON.stringify(CARD))) as unknown as typeof fetch;
-    expect((await showCard([cue(1, 1, 'Retry episode.')], { ...config, model: 'test/retry-card' }, {}, { fetch: fetcher }))!.characters).toHaveLength(5);
+    expect((await showCard([cue(1, 1, 'Retry episode, Walter.')], { ...config, model: 'test/retry-card' }, {}, { fetch: fetcher }))!.characters).toHaveLength(5);
     expect(calls).toBe(2);
     let refused = 0;
     const bad = (async () => { refused++; return new Response('no', { status: 401 }); }) as unknown as typeof fetch;
-    expect(await showCard([cue(1, 1, 'Refused episode.')], { ...config, model: 'test/refused-card' }, {}, { fetch: bad })).toBeUndefined();
+    expect(await showCard([cue(1, 1, 'Refused episode, Walter.')], { ...config, model: 'test/refused-card' }, {}, { fetch: bad })).toBeUndefined();
     expect(refused).toBe(1);
   });
   it('asks again with reasoning on when the model refuses to switch it off', async () => {
     const bodies: any[] = [];
     const fetcher = (async (_u: string, init: RequestInit) => { const body = JSON.parse(String(init.body)); bodies.push(body);
       return body.reasoning?.enabled === false ? Response.json({ error: { message: 'Reasoning is mandatory for this endpoint' } }, { status: 400 }) : orText(JSON.stringify(CARD)); }) as unknown as typeof fetch;
-    const card = await showCard([cue(1, 1, 'Reasoning model.')], { ...config, model: 'test/reasoning-card' }, {}, { fetch: fetcher });
+    const card = await showCard([cue(1, 1, 'Reasoning model, Walter.')], { ...config, model: 'test/reasoning-card' }, {}, { fetch: fetcher });
     expect(card!.characters).toHaveLength(5);
     expect(bodies.map(b => b.reasoning)).toEqual([{ enabled: false }, { effort: 'low' }]);
     // remembered: the next card for that model starts with reasoning on
-    await showCard([cue(1, 1, 'Another episode.')], { ...config, model: 'test/reasoning-card' }, {}, { fetch: fetcher });
+    await showCard([cue(1, 1, 'Another episode, Walter.')], { ...config, model: 'test/reasoning-card' }, {}, { fetch: fetcher });
     expect(bodies[2].reasoning).toEqual({ effort: 'low' });
   });
-  it('service: one card request first, then every batch carries it and the merged cast', async () => {
+  it('service: batch 0 starts without waiting for the card; later batches carry it and the merged cast', async () => {
     const bodies: any[] = [];
+    let releaseCard!: () => void;
+    const cardHeld = new Promise<void>(resolve => { releaseCard = resolve; });
     const fetcher = (async (_u: string, init: RequestInit) => {
       const body = JSON.parse(String(init.body)); bodies.push(body);
-      if (body.messages[0].content.startsWith('You prepare a show card')) return orText(JSON.stringify(CARD));
+      if (body.messages[0].content.startsWith('You prepare a show card')) { await cardHeld; return orText(JSON.stringify(CARD)); }
       const input = JSON.parse(body.messages[1].content);
+      // batch 0 is asked while the card is still being made
+      if (input.cues[0].id === 1) setTimeout(releaseCard, 0);
       return orText(JSON.stringify({ translations: input.cues.map((c: any) => ({ id: c.id, text: 'هي خطيبتي' })) }));
     }) as unknown as typeof fetch;
+    const subtitle = Array.from({ length: 200 }, (_, i) => `${i + 1}\n00:${String(Math.floor(i * 3 / 60)).padStart(2, '0')}:${String(i * 3 % 60).padStart(2, '0')},000 --> 00:${String(Math.floor(i * 3 / 60)).padStart(2, '0')}:${String(i * 3 % 60).padStart(2, '0')},900\nKamilla is my fiancée, line ${i + 1}.\n`).join('\n');
     const service = new AITranslationService({ cacheDir: await mkdtemp(join(tmpdir(), 'card-service-')), fetch: fetcher, sleep: async () => {}, showCard: true });
-    await service.translate({ subtitle: '1\n00:00:01,000 --> 00:00:02,000\nKamilla is my fiancée.\n', config: { ...config, model: 'test/card-service' }, scope: 's', characters: 'Mikhail (m)' });
-    expect(bodies).toHaveLength(2);
-    expect(bodies[0].messages[0].content).toMatch(/^You prepare a show card/);
-    const input = JSON.parse(bodies[1].messages[1].content);
-    expect(input.context.show).toContain('Kamilla Akhmedova');
-    expect(input.context.characters).toBe('Mikhail (m), Kamilla Akhmedova (f), Martha (m)');
-    expect(input.context.names).toEqual(['Kamilla → كاميلا']);
+    await service.translate({ subtitle, config: { ...config, model: 'test/card-service' }, scope: 's', characters: 'Mikhail (m)' });
+    const batches = bodies.filter(b => !b.messages[0].content.startsWith('You prepare a show card')).map(b => JSON.parse(b.messages[1].content));
+    expect(bodies.filter(b => b.messages[0].content.startsWith('You prepare a show card'))).toHaveLength(1);
+    expect(batches).toHaveLength(2);
+    expect(batches[0].context.show).toBeUndefined();
+    expect(batches[0].context.characters).toBe('Mikhail (m)');
+    expect(batches[1].context.show).toContain('Kamilla Akhmedova');
+    expect(batches[1].context.characters).toBe('Mikhail (m), Kamilla Akhmedova (f), Martha (m)');
+    expect(batches[1].context.names).toEqual(['Kamilla → كاميلا']);
+  });
+  it('service: no card for a job of one batch', async () => {
+    const bodies: any[] = [];
+    const fetcher = (async (_u: string, init: RequestInit) => { const body = JSON.parse(String(init.body)); bodies.push(body); const input = JSON.parse(body.messages[1].content); return orText(JSON.stringify({ translations: input.cues.map((c: any) => ({ id: c.id, text: 'هي خطيبتي' })) })); }) as unknown as typeof fetch;
+    const service = new AITranslationService({ cacheDir: await mkdtemp(join(tmpdir(), 'card-one-')), fetch: fetcher, sleep: async () => {}, showCard: true });
+    await service.translate({ subtitle: '1\n00:00:01,000 --> 00:00:02,000\nKamilla is my fiancée.\n', config: { ...config, model: 'test/card-one' }, scope: 's' });
+    expect(bodies).toHaveLength(1);
   });
   it('service: no card for a target other than Arabic', async () => {
     let calls = 0;

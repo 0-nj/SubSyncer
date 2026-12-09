@@ -449,16 +449,26 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
     const flag = conversationFlips(cues.slice(i - 1, i + 1), near).get(cue.id);
     return flag ? [flag] : [];
   };
-  const problemsOf = (cue: AICue, text: string, gender = acceptedGender.get(cue.id)) => qualityOptions ? [...arabicProblems(cue.text, text, { ...qualityOptions, gender, voice: cue.voice }), ...(text.trim() ? flipOf(cue, gender) : [])] : [];
+  // Flips are only logged since 2026-12-09: their repairs fixed none of five in Breaking Bad 1x01 and cost a request.
+  const problemsOf = (cue: AICue, text: string, gender = acceptedGender.get(cue.id)) => qualityOptions ? arabicProblems(cue.text, text, { ...qualityOptions, gender, voice: cue.voice, hint: cue.hint }) : [];
   let qualityCheck = !!qualityOptions, repairingQuality = false, qualityRetried = false;
   const qualityIssues = new Map<number, string[]>();
   const startQuality = (): boolean => {
     if (!qualityCheck || !qualityOptions) return false;
     qualityCheck = false;
-    for (const cue of cues) { const problems = problemsOf(cue, accepted.get(cue.id) ?? ''); if (problems.length) qualityIssues.set(cue.id, problems); }
+    let flips = 0;
+    for (const cue of cues) { const problems = problemsOf(cue, accepted.get(cue.id) ?? ''); if (problems.length) qualityIssues.set(cue.id, problems); if ((accepted.get(cue.id) ?? '').trim() && flipOf(cue, acceptedGender.get(cue.id)).length) flips++; }
+    if (flips) console.log(JSON.stringify({ event: 'ai_conversation_flips', cues: flips }));
     if (!qualityIssues.size) return false;
     activeCues = cues.filter(cue => qualityIssues.has(cue.id)); repairingQuality = true; repairingLeftovers = 0; repairingOmissions = false;
     return true;
+  };
+  // A repair sees five lines either side of each cue it asks for, not the whole batch again (2026-12-09: whole batches
+  // doubled the input tokens of a job).
+  const nearby = (wanted: AICue[]) => {
+    const at = new Map(cues.map((cue, i) => [cue.id, i])), keep = new Set<number>();
+    for (const cue of wanted) { const i = at.get(cue.id) ?? -1; if (i < 0) continue; for (let j = Math.max(0, i - 5); j <= Math.min(cues.length - 1, i + 5); j++) keep.add(j); }
+    return [...keep].sort((a, b) => a - b).map(i => ({ id: cues[i]!.id, text: cues[i]!.text }));
   };
   for (let attempt = 0; ; attempt++) {
     if(Date.now()>=(options.deadlineAt??Infinity)){
@@ -484,7 +494,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
     try {
       const repairPrompt = prompt + '\nRepair the requested cue IDs from their original source text. Your previous response left them out, repeated them, put another cue\'s text under their ID, used empty text without a valid SDH omission marker, or an invalid skip field. Translate every spoken line into the target language. For a cue containing ONLY accessibility annotations, return {"id":ID,"text":"","skip":"sdh"}; for a cue that is only an ad or subtitle credit, {"id":ID,"text":"","skip":"ad"}. For dialogue, return {"id":ID,"text":"translated dialogue"} without any skip field. Never omit dialogue to fix a formatting error. sourceContext is reference only; return results only for cues.';
       const leftoverPrompt = prompt + `\nYour previous response left the requested cue IDs untranslated, still in the source language. Translate each of them fully into ${config.targetLanguage} now. Keep only proper names, brands and acronyms as they are. sourceContext is reference only; return results only for cues.`;
-      const repairInput = JSON.stringify({ context, sourceContext: cues.map(({id,text})=>({id,text})), cues: cueInput(activeCues), ...(repairingQuality ? { fix: activeCues.map(cue => ({ id: cue.id, previous: accepted.get(cue.id) ?? '', problem: (qualityIssues.get(cue.id) ?? []).join('; ') })) } : {}) });
+      const repairInput = JSON.stringify({ context, sourceContext: nearby(activeCues), cues: cueInput(activeCues), ...(repairingQuality ? { fix: activeCues.map(cue => ({ id: cue.id, previous: accepted.get(cue.id) ?? '', problem: (qualityIssues.get(cue.id) ?? []).join('; ') })) } : {}) });
       const qualityPrompt = prompt + `\nYour previous translation of the requested cue IDs has a problem, named for each cue in fix (its previous text and the problem). Translate each of these cues again from its source text and fix that problem; keep what was already right. sourceContext is reference only; return results only for cues.`;
       const fixPrompt = repairingQuality ? qualityPrompt : repairingLeftovers ? leftoverPrompt : repairPrompt;
       const requestBody = repairingOmissions || repairingLeftovers || repairingQuality ? (gemini ? {

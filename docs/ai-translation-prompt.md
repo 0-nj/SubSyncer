@@ -8,9 +8,9 @@ Current version: `subsyncer-dialogue-only-json-v8-show-card`. Changes after the 
 
 ## v8 additions (2026-12-09, second round)
 
-- **Speaker map.** The show card also returns `speakers` ("id:S>A;…", numbers into its people list); each cue then carries `who` ("Martha (f) → Aaron (m)"). The prompt treats it as a careful guess that the line's words, a hint or a voice outrank. The card may use up to 8192 output tokens and 60 s.
+- **Speaker map.** The show card also returns `speakers` ("id:S>A;…", numbers into its people list); each cue then carries `who` ("Martha (f) → Aaron (m)"). The prompt treats it as a careful guess that the line's words, a hint or a voice outrank. The card may use up to 4096 output tokens and 60 s.
 - **Voice** (self-hosted, `VOICE_GENDER=true`): `src/video-sync/voice-pitch.ts` decodes the whole audio to 8 kHz and finds the pitch every 20 ms; `src/ai/voice.ts` lines the subtitle up (±60 s, 25/23.976 fps) and calls single-speaker lines `low` (<150 Hz) or `high` (>180 Hz). The cue carries `voice`; the quality pass flags a high voice speaking as a man and a low one as a woman.
-- **Conversation flips.** In the quality pass, a line said within 1.5 s of the one before must keep its "g" (same speaker) or reverse it (the reply); anything else ("m>f" then "m>m") is re-asked.
+- **Conversation flips.** A line said within 1.5 s of the one before should keep its "g" (same speaker) or reverse it (the reply). Since 2026-12-09 these are only counted in the log (`ai_conversation_flips`): their repairs fixed none of five in Breaking Bad 1x01.
 - **Two hint files.** Lines the first aligned hint file misses are filled from the next aligned file.
 - **Card is background only**: the prompt forbids adding card words to a line (Haiku added descriptions after the card came in). **Titles**: "Miss/Mrs/Mr Name" must have آنسة/السيدة/السيد in the Arabic.
 
@@ -38,3 +38,10 @@ The response remains a JSON object with one nonempty translation per cue ID. The
 AI_PROMPT_VERSION changes to subsyncer-context-json-v3, separating new generation cache keys and checkpoints from earlier prompt results. Existing downloadable artifacts remain available. Batch sizes, models, temperatures and quotas are unchanged.
 
 Gemini and OpenRouter request/response tests verify the prompt, translation-only schema, escaped line breaks, exact timing and cue completeness without making paid API calls.
+
+## Cost cuts (2026-12-09)
+
+- **Slim card.** The card reads only the lines that tell about people: a name (a capitalised word inside a sentence), a pronoun, title or family word, a hint verb form or a voice. Hints reach it as what they settle (`[hint: addressee f]`), not as text. Sources in a script these patterns do not read are sent whole. Short answer asked for (evidence one id and four words, roles of five words, 6 relationships, 4 notes).
+- **Card in parallel.** Batch 0 starts with the card request and does without it; the later batches wait for it. A job of one batch makes no card.
+- **Short repair context.** Every repair sends five lines either side of each cue it asks for as `sourceContext`, not the whole batch.
+- **Hint check by rule** (`src/ai/hint-gender.ts`). Forms that cannot mean anything else: Hebrew אתה (you, a man) and את + a word ending ת (you, a woman; not before ה); Polish -łeś/-łaś, -łem/-łam; Russian/Ukrainian ты/ти/я next to -л/-в or -ла; Croatian/Serbian si/sam next to -ao/-io/-eo/-uo/-ro or -la (not in Czech text, where si is "for oneself"); Czech jsi/jsem next to -l or -la. A hint that contradicts the model's "g", or its "you" ending when it gave no "g", sends the line to the quality repair.
