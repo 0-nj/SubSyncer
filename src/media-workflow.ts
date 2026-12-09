@@ -143,22 +143,27 @@ export class MediaWorkflow {
  private async load(source:Source){if(!this.resolve(source.owner)||source.expires<Date.now())throw Error('Search again to refresh subtitle results');return source.body??=await this.ai.sourceContent(source.raw.url,source.config);}
  /** A Spanish, Portuguese, Russian or Polish subtitle of the title (in that order), for the AI's gender and number hints
   *  (ai/oracle.ts). One search across those languages, first human file that downloads; nothing on any failure. */
- private async oracleSource(config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras}):Promise<{language:string;subtitle:string}|undefined>{
+ // Hint files for AI gender hints, in ORACLE_LANGUAGES order (Hebrew first). Up to two files per language and five in all;
+ // the AI service uses the first one that lines up with the source, so a file of another release just moves on.
+ private async oracleSource(config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras}):Promise<Array<{language:string;subtitle:string}>|undefined>{
   const deadline=Date.now()+20000,extras=target.extras??{};
-  const c={...config,ai:undefined,langPref:expandLangs([...ORACLE_LANGUAGES]),dropOtherLangs:true,communityToken:undefined as undefined,subtitlecat:false,maxResults:12,searchDeadlineMs:12000};
+  const c={...config,ai:undefined,langPref:expandLangs([...ORACLE_LANGUAGES]),dropOtherLangs:true,communityToken:undefined as undefined,subtitlecat:false,maxResults:20,searchDeadlineMs:12000};
   const params=Object.entries(extras).filter(([,value])=>value!==undefined).map(([key,value])=>encodeURIComponent(key)+'='+encodeURIComponent(String(value))).join('&');
   const path='/subtitles/'+target.type+'/'+target.mediaId+(params?'/'+params:'')+'.json';
   const [merged,direct]=await this.searchSources(c,target.type,target.mediaId,extras,path,Date.now()+12000);
   const rank=(lang:string)=>ORACLE_LANGUAGES.indexOf(canonicalLanguage(lang) as typeof ORACLE_LANGUAGES[number]);
-  const rows=[...direct.subtitles,...merged.subtitles].filter(s=>rank(s.lang)>=0&&!s.machineTranslated).sort((a,b)=>rank(a.lang)-rank(b.lang));
-  for(const row of rows.slice(0,3)){
+  const seen=new Set<string>(),perLanguage=new Map<number,number>();
+  const rows=[...direct.subtitles,...merged.subtitles].filter(s=>rank(s.lang)>=0&&!s.machineTranslated&&!seen.has(s.url)&&!!seen.add(s.url)).sort((a,b)=>rank(a.lang)-rank(b.lang))
+   .filter(s=>{const r=rank(s.lang),n=perLanguage.get(r)??0;perLanguage.set(r,n+1);return n<2;}).slice(0,5);
+  const out:Array<{language:string;subtitle:string}>=[];
+  for(const row of rows){
    if(Date.now()>=deadline)break;
    const body=await beforeDeadline(this.ai.sourceContent(row.url,c).catch(()=>null),Math.min(deadline,Date.now()+8000),()=>null);
    if(body===null)continue;
-   try{const subtitle=normalizeSubtitle(body);if(parseAISubtitles(subtitle).length>=10){console.log(JSON.stringify({event:'ai_oracle_source',mediaId:target.mediaId,language:canonicalLanguage(row.lang)}));return {language:canonicalLanguage(row.lang),subtitle};}}catch{}
+   try{const subtitle=normalizeSubtitle(body);if(parseAISubtitles(subtitle).length>=10)out.push({language:canonicalLanguage(row.lang),subtitle});}catch{}
   }
-  console.log(JSON.stringify({event:'ai_oracle_source',mediaId:target.mediaId,language:null,rows:rows.length}));
-  return undefined;
+  console.log(JSON.stringify({event:'ai_oracle_source',mediaId:target.mediaId,languages:out.map(o=>o.language),rows:rows.length}));
+  return out.length?out:undefined;
  }
  private searchSources(config:Config,type:string,id:string,extras:RequestExtras,path:string,deadline:number){
   return Promise.all([

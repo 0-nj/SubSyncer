@@ -7,7 +7,7 @@ import type { AICue } from './subtitles.js';
 import { adMemory } from '../shift/ad-memory.js';
 import { compatibleFetch, compatibleParamFix, localAIAllowed, normalizeCompatibleBaseUrl, openAIReasoningModel, type CompatibleFix } from '../ai-compatible.js';
 
-export const AI_PROMPT_VERSION = 'subsyncer-dialogue-only-json-v7-src-gender';
+export const AI_PROMPT_VERSION = 'subsyncer-dialogue-only-json-v8-show-card';
 export class AIProviderError extends Error {
   constructor(message: string, readonly status?: number, readonly retryAt?:number, /** a per-day quota (Gemini names it) */ readonly daily=false,
     /** What the provider's error body blames: the key (invalid, expired, refused) or the model (unknown, no access). */ readonly kind?:'key'|'model') { super(message); this.name = 'AIProviderError'; }
@@ -28,7 +28,7 @@ const slowUntil = new Map<string, number>();
  *  start with the low-reasoning body instead of paying a refused round trip each time. Kept a day. */
 const REASONING_REQUIRED_MS = 24 * 3600_000;
 const reasoningRequired = new Map<string, number>();
-const needsReasoning = (provider: string, model: string) => (reasoningRequired.get(provider + '\n' + model) ?? 0) > Date.now();
+export const needsReasoning = (provider: string, model: string) => (reasoningRequired.get(provider + '\n' + model) ?? 0) > Date.now();
 /** Part of an answer was unusable: missing, duplicated or unmarked empty cues. The good cues are kept and only the
  *  rest is asked for again; after the retries the service splits the batch (smaller requests answer cleanly). */
 export class AIOmissionError extends AIProviderError {
@@ -73,7 +73,8 @@ export interface AIProviderOptions {
   retries?: number;
   context?:{title?:string;/** "Name (m), Name (f)" from the cast list (see characters.ts). */characters?:string;before?:AICue[];after?:AICue[];
     /** Film terms used in this batch, with their right and wrong Arabic (terms/genre-terms.ts). */terms?:string[];
-    /** Name spellings from earlier episodes of the show: "Walter → والتر" (names.ts). */names?:string[]};
+    /** Name spellings from earlier episodes of the show: "Walter → والتر" (names.ts). */names?:string[];
+    /** The show card from reading the whole episode first (show-card.ts). */show?:string};
   /** Arabic quality pass: the batch's terms (for word-for-word renderings); unset = no quality pass. */
   quality?:{terms:Term[]};
   /** One job's key knowledge shared by its batches: keys the provider refused and per-day quotas used up ("model\nkey"). */
@@ -86,7 +87,9 @@ export interface AIProviderOptions {
 }
 /** Neighbouring dialogue is reference only: bounded per cue and in total. */
 export const CONTEXT_CUE_CHARACTERS = 300;
-export const CONTEXT_TOTAL_BYTES = 4000;
+export const CONTEXT_TOTAL_BYTES = 6000;
+/** context.show, the show card (show-card.ts), in characters. */
+export const CONTEXT_SHOW_CHARACTERS = 1500;
 /** Output budget per request, well below the 16384-token ceiling requested from providers. */
 export const MAX_OUTPUT_TOKENS = 16384;
 /** OpenRouter reserves credit for max_tokens up front: ask for what the batch can need, not the ceiling. */
@@ -144,7 +147,7 @@ export function geminiThinkingConfig(model: string): Record<string, unknown> | u
 function boundedContext(context: AIProviderOptions['context']) {
   if (!context) return undefined;
   const trim = (cues?: AICue[]) => cues?.map(({ id, text }) => ({ id, text: text.length > CONTEXT_CUE_CHARACTERS ? text.slice(0, CONTEXT_CUE_CHARACTERS) + '…' : text }));
-  const result = { ...(context.title ? { title: context.title.slice(0, 300) } : {}), ...(context.characters ? { characters: context.characters.slice(0, 800) } : {}), ...(context.terms?.length ? { terms: context.terms.slice(0, 20).map(t => t.slice(0, 220)) } : {}), ...(context.names?.length ? { names: context.names.slice(0, 40).map(n => n.slice(0, 80)) } : {}), before: trim(context.before) ?? [], after: trim(context.after) ?? [] };
+  const result = { ...(context.title ? { title: context.title.slice(0, 300) } : {}), ...(context.characters ? { characters: context.characters.slice(0, 800) } : {}), ...(context.show ? { show: context.show.slice(0, CONTEXT_SHOW_CHARACTERS) } : {}), ...(context.terms?.length ? { terms: context.terms.slice(0, 20).map(t => t.slice(0, 220)) } : {}), ...(context.names?.length ? { names: context.names.slice(0, 40).map(n => n.slice(0, 80)) } : {}), before: trim(context.before) ?? [], after: trim(context.after) ?? [] };
   // Drop the cues furthest from the batch first until the context fits.
   while (Buffer.byteLength(JSON.stringify(result)) > CONTEXT_TOTAL_BYTES && (result.before.length || result.after.length)) {
     if (result.before.length >= result.after.length) result.before.shift(); else result.after.pop();
@@ -184,7 +187,7 @@ async function boundedBody(response: Response): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function outputText(data: any, provider: AIConfig['provider']): string {
+export function outputText(data: any, provider: AIConfig['provider']): string {
   if (provider === 'gemini') {
     const candidate = data?.candidates?.[0];
     if (candidate?.finishReason === 'MAX_TOKENS') throw new AITruncatedError();
@@ -335,7 +338,7 @@ ${arabicStyle}- Diacritics: none, except one mark on a word-final ت or ك where
 - Acronyms and abbreviations are written in Arabic too, never in Latin letters: by meaning when Arabic viewers know it that way (CIA = المخابرات الأمريكية، FBI = المباحث الفيدرالية، TV = التلفاز), otherwise spelled out in Arabic letters (MI6 = إم آي 6).
 ${arabicInterjections}- context.terms, when present, explains film and TV terms used in these cues: translate that sense with one of the Arabic renderings given after →, never with the words after "not:".
 - context.names, when present, gives the spelling already used for these names in earlier episodes: write each name exactly that way.
-- A cue may carry "hint": the same moment in a Spanish, Portuguese, Russian or Polish subtitle. Use it only to tell the gender and number of the speaker and of whoever is addressed (lista / listo, ustedes, знала / знал, zrobiłaś / zrobiłeś); take the meaning from text and never translate the hint.
+- A cue may carry "hint": the same moment in a Hebrew, Polish, Russian, Ukrainian, Croatian, Serbian or Czech subtitle made by someone who watched the video. These languages mark gender where English does not, so use the hint only to tell the gender and number of the speaker and of whoever is addressed: Hebrew "you" and present tense (את / אתה, יודעת / יודע, אתן / אתם), Slavic past tense (zrobiłaś / zrobiłeś, знала / знал, rekla / rekao, udělala / udělal). Take the meaning from text and never translate the hint.
 - When one sentence runs across two cues, keep its key word or reveal (a name, the surprise) in the later cue; do not move it earlier.
 ` : '';
   // Arabic: the model states whom each gendered line is between, which the quality pass checks against the cast (arabic-qa.ts).
@@ -353,7 +356,8 @@ Translation rules:
 - Keep subtitles short and readable without omitting essential meaning or adding information.
 - Use nearby dialogue to resolve implied subjects, pronouns, and grammatical gender only when supported by context, especially when translating into Arabic.
 - A line may start with a speaker label in capitals, such as "JOHN:" or "NURSE:" (captions for the deaf). It names who says that line: use it to choose the gender and number forms for the speaker and, with the replies and names around it, for whoever is addressed. Never write the label in the translation.
-- context.characters, when present, lists named characters with their gender (m/f) from the cast list. Use it for a person named in a line or called by name (a first name, surname or nickname may stand for the full name). It does not tell who speaks a line, and anyone not listed has unknown gender.
+- context.characters, when present, lists named characters with their gender (m/f) from the cast list. Use it for a person named in a line or called by name (a first name, surname or nickname may stand for the full name). It does not tell who speaks a line. For anyone not listed, tell the gender from the lines and the name: pronouns (he/she), titles (Mr./Mrs./Miss, sir/ma'am), how others address them, a clearly gendered first name (Kamilla, Maria, John) or surname form (Akhmedova, Ivanova, Petrov; -ova/-eva/-ina are women). Treat the gender as unknown only when none of these settles it.
+- context.show, when present, is a show card made by reading the whole episode before translation: each person with gender and how sure (high, medium), their role, relationships and notes. Use it to tell gender and who is who; context.characters wins where they differ, and the card does not tell who speaks a given line.
 - Before a line with "you", an order, or the speaker talking about themselves, decide who speaks, who is addressed, their gender and how many (one, two or a group). Whoever answers on the next line (by label or by name) is usually the person the line was said to; a name called in the line is the person addressed. Do not assume the speaker addresses whoever spoke last.
 - Titles and forms of address show gender: Mr./Mrs./Miss/Ms., sir, ma'am, madam, lady, son, girl, brother, sister, husband, wife.
 - Once the lines show a person's gender, keep it for that person in every later line of the batch.

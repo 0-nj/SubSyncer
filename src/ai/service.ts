@@ -11,19 +11,24 @@ import { parseAISubtitles, renderAISrt, sha256, timingHash, type AICue } from '.
 import type { AIArtifact, AIConfig, AILatestPage, AILatestQuery, AIMetadata, AITranslateRequest } from './types.js';
 import { balanceLines, persianLetters } from './arabic-qa.js';
 import { learnNames, nameWords, namesIn, showOf, ShowNames } from './names.js';
-import { oracleHints } from './oracle.js';
+import { pickOracle } from './oracle.js';
+import { cardText, mergeCharacters, mergeNames, showCard } from './show-card.js';
 import { shiftedRanges } from './alignment.js';
 import { termHint, termPacksFor, termsFor, termsInCues, type Term } from './terms/genre-terms.js';
 
 /** What a job adds to each batch's prompt besides the title and cast: film terms, name spellings, oracle hints. */
-type JobContext = { title?: string; characters?: string; terms?: Term[]; names?: Record<string, string>; hints?: Map<number, string> };
+type JobContext = { title?: string; characters?: string; terms?: Term[]; names?: Record<string, string>; hints?: Map<number, string>; show?: string };
 /** AI Arabic lines: Persian letters fixed and long lines split in two (arabic-qa.ts); other languages unchanged. */
 const finishLine = (config: AIConfig, text: string) => /^ar(?:-|$)/i.test(config.targetLanguage) && text ? balanceLines(persianLetters(text)) : text;
 /** A cue that is only a sound description is dropped even when the model translated it (Haiku kept all 72, 2026-12-08). */
 const finishCue = (config: AIConfig, source: AICue, text: string) => soundOnlyCue(source.text) ? '' : finishLine(config, text);
 export type { AIArtifact, AIConfig, AITranslateRequest, AILatestPage, AILatestQuery, AIMetadata, AIProvider } from './types.js';
 
-export interface AIServiceOptions extends AICacheOptions, AIProviderOptions {}
+export interface AIServiceOptions extends AICacheOptions, AIProviderOptions {
+  /** Pass 0 show card for Arabic jobs (show-card.ts). On by default; a service given its own fetch (tests, tools)
+   *  asks for it only when this is true, so canned provider answers are not spent on it. */
+  showCard?: boolean;
+}
 function metadata(raw: AIMetadata | undefined, apiKeys: string[]): AIMetadata {
   const result: AIMetadata = {};
   for (const name of ['title', 'mediaId', 'release', 'source'] as const) {
@@ -114,7 +119,7 @@ export class AITranslationService {
   private async translateSplitting(batch: AICue[], cues: AICue[], config: AIConfig, title: JobContext, deadline: number, depth = 0, job: Pick<AIProviderOptions,'keyState'|'onModel'> = {}): Promise<string[]> {
     const start = batch[0]!.id - 1, before = cues.slice(Math.max(0, start - 6), start), after = cues.slice(start + batch.length, start + batch.length + 6);
     const found = termsInCues(title.terms ?? [], batch, [...before, ...after]), names = title.names ? namesIn(title.names, batch) : [];
-    const context = { title: title.title, characters: title.characters, before, after, ...(found.length ? { terms: found.map(f => termHint(f.term)) } : {}), ...(names.length ? { names } : {}) };
+    const context = { title: title.title, characters: title.characters, ...(title.show ? { show: title.show } : {}), before, after, ...(found.length ? { terms: found.map(f => termHint(f.term)) } : {}), ...(names.length ? { names } : {}) };
     const sent = title.hints?.size ? batch.map(cue => title.hints!.has(cue.id) ? { ...cue, hint: title.hints!.get(cue.id)! } : cue) : batch;
     // A batch that would not be split on an omission accepts a few unusable cues instead of failing the job.
     const splits = (length: number) => length >= 8 && depth < 2;
@@ -170,8 +175,11 @@ export class AITranslationService {
     // Film terms (by genre), name spellings from earlier episodes and oracle hints: Arabic only, each optional.
     const arabicTarget = /^ar(?:-|$)/i.test(config.targetLanguage), show = showOf(meta.mediaId, meta.mediaType);
     let hints: Map<number, string> | undefined;
-    if (arabicTarget && request.oracle?.subtitle) try { hints = oracleHints(cues, parseAISubtitles(normalizeSubtitle(request.oracle.subtitle))); } catch { hints = undefined; }
-    if (request.oracle) console.log(JSON.stringify({ event: 'ai_oracle_hints', mediaId: meta.mediaId, language: request.oracle.language, cues: hints?.size ?? 0 }));
+    // Hint files in ORACLE_LANGUAGES order: the first that lines up with this source; none that does, no hints.
+    const oracles = request.oracle ? (Array.isArray(request.oracle) ? request.oracle : [request.oracle]).filter(o => typeof o?.subtitle === 'string').slice(0, 8) : [];
+    const picked = arabicTarget && oracles.length ? pickOracle(cues, oracles, text => parseAISubtitles(normalizeSubtitle(text))) : undefined;
+    if (picked?.hints.size) hints = picked.hints;
+    if (picked) console.log(JSON.stringify({ event: 'ai_oracle_hints', mediaId: meta.mediaId, language: picked.language || null, tried: picked.tried, cues: hints?.size ?? 0 }));
     const jobContext: JobContext = { title: request.metadata?.title, characters: request.characters,
       ...(arabicTarget ? { terms: termsFor(termPacksFor(request.titleFacts), request.titleFacts) } : {}),
       ...(show ? { names: this.names.get(show, config.targetLanguage) } : {}), ...(hints?.size ? { hints } : {}) };
@@ -206,6 +214,16 @@ export class AITranslationService {
       const scope=sha256(request.scope);checkpoint.chargedScopes??=[];
       if(request.beforeGenerate&&!checkpoint.chargedScopes.includes(scope)){await request.beforeGenerate();checkpoint.chargedScopes.push(scope);checkpoints.put(checkpointKey,checkpoint);}
       const chunks = batches(cues);
+      // Pass 0 (Arabic): the model reads the whole episode once and the show card joins every batch's context.
+      if (arabicTarget && (this.options.showCard ?? !this.options.fetch) && chunks.some((_, index) => !checkpoint.completed[String(index)])) {
+        const card = await showCard(cues, config, { title: request.metadata?.title, characters: request.characters, hints }, { fetch: this.options.fetch, deadlineAt: Math.min(deadline, Date.now() + 30000) }).catch(() => undefined);
+        if (card) {
+          const show = cardText(card), characters = mergeCharacters(jobContext.characters, card);
+          if (show) jobContext.show = show;
+          if (characters) jobContext.characters = characters;
+          jobContext.names = mergeNames(jobContext.names, card);
+        }
+      }
       // Keys refused or out of daily quota stay known to every batch of this job; record the model each batch really used.
       const keyState = { bad: new Set<string>(), daily: new Set<string>() };
       let next = 0;
@@ -246,7 +264,7 @@ export class AITranslationService {
       const checked = parseAISubtitles(srt);
       if (checked.length !== expected.length || timingHash(checked) !== timingHash(expected)) throw Error('Translated subtitle failed completeness validation');
       // Name spellings this episode used, for the show's next episodes (first spelling wins).
-      if (show && request.characters && !config.dialect) try { this.names.remember(show, config.targetLanguage, learnNames(nameWords(request.characters), expected, output.map(cue => cue.text))); } catch { /* best effort */ }
+      if (show && jobContext.characters && !config.dialect) try { this.names.remember(show, config.targetLanguage, learnNames(nameWords(jobContext.characters), expected, output.map(cue => cue.text))); } catch { /* best effort */ }
       let isPublic = publish;
       if (isPublic) {
         const rejected = publicRejection(srt, expected, config.targetLanguage) ?? (underCap() ? undefined : 'owner_cap');

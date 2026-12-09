@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 
 export const MAX_SUBTITLE_BYTES = 2_000_000;
 export const MAX_CUES = 12_000;
-export interface AICue { id: number; start: number; end: number; text: string; /** Same moment in a Spanish/Portuguese/Russian/Polish subtitle (gender and number only; see oracle.ts). Never stored. */ hint?: string }
+export interface AICue { id: number; start: number; end: number; text: string; /** Same moment in a Hebrew/Polish/Russian/Ukrainian/Croatian/Serbian/Czech subtitle (gender and number only; see oracle.ts). Never stored. */ hint?: string }
 export const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 function time(value: string): number {

@@ -272,8 +272,8 @@ export class AISubtitleHTTP {
   }
   private queueResolver?: (config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras})=>Promise<QueueSource>;
   /** Finds a Spanish/Portuguese/Russian/Polish subtitle of the title for gender hints (media-workflow.ts); optional. */
-  private oracleResolver?: (config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras})=>Promise<{language:string;subtitle:string}|undefined>;
-  setOracleResolver(resolver:(config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras})=>Promise<{language:string;subtitle:string}|undefined>){this.oracleResolver=resolver;}
+  private oracleResolver?: (config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras})=>Promise<Array<{language:string;subtitle:string}>|{language:string;subtitle:string}|undefined>;
+  setOracleResolver(resolver:(config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras})=>Promise<Array<{language:string;subtitle:string}>|{language:string;subtitle:string}|undefined>){this.oracleResolver=resolver;}
   setQueueResolver(resolver:(config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras})=>Promise<QueueSource>){this.queueResolver=resolver;}
   /** Run the search resolver and record whether its subtitle came from a server-side provider. */
   private async resolveQueued(job:Job|undefined,config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras}):Promise<string>{

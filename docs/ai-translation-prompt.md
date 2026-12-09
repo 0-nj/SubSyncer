@@ -1,6 +1,14 @@
+# Translation prompt v8
+
+Current version: `subsyncer-dialogue-only-json-v8-show-card`. Changes after the 2026-12-09 English-vs-Spanish re-run on the same episode, where most remaining errors were gender:
+
+- **Pass 0, the show card** (`src/ai/show-card.ts`). Before an Arabic job translates, the user's own model reads the whole episode once (lines as `id: text`, with hint lines) and returns each person's gender with how sure (`high` when the lines settle it, `medium` from the name alone) and the evidence, their role, relationships and notes. Every batch gets it as `context.show` (at most 1500 characters); people the TMDB cast list lacks join `context.characters` only when `high`, and their Arabic spellings join the name list unless an earlier episode already fixed one. The cast list wins over the card. One request, 30 s at most, kept 24 h per subtitle and model; any failure means no card. A `low` guess is shown as unknown.
+- **Gender from names.** The prompt no longer says that anyone outside the cast list has unknown gender: pronouns, titles, how others address someone, a clearly gendered first name (Kamilla) or a surname form (Akhmedova; -ova/-eva/-ina are women) settle it; unknown only when none does.
+- **Hint languages** (`src/ai/oracle.ts`): Hebrew, then Polish, Russian, Ukrainian, Croatian, Serbian, Czech. Hebrew marks gender in almost every "you" and in the present tense; the Slavic languages in the past tense. Spanish and Portuguese (adjectives only, and pro-drop) are no longer asked for. Up to five files (two per language) are fetched; the first that lines up with the source and gives hints for at least a tenth of the personal lines is used; none that does, no hints. `ai_oracle_hints` logs the language used and the ones tried.
+
 # Translation prompt v7
 
-Current version: `subsyncer-dialogue-only-json-v7-src-gender` (`AI_PROMPT_VERSION` in `src/ai/provider.ts`). These changes follow a 2026-12-08 comparison of five models on one 660-line episode.
+Version `subsyncer-dialogue-only-json-v7-src-gender` (`AI_PROMPT_VERSION` in `src/ai/provider.ts`). These changes follow a 2026-12-08 comparison of five models on one 660-line episode.
 
 - **`src` on every row.** Each row repeats the first word of its cue's source text. A row whose `src` is not in its own cue but starts a cue up to three lines away is treated as another line's text under the wrong ID. Only those rows are asked for again, and the batch is split if they keep coming back wrong. A missing or translated `src` is not held against a row. Log event: `ai_misplaced_cues`.
 - **Lines one place off with `src` right.** A model can copy each `src` correctly next to its ID while its text slides by one; GLM 5.3 Flash did this for about 110 lines of a Spanish source on 2026-12-09. After each batch, `shiftedRanges` in `src/ai/alignment.ts` compares translation lengths with source lengths over windows of 10 cues. A stretch that fits the neighbouring cue far better than its own is translated again on its own, and the new lines are kept only if they fit better. On ten real 600-line files it flagged only that stretch. Log event: `ai_shifted_lines`.

@@ -35,8 +35,9 @@ export interface AITranslateRequest {
   characters?: string;
   /** TMDB genres, year and anime flag: which film-term packs the prompt draws on (terms/genre-terms.ts). */
   titleFacts?: import('./terms/genre-terms.js').TitleFacts;
-  /** A Spanish/Portuguese/Russian/Polish subtitle of the same title for gender and number hints (oracle.ts); never stored. */
-  oracle?: { language: string; subtitle: string };
+  /** Subtitles of the same title in ORACLE_LANGUAGES order for gender and number hints (oracle.ts): the first that lines
+   *  up is used. One object is taken as a list of one. Never stored. */
+  oracle?: { language: string; subtitle: string } | Array<{ language: string; subtitle: string }>;
   /** Publish to the shared catalog (trusted sources only); the filter or per-owner cap can still keep it private. */
   sharePublic?: boolean;
   beforeGenerate?: () => void | Promise<void>;

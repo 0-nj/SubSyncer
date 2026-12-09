@@ -2,13 +2,16 @@ import type { AICue } from './subtitles.js';
 import { RATE_CANDIDATES } from '../verify/cues.js';
 
 /**
- * Gender and number hints from a second subtitle (Spanish, Portuguese, Russian or Polish), after AMS Localization's
- * dual_source_matcher idea (MIT): those languages mark what English hides ("estás lista" = you, a woman; "ustedes" =
- * you, several). The other file is usually another release, so its timing is first matched to the source's by the
+ * Gender and number hints from a second subtitle, after AMS Localization's dual_source_matcher idea (MIT). Its maker
+ * watched the video, and these languages mark in the verb or pronoun what English hides, as Arabic does: Hebrew in
+ * almost every "you" (אתה / את) and in the present tense (יודע / יודעת); Polish, Russian, Ukrainian, Croatian, Serbian and
+ * Czech in the past tense (zrobiłeś / zrobiłaś, знал / знала, rekao / rekla). Tried in that order (2026-12-09); Spanish
+ * and Portuguese, which mark only adjectives, are no longer asked for. No file that lines up: no hints. The other file is usually another release, so its timing is first matched to the source's by the
  * offset most cue starts agree on, also at another frame rate (25 / 24 / 23.976 fps, after AMS's sub_align); a file
  * that does not line up gives no hints.
  */
-export const ORACLE_LANGUAGES = ['es', 'pt', 'pt-br', 'ru', 'pl'] as const;
+export const ORACLE_LANGUAGES = ['he', 'pl', 'ru', 'uk', 'hr', 'sr', 'cs'] as const;
+export type OracleSource = { language: string; subtitle: string };
 export const MAX_HINT = 160;
 /** Lines where the hint can decide something: someone is addressed, or the speaker talks about themselves. */
 const PERSONAL = /\b(?:you|your|yours|yourself|yourselves|y'all|ya|i|i'm|i've|i'll|i'd|me|my|myself|we|we're|us|our)\b/i;
@@ -64,6 +67,21 @@ export function oracleOffset(source: AICue[], oracle: AICue[]): number | undefin
   if (source.length < 10 || oracle.length < 10) return undefined;
   const found = vote(source, oracle, 1, Math.max(1, Math.floor(source.length / 300)));
   return found && found.matched >= found.sampled * 0.25 ? found.offset : undefined;
+}
+
+/**
+ * The first candidate (in ORACLE_LANGUAGES order) whose file lines up with the source and gives hints for at least a
+ * tenth of the lines where gender can matter; a file of another release that does not line up counts as no file.
+ */
+export function pickOracle(source: AICue[], candidates: OracleSource[], parse: (text: string) => AICue[]): { language: string; hints: Map<number, string>; tried: string[] } | undefined {
+  const personal = source.filter(cue => PERSONAL.test(cue.text)).length, tried: string[] = [];
+  for (const candidate of candidates) {
+    tried.push(candidate.language);
+    let hints: Map<number, string>;
+    try { hints = oracleHints(source, parse(candidate.subtitle)); } catch { continue; }
+    if (hints.size && hints.size >= personal * 0.1) return { language: candidate.language, hints, tried };
+  }
+  return tried.length ? { language: '', hints: new Map(), tried } : undefined;
 }
 
 /** cue id → the oracle's words at the same moment, only for lines where gender or number can matter. */
