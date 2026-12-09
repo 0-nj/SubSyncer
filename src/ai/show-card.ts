@@ -8,14 +8,14 @@
 import { createHash } from 'node:crypto';
 import { geminiModelChain } from '../ai-models.js';
 import { compatibleFetch } from '../ai-compatible.js';
-import { geminiThinkingConfig, needsReasoning, openRouterRequiredReasoning, outputText } from './provider.js';
+import { geminiThinkingConfig, markReasoningRequired, needsReasoning, openRouterRequiredReasoning, outputText } from './provider.js';
 import type { AIConfig } from './types.js';
 import type { AICue } from './subtitles.js';
 
 export type CardPerson = { name: string; arabic?: string; gender: 'm' | 'f' | '?'; sure: 'high' | 'medium' | 'low'; evidence?: string; role?: string };
 export type ShowCard = { characters: CardPerson[]; relationships: string[]; notes: string[] };
 
-export const SHOW_CARD_TIMEOUT_MS = 30_000;
+export const SHOW_CARD_TIMEOUT_MS = 45_000;
 const MAX_DIALOGUE_CHARACTERS = 60_000, MAX_PEOPLE = 30, CARD_TEXT = 1500;
 const CACHE_MS = 24 * 3600_000; // a failure only 10 minutes
 const cache = new Map<string, { card: ShowCard | null; at: number }>();
@@ -112,15 +112,23 @@ export async function showCard(cues: AICue[], config: AIConfig, input: { title?:
   const headers: Record<string, string> = gemini ? { 'Content-Type': 'application/json', 'x-goog-api-key': (config.apiKeys ?? [config.apiKey])[0] ?? config.apiKey } : { 'Content-Type': 'application/json', ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}), ...(compatible ? {} : { 'X-Title': 'SubSyncer' }) };
   const thinking = geminiThinkingConfig(model);
   const chat = { model, temperature: 0.1, max_tokens: 4096, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: PROMPT }, { role: 'user', content: user }] };
-  const body = gemini ? { systemInstruction: { parts: [{ text: PROMPT }] }, contents: [{ role: 'user', parts: [{ text: user }] }], generationConfig: { temperature: 0.1, maxOutputTokens: 4096, responseMimeType: 'application/json', ...(thinking && !needsReasoning('gemini', model) ? { thinkingConfig: thinking } : {}) } }
-    : compatible ? chat : needsReasoning('openrouter', model) ? openRouterRequiredReasoning(chat) : { ...chat, reasoning: { enabled: false } };
+  // A model that refuses to switch reasoning off (as the translation learns, provider.ts) is asked with it on.
+  const bodyFor = (reasoning: boolean) => gemini ? { systemInstruction: { parts: [{ text: PROMPT }] }, contents: [{ role: 'user', parts: [{ text: user }] }], generationConfig: { temperature: 0.1, maxOutputTokens: 4096, responseMimeType: 'application/json', ...(thinking && !reasoning ? { thinkingConfig: thinking } : {}) } }
+    : compatible ? chat : reasoning ? openRouterRequiredReasoning(chat) : { ...chat, reasoning: { enabled: false } };
+  let reasoning = !compatible && needsReasoning(config.provider, model);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(1, Math.min(SHOW_CARD_TIMEOUT_MS, (options.deadlineAt ?? Infinity) - now)));
   const started = Date.now();
   let card: ShowCard | undefined;
   try {
     const fetcher = options.fetch ?? (compatible ? compatibleFetch() : fetch);
-    const response = await fetcher(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal, redirect: 'error' });
+    let response = await fetcher(url, { method: 'POST', headers, body: JSON.stringify(bodyFor(reasoning)), signal: controller.signal, redirect: 'error' });
+    if (response.status === 400 && !compatible && !reasoning) {
+      const error = await response.text().catch(() => '');
+      if (!/reasoning|thinking/i.test(error)) throw Error('status 400');
+      reasoning = true; markReasoningRequired(config.provider, model);
+      response = await fetcher(url, { method: 'POST', headers, body: JSON.stringify(bodyFor(true)), signal: controller.signal, redirect: 'error' });
+    }
     if (!response.ok) { await response.body?.cancel().catch(() => {}); throw Error(`status ${response.status}`); }
     const raw = await response.text();
     if (raw.length > 400_000) throw Error('too large');

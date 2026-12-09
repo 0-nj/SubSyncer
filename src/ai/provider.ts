@@ -29,6 +29,10 @@ const slowUntil = new Map<string, number>();
 const REASONING_REQUIRED_MS = 24 * 3600_000;
 const reasoningRequired = new Map<string, number>();
 export const needsReasoning = (provider: string, model: string) => (reasoningRequired.get(provider + '\n' + model) ?? 0) > Date.now();
+export function markReasoningRequired(provider: string, model: string) {
+  reasoningRequired.set(provider + '\n' + model, Date.now() + REASONING_REQUIRED_MS);
+  while (reasoningRequired.size > 200) reasoningRequired.delete(reasoningRequired.keys().next().value!);
+}
 /** Part of an answer was unusable: missing, duplicated or unmarked empty cues. The good cues are kept and only the
  *  rest is asked for again; after the retries the service splits the batch (smaller requests answer cleanly). */
 export class AIOmissionError extends AIProviderError {
@@ -485,8 +489,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
           try { message = JSON.parse(errorBody)?.error?.message ?? ''; } catch {}
           if (typeof message === 'string' && /reasoning|thinking/i.test(message)) {
             omitReasoning = true;
-            reasoningRequired.set(config.provider + '\n' + model, Date.now() + REASONING_REQUIRED_MS);
-            while (reasoningRequired.size > 200) reasoningRequired.delete(reasoningRequired.keys().next().value!);
+            markReasoningRequired(config.provider, model);
             continue;
           }
         }

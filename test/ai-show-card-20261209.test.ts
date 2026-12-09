@@ -120,6 +120,17 @@ describe('the show card', () => {
     const bad = (async () => new Response('busy', { status: 503 })) as unknown as typeof fetch;
     expect(await showCard([cue(1, 1, 'Other episode.')], config, {}, { fetch: bad })).toBeUndefined();
   });
+  it('asks again with reasoning on when the model refuses to switch it off', async () => {
+    const bodies: any[] = [];
+    const fetcher = (async (_u: string, init: RequestInit) => { const body = JSON.parse(String(init.body)); bodies.push(body);
+      return body.reasoning?.enabled === false ? Response.json({ error: { message: 'Reasoning is mandatory for this endpoint' } }, { status: 400 }) : orText(JSON.stringify(CARD)); }) as unknown as typeof fetch;
+    const card = await showCard([cue(1, 1, 'Reasoning model.')], { ...config, model: 'test/reasoning-card' }, {}, { fetch: fetcher });
+    expect(card!.characters).toHaveLength(5);
+    expect(bodies.map(b => b.reasoning)).toEqual([{ enabled: false }, { effort: 'low' }]);
+    // remembered: the next card for that model starts with reasoning on
+    await showCard([cue(1, 1, 'Another episode.')], { ...config, model: 'test/reasoning-card' }, {}, { fetch: fetcher });
+    expect(bodies[2].reasoning).toEqual({ effort: 'low' });
+  });
   it('service: one card request first, then every batch carries it and the merged cast', async () => {
     const bodies: any[] = [];
     const fetcher = (async (_u: string, init: RequestInit) => {

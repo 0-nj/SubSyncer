@@ -12,7 +12,7 @@ import type { AIArtifact, AIConfig, AILatestPage, AILatestQuery, AIMetadata, AIT
 import { balanceLines, persianLetters } from './arabic-qa.js';
 import { learnNames, nameWords, namesIn, showOf, ShowNames } from './names.js';
 import { pickOracle } from './oracle.js';
-import { cardText, mergeCharacters, mergeNames, showCard } from './show-card.js';
+import { cardText, mergeCharacters, mergeNames, showCard, SHOW_CARD_TIMEOUT_MS } from './show-card.js';
 import { shiftedRanges } from './alignment.js';
 import { termHint, termPacksFor, termsFor, termsInCues, type Term } from './terms/genre-terms.js';
 
@@ -216,7 +216,7 @@ export class AITranslationService {
       const chunks = batches(cues);
       // Pass 0 (Arabic): the model reads the whole episode once and the show card joins every batch's context.
       if (arabicTarget && (this.options.showCard ?? !this.options.fetch) && chunks.some((_, index) => !checkpoint.completed[String(index)])) {
-        const card = await showCard(cues, config, { title: request.metadata?.title, characters: request.characters, hints }, { fetch: this.options.fetch, deadlineAt: Math.min(deadline, Date.now() + 30000) }).catch(() => undefined);
+        const card = await showCard(cues, config, { title: request.metadata?.title, characters: request.characters, hints }, { fetch: this.options.fetch, deadlineAt: Math.min(deadline, Date.now() + SHOW_CARD_TIMEOUT_MS) }).catch(() => undefined);
         if (card) {
           const show = cardText(card), characters = mergeCharacters(jobContext.characters, card);
           if (show) jobContext.show = show;
