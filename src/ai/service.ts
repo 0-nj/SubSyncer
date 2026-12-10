@@ -69,6 +69,14 @@ export function batches(cues: AICue[]): AICue[][] {
 
 type Checkpoint={completed:Record<string,string[]>;chargedScopes?:string[];providersUsed?:Array<{provider:'gemini'|'openrouter'|'compatible';model:string}>};
 const DIALECT_TTL_MS=6*3600000,DIALECT_MAX=300;
+/** `{\\anN}` at the start of a cue (a line moved off the bottom, over on-screen text): taken out of the text the model
+ *  sees and put back on the translation, so the model can neither drop nor move it. */
+export function takePositions(cues: AICue[]): Map<number, string> {
+  const positions = new Map<number, string>();
+  for (const cue of cues) { const m = /^\{\\an[1-9]\}/.exec(cue.text); if (m) { positions.set(cue.id, m[0]); cue.text = cue.text.slice(m[0].length).trimStart(); } }
+  return positions;
+}
+export const withPosition = (positions: Map<number, string>, id: number, text: string): string => text.trim() ? (positions.get(id) ?? '') + text : text;
 export class AITranslationService {
   private checkpoints:PrivateRecords<Checkpoint>;
   /** Dialect jobs resume from memory only: nothing of a dialect translation is written to disk. */
@@ -104,14 +112,14 @@ export class AITranslationService {
   async preview(subtitle: string, rawConfig: AIConfig, context: { scope: string; title?: string; characters?: string }, deadlineAt = Date.now() + 300000): Promise<string | undefined> {
     const config = validateAIConfig(rawConfig), title = { title: context.title, characters: context.characters };
     if (typeof context.scope !== 'string' || !context.scope || context.scope.length > 256) throw Error('AI cache scope is required');
-    const cues = parseAISubtitles(normalizeSubtitle(subtitle)), chunks = batches(cues);
+    const cues = parseAISubtitles(normalizeSubtitle(subtitle)), positions = takePositions(cues), chunks = batches(cues);
     if (chunks.length < 2) return undefined;
     const first = chunks[0]!, now = Date.now();
     for (const [key, value] of this.previews) if (value.expires <= now || this.previews.size > 200) this.previews.delete(key);
     const pending = this.translateSplitting(first, cues, config, title, deadlineAt);
     this.previews.set(this.previewKey(first, config, context), { text: pending, expires: now + 1800000 });
     const text = await pending;
-    const output = first.map((cue, i) => ({ ...cue, text: finishCue(config, cue, text[i]!) })).filter(cue => cue.text.trim());
+    const output = first.map((cue, i) => ({ ...cue, text: withPosition(positions, cue.id, finishCue(config, cue, text[i]!)) })).filter(cue => cue.text.trim());
     return output.length ? formatArabic(renderAISrt(output), { ...config.arabic, genderMarks: true, punctuation: false, display: false }) : undefined;
   }
   private readonly names: ShowNames;
@@ -173,6 +181,7 @@ export class AITranslationService {
     const config = validateAIConfig(request.config);
     if (typeof request.scope !== 'string' || !request.scope || request.scope.length > 256) throw Error('AI cache scope is required');
     const cues = parseAISubtitles(normalizeSubtitle(request.subtitle));
+    const positions = takePositions(cues);
     if (cues.reduce((sum, cue) => sum + Buffer.byteLength(cue.text), 0) > MAX_JOB_INPUT_BYTES) throw Error('Subtitle has too much dialogue text for one translation job');
     const credentials=config.apiKeys??[config.apiKey];
     const meta = metadata(request.metadata, credentials);
@@ -260,7 +269,7 @@ export class AITranslationService {
             const text=saved??await this.takePreview(batch,config,{scope:request.scope,title:request.metadata?.title,characters:request.characters})??await this.translateSplitting(batch,cues,config,single?{...jobContext}:jobContext,deadline,0,{keyState,onModel:model=>used.add(model)});
             if(!saved){checkpoint.providersUsed??=[];for(const model of used.size?[...used]:[config.model])if(!checkpoint.providersUsed.some(p=>p.provider===config.provider&&p.model===model))checkpoint.providersUsed.push({provider:config.provider,model});checkpoint.completed[String(batchIndex)]=text;checkpoints.put(checkpointKey,checkpoint);completed++;}
             request.onProgress?.({completed,total:chunks.length,provider:config.provider,model:config.model});
-            for (let i = 0; i < batch.length; i++) translated[batch[i]!.id - 1]!.text = finishCue(config, batch[i]!, text[i]!);done.add(batchIndex);partial();if(single)return;
+            for (let i = 0; i < batch.length; i++) translated[batch[i]!.id - 1]!.text = withPosition(positions, batch[i]!.id, finishCue(config, batch[i]!, text[i]!));done.add(batchIndex);partial();if(single)return;
           } catch (error) { failed = true; throw error; }
         }
       };

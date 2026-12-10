@@ -7,7 +7,7 @@ import type { AICue } from './subtitles.js';
 import { adMemory } from '../shift/ad-memory.js';
 import { compatibleFetch, compatibleParamFix, localAIAllowed, normalizeCompatibleBaseUrl, openAIReasoningModel, type CompatibleFix } from '../ai-compatible.js';
 
-export const AI_PROMPT_VERSION = 'subsyncer-dialogue-only-json-v8-show-card';
+export const AI_PROMPT_VERSION = 'subsyncer-dialogue-only-json-v9-polite-you';
 export class AIProviderError extends Error {
   constructor(message: string, readonly status?: number, readonly retryAt?:number, /** a per-day quota (Gemini names it) */ readonly daily=false,
     /** What the provider's error body blames: the key (invalid, expired, refused) or the model (unknown, no access). */ readonly kind?:'key'|'model') { super(message); this.name = 'AIProviderError'; }
@@ -62,8 +62,16 @@ export function sdhOnlyCue(text: string): boolean {
  */
 export function plainSentenceCue(text: string): boolean {
   const clean = text.replace(/<[^<>]*>|\{[^{}]*\}/g, ' ');
-  if (/[\[\]()♪♫#*]/.test(clean) || /^\s*[-–—]?\s*[\p{Lu}\d .'-]{2,30}:/mu.test(clean)) return false;
-  return (clean.match(/(?<![\p{L}'])\p{Ll}[\p{L}']*/gu) ?? []).length >= 3;
+  if (/[♪♫#*]/.test(clean)) return false;
+  if (!/[\[\]()]/.test(clean) && !/^\s*[-–—]?\s*[\p{Lu}\d .'-]{2,30}:/mu.test(clean) && (clean.match(/(?<![\p{L}'])\p{Ll}[\p{L}']*/gu) ?? []).length >= 3) return true;
+  // UK broadcast captions: a sound line in capitals with speech beside it ("HE LAUGHS\nNo, no, no!"), or dialogue dashes
+  // ("- Ugh!\n- Ugh!"), Honey S01E03 2026-12-10. Without [brackets], (parentheses), NAME: labels and lines in capitals,
+  // any word in normal case left over is speech. A song title over music ("Swan Lake\nby Tchaikovsky") has neither.
+  const lines = clean.split('\n');
+  if (!lines.some(line => /^\s*[-–—]\s*\S/.test(line)) && !lines.some(line => /\p{Lu}.*\p{Lu}/u.test(line) && !/\p{Ll}/u.test(line))) return false;
+  const rest = clean.replace(/\[[^\[\]\n]*\]|\([^()\n]*\)/g, ' ').split('\n')
+    .map(line => line.replace(/^\s*[-–—]?\s*[\p{Lu}\d .'-]{2,30}:/u, ' ')).filter(line => /\p{Ll}/u.test(line)).join(' ');
+  return /\p{Ll}/u.test(rest);
 }
 export function soundOnlyCue(text: string): boolean {
   const clean = text.replace(/<[^<>]*>|\{[^{}]*\}/g, ' ');
@@ -352,7 +360,7 @@ ${arabicStyle}- Diacritics: none, except one mark on a word-final ت or ك where
 - Acronyms and abbreviations are written in Arabic too, never in Latin letters: by meaning when Arabic viewers know it that way (CIA = المخابرات الأمريكية، FBI = المباحث الفيدرالية، TV = التلفاز), otherwise spelled out in Arabic letters (MI6 = إم آي 6).
 ${arabicInterjections}- context.terms, when present, explains film and TV terms used in these cues: translate that sense with one of the Arabic renderings given after →, never with the words after "not:".
 - context.names, when present, gives the spelling already used for these names in earlier episodes: write each name exactly that way.
-- A cue may carry "hint": the same moment in a Hebrew, Polish, Russian, Ukrainian, Croatian, Serbian or Czech subtitle made by someone who watched the video. These languages mark gender where English does not, so use the hint only to tell the gender and number of the speaker and of whoever is addressed: Hebrew "you" and present tense (את / אתה, יודעת / יודע, אתן / אתם), Slavic past tense (zrobiłaś / zrobiłeś, знала / знал, rekla / rekao, udělala / udělal). Take the meaning from text and never translate the hint.
+- A cue may carry "hint": the same moment in a Hebrew, Polish, Russian, Ukrainian, Croatian, Serbian or Czech subtitle made by someone who watched the video. These languages mark gender where English does not, so use the hint only to tell the gender and number of the speaker and of whoever is addressed: Hebrew "you" and present tense (את / אתה, יודעת / יודע, אתן / אתם), Slavic past tense (zrobiłaś / zrobiłeś, знала / знал, rekla / rekao, udělala / udělal). Take the meaning from text and never translate the hint. The polite "you" (Russian/Ukrainian Вы/Ви, Croatian/Serbian Vi, Czech Vy, Polish Pan/Pani) usually speaks to ONE person: it never makes a line plural. Take the number from the English (you two, you guys, all of you, a group present).
 - A cue may carry "who": who speaks it and to whom, from a reading of the whole episode before translation. It is a careful guess: prefer it to guessing yourself, but the line's own words, a hint or a voice win when they clearly disagree.
 - A cue may carry "voice": how the voice heard during the line sounds, measured from the video's audio: "low" (almost always a man) or "high" (a woman, or a child). It tells only who speaks, never who is addressed; music or someone talking over the line can mislead it, so clear words in the lines win over it.
 - When one sentence runs across two cues, keep its key word or reveal (a name, the surprise) in the later cue; do not move it earlier.

@@ -176,7 +176,9 @@ describe('speaker-label false positives', () => {
 describe('tidyLine', () => {
   it('fixes the common slips from the "garbled accents and codes" list', () => {
     const cases: Array<[string, string]> = [
-      ['{\\an8}Washington', 'Washington'],
+      ['{\\an8}Washington', '{\\an8}Washington'],
+      ['{\\an8\\fs20}Washington', 'Washington'],
+      ['{\\b1}Washington', 'Washington'],
       ['<font color="#EC14BD">Hi</font>', 'Hi'],
       ['GarÃ§on', 'Garçon'],
       ['â™ª', '♪'],
@@ -201,6 +203,6 @@ describe('tidyLine', () => {
   it('runs inside cleanupCues and drops cues that held only codes', () => {
     const srt = '1\n00:00:01,000 --> 00:00:02,000\n{\\an8}l don\'t know\n\n2\n00:00:03,000 --> 00:00:04,000\n{\\an8}\n';
     const r = cleanupCues(srt, ALL);
-    expect(r.content).toBe("1\n00:00:01,000 --> 00:00:02,000\nI don't know\n");
+    expect(r.content).toBe("1\n00:00:01,000 --> 00:00:02,000\n{\\an8}I don't know\n");
   });
 });

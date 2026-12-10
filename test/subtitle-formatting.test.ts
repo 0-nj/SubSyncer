@@ -20,7 +20,7 @@ it('removes the September 5 timing credit and its decorated signature without le
 00:01:00,000 --> 00:01:03,000
 {\an8}أين نحن؟`;
  const result=rewriteSubtitle(body,{url:'https://subs.example/original.srt',offset:0,rate:1,flags:'0'});
- expect(result).not.toContain('DawoodTv');expect(result).not.toContain('تعديل');expect(result).not.toContain('\\an8');expect(result).toContain('أين نحن؟');
+ expect(result).not.toContain('DawoodTv');expect(result).not.toContain('تعديل');expect(result).not.toContain('\\fad');expect(result).not.toContain('\\r');expect(result).toContain('{\\an8}أين نحن؟');
  const keep=rewriteSubtitle(body,{url:'https://subs.example/original.srt',offset:0,rate:1,flags:'k'});
  expect(keep).toContain('DawoodTv');expect(keep).not.toContain('\\fad');
 });

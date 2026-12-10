@@ -104,14 +104,15 @@ export function fixOcrErrors(line: string): string {
   return out;
 }
 
-/** ASS override codes (`{\\an8}`) left in SRT/VTT text, and font colours; italics and bold stay. */
+/** ASS override codes left in SRT/VTT text, and font colours; italics, bold and the `{\\anN}` position (a line moved to the top over on-screen text) stay. */
 const ASS_CODE = /\{\\[^{}]*\}/g;
+const POSITION = /^\{\\an[1-9]\}$/;
 const FONT_TAG = /<\/?font\b[^<>]*>/gi;
 
 /** Typing and encoding slips (as Subtitle Edit's "Fix common errors"): stray codes, broken accents, `#` lyrics, `....`, `--`. */
 export function tidyLine(line: string): string {
   if (line.length > MAX_CLEAN_LINE) return line;
-  let out = repairMojibakeRuns(line.replace(ASS_CODE, '').replace(FONT_TAG, ''));
+  let out = repairMojibakeRuns(line.replace(ASS_CODE, code => POSITION.test(code) ? code : '').replace(FONT_TAG, ''));
   // `donīt`: a right quote from another code page, only where an English contraction follows.
   out = out.replace(/([A-Za-z])ī(?=(?:t|s|m|d|ll|re|ve)\b)/g, '$1’');
   // `# lyrics #` -> `♪ lyrics ♪`; a hashtag (`#1`) has no space after it and stays.

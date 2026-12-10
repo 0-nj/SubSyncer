@@ -62,7 +62,7 @@ describe('the translation prompt', () => {
   };
   it('tells gender from names for people the cast list leaves out, and reads the show card', async () => {
     const system = await prompt();
-    expect(AI_PROMPT_VERSION).toMatch(/v8/);
+    expect(AI_PROMPT_VERSION).toMatch(/v(8|9)/);
     expect(system).not.toContain('anyone not listed has unknown gender');
     expect(system).toContain('Kamilla');
     expect(system).toContain('-ova/-eva/-ina are women');

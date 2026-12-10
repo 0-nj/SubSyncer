@@ -30,13 +30,13 @@ export function normalizeSubtitle(content:string):string{return convertSubtitle(
 export function convertSubtitle(content:string):{content:string;skipped:number}{
  if(Buffer.byteLength(content)>2_000_000)throw Error('Subtitle exceeds 2 MB limit');
  if(!isAssContent(content)){
-  // Some providers put ASS overrides inside an otherwise ordinary SRT cue.
+  // Some providers put ASS overrides inside an otherwise ordinary SRT cue; `{\anN}` stays (iPlayer signs use {\an8}).
   if(!hasOverride(content))return {content,skipped:0};
   return {skipped:0,content:content.split(/\r?\n\s*\r?\n/).map(block=>{
    const lines=block.split(/\r?\n/),timing=lines.findIndex(line=>line.includes('-->'));
    if(timing<0)return block;
    const body=lines.slice(timing+1).join('\n');
-   return lines.slice(0,timing+1).join('\n')+'\n'+(hasOverride(body)?assDialogueText(body):body);
+   return lines.slice(0,timing+1).join('\n')+'\n'+(hasOverride(body)?alignment(body)+assDialogueText(body):body);
   }).join('\n\n')};
  }
  let fields=['Marked','Start','End','Style','Name','MarginL','MarginR','MarginV','Effect','Text'],events=false,skipped=0;const cues:Array<{start:number;end:number;text:string;order:number}>=[];
