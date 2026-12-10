@@ -205,9 +205,9 @@ export class UserConfigStore {
   if(!existingToken)try{this.usage?.prepare('INSERT OR IGNORE INTO installs (id, created, last_used) VALUES (?, ?, NULL)').run(usageKey(token),Date.now());}catch{}
   return token;
  }
- /** Record use at most once per UTC day per installation. */
+ /** Record use at most once per UTC hour per installation (hourly so "active in 24 hours" is right). */
  touch(token:string,now=Date.now()){
-  if(!this.usage||!/^[A-Za-z0-9_-]{32}$/.test(token))return;const day=new Date(now).toISOString().slice(0,10);if(this.touched.get(token)===day)return;
+  if(!this.usage||!/^[A-Za-z0-9_-]{32}$/.test(token))return;const day=new Date(now).toISOString().slice(0,13);if(this.touched.get(token)===day)return;
   this.touched.delete(token);this.touched.set(token,day);while(this.touched.size>20000)this.touched.delete(this.touched.keys().next().value!);
   try{this.usage.prepare('INSERT INTO installs (id, created, last_used) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET last_used = excluded.last_used').run(usageKey(token),now,now);}catch{}
  }
@@ -221,6 +221,19 @@ export class UserConfigStore {
    if(row.last_used===null?now-row.created>NEVER_USED_MS:now-row.last_used>IDLE_MS){if(this.delete(token))removed.push(token);}
   }
   return removed;
+ }
+ /** Install counts for the admin overview: saved installs, used in the last day / 7 / 30 days, new in the last day / 7 days.
+  *  Installs saved before usage tracking got their created time at the first expiry sweep. Null without the usage store. */
+ usageStats(now=Date.now()):{installs:number;active24h:number;active7d:number;active30d:number;new24h:number;new7d:number;neverUsed:number}|null {
+  if(!this.usage)return null;
+  try{
+   const row=this.usage.prepare(`SELECT COUNT(*) AS installs,
+     SUM(last_used >= ?) AS active24h, SUM(last_used >= ?) AS active7d, SUM(last_used >= ?) AS active30d,
+     SUM(created >= ?) AS new24h, SUM(created >= ?) AS new7d, SUM(last_used IS NULL) AS neverUsed FROM installs`)
+    .get(now-DAY,now-7*DAY,now-30*DAY,now-DAY,now-7*DAY) as Record<string,number|null>;
+   const n=(k:string)=>Number(row[k]??0);
+   return{installs:n('installs'),active24h:n('active24h'),active7d:n('active7d'),active30d:n('active30d'),new24h:n('new24h'),new7d:n('new7d'),neverUsed:n('neverUsed')};
+  }catch{return null;}
  }
  adminUsers(){return this.tokens().map(token=>{
   const config=this.read(token),id=adminUserId(token),createdAt=statSync(join(this.dir,token+'.json')).birthtimeMs;
