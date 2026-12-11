@@ -571,3 +571,85 @@ export async function readIndexedTextSubtitles(url:string,reader:Pick<VideoReade
  }
  return result;
 }
+
+/** Most bytes one sampled window may read (a 45-second window of a 10 Mbit/s file is ~56 MB). */
+const CLUSTER_WINDOW_MAX_BYTES = 96 * 1024 * 1024;
+const CLUSTER_READ_BYTES = 4 * 1024 * 1024;
+const CLUSTER_ID = Buffer.from([0x1f, 0x43, 0xb6, 0x75]);
+
+export interface ClusterSampleOptions {windows:number;windowSeconds:number;deadlineAt?:number;minOnsets?:number}
+
+/**
+ * Subtitle line starts read straight from Matroska clusters at a few byte positions, for files whose index (Cues)
+ * lists no subtitle packets. ffprobe cannot sample such a file: with a sparse index it reads linearly from the first
+ * cluster to every window (Twin Peaks REWARD x264, 2026-12-11: 96 MB per window, nothing found). Here each window
+ * jumps to its byte share of the file, finds the next cluster and reads the block timestamps of the subtitle tracks.
+ * Tracks come back best first (text before pictures, English and Arabic first); null when this is not Matroska.
+ */
+export async function sampleClusterSubtitles(url:string,reader:Pick<VideoReader,'read'>,options:ClusterSampleOptions):Promise<number[][]|null>{
+  const first=await reader.read(0,HEAD_BYTES-1,url),head=first.bytes,size=first.size;
+  const top=children(head,0,head.length,true);
+  if(top[0]?.id!==ID.EBML)return null;
+  const segment=top.find(el=>el.id===ID.Segment);if(!segment)return null;
+  const base=segment.start,seeks=new Map<number,number>();
+  let info:Region|null=null,tracks:Region|null=null;
+  for(const el of children(head,base,head.length)){
+    if(el.end>head.length||el.id===ID.Cluster)break;
+    if(el.id===ID.SeekHead)readSeekHead(head,el,seeks);
+    else if(el.id===ID.Info)info={buf:head,start:el.start,end:el.end};
+    else if(el.id===ID.Tracks)tracks={buf:head,start:el.start,end:el.end};
+  }
+  tracks??=await readElementAt(url,base,seeks.get(ID.Tracks),ID.Tracks,reader);
+  info??=await readElementAt(url,base,seeks.get(ID.Info),ID.Info,reader);
+  if(!tracks||!info)return null;
+  const scale=timestampScale(info),seconds=duration(info,scale);
+  const subs=listSubtitleTracks(tracks).filter(t=>!t.forced&&!/signs|songs|karaoke|forced/i.test(t.name||''));
+  if(!seconds||seconds<120||!subs.length||!Number.isSafeInteger(size)||size<=base)return null;
+  const wanted=new Map(subs.map(t=>[t.number,{track:t,times:[] as number[]}]));
+  const windows=Math.max(2,Math.min(12,Math.round(options.windows))),perWindow=Math.min(CLUSTER_WINDOW_MAX_BYTES,Math.ceil(size/seconds*options.windowSeconds*1.1));
+  for(let i=0;i<windows;i++){
+    if(options.deadlineAt!==undefined&&Date.now()>=options.deadlineAt)break;
+    const from=base+Math.floor((size-base)*(.08+.8/(windows-1)*i)),to=Math.min(size-1,from+perWindow-1);
+    const parts:Buffer[]=[];
+    for(let at=from;at<=to;at+=CLUSTER_READ_BYTES){
+      if(options.deadlineAt!==undefined&&Date.now()>=options.deadlineAt)break;
+      parts.push(Buffer.from((await reader.read(at,Math.min(to,at+CLUSTER_READ_BYTES-1),url)).bytes));
+    }
+    readClusters(Buffer.concat(parts),scale,wanted);
+  }
+  const image=(codec:string)=>/PGS|VOBSUB|DVB/i.test(codec);
+  const language=(s:string|undefined)=>{const rank=['en','ar'].indexOf(embeddedLanguage(s));return rank<0?9:rank;};
+  return [...wanted.values()]
+    .map(w=>({track:w.track,times:[...new Set(w.times.map(t=>Math.round(t*1000)/1000))].sort((a,b)=>a-b)}))
+    .filter(w=>w.times.length>=(options.minOnsets??30)&&w.times.at(-1)!-w.times[0]!>seconds*.6)
+    .sort((a,b)=>Number(image(a.track.codec))-Number(image(b.track.codec))||language(a.track.language)-language(b.track.language)||a.track.order-b.track.order)
+    .map(w=>w.times);
+}
+
+/** Block start times of the wanted tracks in every whole or cut-off cluster of `buf`, from the first real cluster on. */
+function readClusters(buf:Buffer,scale:number,wanted:Map<number,{track:{codec:string};times:number[]}>):void{
+  let p=buf.indexOf(CLUSTER_ID);
+  while(p>=0&&p<buf.length){
+    const size=readSize(buf,p+4,buf.length);
+    const start=size?p+4+size.len:0;
+    const fields=size&&!size.unknown&&size.value<=64*1024*1024?children(buf,start,Math.min(start+size.value,buf.length),true):[];
+    const stamp=fields[0]?.id===0xe7&&fields[0].end<=buf.length?uint(buf,fields[0].start,fields[0].end):NaN;
+    // Video bytes can look like a cluster id: a real cluster opens with its timestamp, and the next one follows it.
+    const end=size?start+size.value:0,next=end+4<=buf.length?buf.subarray(end,end+4).equals(CLUSTER_ID):true;
+    if(!Number.isFinite(stamp)||!next){p=buf.indexOf(CLUSTER_ID,p+1);continue;}
+    for(const field of fields){
+      if(field.end>buf.length)break;
+      const block=field.id===0xa3?field:field.id===0xa0?children(buf,field.start,field.end).find(f=>f.id===0xa1):undefined;
+      if(!block)continue;
+      const track=readSize(buf,block.start,block.end);
+      if(!track||block.start+track.len+3>block.end)continue;
+      const entry=wanted.get(track.value);if(!entry)continue;
+      const payload=block.end-(block.start+track.len+3);
+      // Empty text packets and tiny picture packets clear the screen; they are not lines.
+      if(payload<=(/PGS|VOBSUB|DVB/i.test(entry.track.codec)?64:2))continue;
+      entry.times.push((stamp+buf.readInt16BE(block.start+track.len))*scale/1e9);
+    }
+    if(end>=buf.length)break;
+    p=end;
+  }
+}

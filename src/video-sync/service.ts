@@ -5,7 +5,8 @@ import type { RequestExtras } from '../types.js';
 import { WorkLimiter ,WorkQueueFullError} from '../work-limit.js';
 import {embeddedLanguage,embeddedTrackRank} from './track-language.js';
 import { VideoReader, videoHash } from './range.js';
-import { readIndexedSubtitles } from './mkvcues.js';
+import { readIndexedSubtitles, sampleClusterSubtitles } from './mkvcues.js';
+const isMatroska=(b:Uint8Array)=>b[0]===0x1a&&b[1]===0x45&&b[2]===0xdf&&b[3]===0xa3;
 import { sampleTimings,sampleTimingTracks,type SampleOptions,SAMPLE_MIN_ONSETS,SAMPLE_WINDOWS,SAMPLE_WINDOW_SECONDS,BACKGROUND_WINDOWS,BACKGROUND_WINDOW_SECONDS } from './probe.js';
 import { findVideoFiles, matchesVideoSize, NZB_FILE_RATIO, sameName, type VideoSourceOptions,type VideoFile } from './sources.js';
 import {TimingCache,timingCacheDir,timingKey,VIDEO_REFERENCE_CACHE_POLICY} from './cache.js';
@@ -491,7 +492,9 @@ export class VideoTimingService {
         const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
         if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase())throw Object.assign(new Error('hash mismatch'),{code:'hash_mismatch'});
         const options:SampleOptions={chunkBytes:BACKGROUND_SAMPLING.chunkBytes,probeTimeoutMs:BACKGROUND_SAMPLING.probeTimeoutMs,capWindows:true,...(windowSeconds>SAMPLE_WINDOW_SECONDS?{windows:BACKGROUND_WINDOWS,windowSeconds}:{})};
-        const tracks=((this.options.sample?await this.options.sample(reader,head.url,head.size,deadline,options).then(t=>t?[t]:null):await sampleTimingTracks(reader,head.url,head.size,deadline,options))??[]).filter(t=>t.length>=SAMPLE_MIN_ONSETS);
+        // Matroska: block times straight from clusters at byte positions (ffprobe reads linearly when the index is sparse).
+        const clusters=!this.options.sample&&isMatroska(head.bytes)?await sampleClusterSubtitles(head.url,reader,{windows:options.windows??SAMPLE_WINDOWS,windowSeconds:options.windowSeconds??SAMPLE_WINDOW_SECONDS,deadlineAt:deadline,minOnsets:SAMPLE_MIN_ONSETS}).catch(()=>null):null;
+        const tracks=(clusters?.length?clusters:(this.options.sample?await this.options.sample(reader,head.url,head.size,deadline,options).then(t=>t?[t]:null):await sampleTimingTracks(reader,head.url,head.size,deadline,options))??[]).filter(t=>t.length>=SAMPLE_MIN_ONSETS);
         if(!tracks.length)throw Object.assign(new Error('no usable tracks'),{code:'no_usable_tracks'});
         this.keep(config,hint,{timeline:tracks[0]!,...(tracks.length>1?{alternatives:tracks.slice(1).map(timeline=>({timeline}))}:{}),source:'embedded',method:'sampled',bytesRead:reader.bytesRead,trusted:true,fingerprint:videoFingerprint(head.size,head.bytes,tail.bytes),videoSize:head.size});
         this.report({event:'video_timing_ready',stage:'sample',mediaId:id,source:file.source,cues:tracks.reduce((n,t)=>n+t.length,0),bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true});
