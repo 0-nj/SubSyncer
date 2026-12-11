@@ -8,7 +8,11 @@ export interface RetimePlan {segments:RetimeSegment[];matched:number}
 
 /** Bound the Viterbi pass; real subtitles have a few thousand lines. */
 export const MAX_RETIME_CUES=5000;
-const LIMITS={maxDelta:30,tolerance:.3,jumpCost:6,unmatchedCost:1,minSegmentLines:15,minMatched:.85,maxSegments:12,candidates:12};
+/** minMatched: a translation merges and splits lines, so even a synced Arabic file has only ~45–60% of its starts
+ *  within 0.3 s of an English line (a wrong episode or show: ~10%). The plan is only a proposal: lineRetimePlan
+ *  accepts it only when the retimed file is within a second of every trusted track, in every third, beating chance. */
+const LIMITS={maxDelta:30,tolerance:.3,jumpCost:6,unmatchedCost:1,minSegmentLines:15,minMatched:.35,maxSegments:12,maxRawSegments:60,candidates:12,
+ levelMargin:.1,minSegmentFit:.3,chanceShifts:[-8,-5,-3,3,5,8]};
 
 /** Gaps only push later lines later; backwards-running lines mean a different cut, not drift. */
 export function planLineRetime(subtitle:number[],reference:number[]):RetimePlan|null{
@@ -38,9 +42,15 @@ export function planLineRetime(subtitle:number[],reference:number[]):RetimePlan|
    return pick!;
   };
   for(const d of cands[i]!)row.push(best(d,true));
-  // Unmatched keeps each previous level: take the cheapest carrier.
-  let carry:State|undefined;for(const [p,s] of prev.entries()){const cost=s.cost+LIMITS.unmatchedCost;if(!carry||cost<carry.cost)carry={cost,delta:s.delta,matched:false,prev:p,jumps:s.jumps};}
-  row.push(carry!);
+  // Unmatched keeps each previous level (cheapest carrier per level). One carrier for the whole row let only the
+  // cheapest level through a line with no counterpart, so a new level, having just paid for its jump, died at
+  // the first merged or split line of a translation and steps were found late or not at all.
+  const carried=new Map<number,State>();
+  for(const [p,s] of prev.entries()){
+   const cost=s.cost+LIMITS.unmatchedCost,have=carried.get(s.delta);
+   if(!have||cost<have.cost)carried.set(s.delta,{cost,delta:s.delta,matched:false,prev:p,jumps:s.jumps});
+  }
+  row.push(...carried.values());
   // Keep the cheapest states; the path cannot need more than this many alternatives.
   rows.push(row.sort((a,b)=>a.cost-b.cost).slice(0,LIMITS.candidates*4));
  }
@@ -60,9 +70,59 @@ export function planLineRetime(subtitle:number[],reference:number[]):RetimePlan|
   const current=last?level(last.deltas):undefined;
   if(last&&(!path[i]!.matched||current===undefined||Math.abs(path[i]!.delta-current)<=LIMITS.tolerance)){last.end=i;if(path[i]!.matched)insert(last.deltas,path[i]!.delta);}
   else segments.push({start:i,end:i,deltas:path[i]!.matched?[path[i]!.delta]:[]});
-  if(segments.length>LIMITS.maxSegments)return null;
+  if(segments.length>LIMITS.maxRawSegments)return null;
  }
- if(segments.some(s=>s.end-s.start+1<LIMITS.minSegmentLines||!s.deltas.length))return null;
+ // A few lines at a level of their own between two long stretches are mostly merged or split translation lines
+ // (a level a few tenths off), not a real edit: fold each short stretch into the neighbour whose level is
+ // closest, then join neighbours that now share a level. A real ad-break step lasts far longer than 15 lines.
+ const merge=(a:number,b:number)=>{
+  const x=segments[a]!,y=segments[b]!,deltas=[...x.deltas,...y.deltas].sort((p,q)=>p-q);
+  segments.splice(Math.min(a,b),2,{start:Math.min(x.start,y.start),end:Math.max(x.end,y.end),deltas});
+ };
+ const size=(s:{start:number;end:number})=>s.end-s.start+1;
+ for(;;){
+  let shortest=-1;
+  for(const [k,s] of segments.entries())if((size(s)<LIMITS.minSegmentLines||!s.deltas.length)&&(shortest<0||size(s)<size(segments[shortest]!)))shortest=k;
+  if(shortest<0||segments.length<2)break;
+  const own=level(segments[shortest]!.deltas);
+  // No level on either side (no matched line): the longer neighbour takes it.
+  const distance=(k:number)=>{
+   if(k<0||k>=segments.length)return Infinity;
+   const other=level(segments[k]!.deltas);
+   return own===undefined||other===undefined?1e9-size(segments[k]!):Math.abs(other-own);
+  };
+  merge(shortest,distance(shortest-1)<=distance(shortest+1)?shortest-1:shortest+1);
+ }
+ const join=()=>{for(let k=1;k<segments.length;)if(Math.abs(level(segments[k]!.deltas)!-level(segments[k-1]!.deltas)!)<=LIMITS.tolerance)merge(k-1,k);else k++;};
+ join();
+ if(segments.some(s=>!s.deltas.length))return null;
+ // Share of a stretch's lines with a reference start within tolerance once moved by `delta`.
+ const fit=(s:{start:number;end:number},delta:number)=>{
+  let hits=0;
+  for(let i=s.start;i<=s.end;i++){
+   const t=sub[i]!+delta;let lo=0,hi=ref.length;
+   while(lo<hi){const mid=(lo+hi)>>1;if(ref[mid]!<t-LIMITS.tolerance)lo=mid+1;else hi=mid;}
+   if(lo<ref.length&&ref[lo]!<=t+LIMITS.tolerance)hits++;
+  }
+  return hits/size(s);
+ };
+ // A level of its own must be earned: a stretch whose lines fit a neighbour's level about as well joins that
+ // neighbour (with few lines on a line, chance can line up a run at a level seconds off), and every stretch must
+ // fit its level well beyond chance shifts of it, or there is no plan.
+ for(let changed=true;changed&&segments.length>1;){
+  changed=false;
+  for(let k=0;k<segments.length;k++){
+   const s=segments[k]!,own=fit(s,level(s.deltas)!);
+   const options=[k-1,k+1].filter(n=>n>=0&&n<segments.length).map(n=>({n,fit:fit(s,level(segments[n]!.deltas)!)})).sort((a,b)=>b.fit-a.fit);
+   if(options[0]&&options[0].fit>=own-LIMITS.levelMargin){merge(k,options[0].n);join();changed=true;break;}
+  }
+ }
+ for(const s of segments){
+  const at=level(s.deltas)!,own=fit(s,at),chance=Math.max(...LIMITS.chanceShifts.map(shift=>fit(s,at+shift)));
+  if(own<LIMITS.minSegmentFit||own<chance*2)return null;
+ }
+ if(segments.length>LIMITS.maxSegments)return null;
+ if(segments.some(s=>size(s)<LIMITS.minSegmentLines||!s.deltas.length))return null;
  const plan=segments.map(s=>({from:sub[s.start]!,delta:level(s.deltas)!}));
  if(plan.every(s=>Math.abs(s.delta)<.3))return null; // already in sync; nothing to retime
  if(plan.some(s=>Math.abs(s.delta)>LIMITS.maxDelta))return null;

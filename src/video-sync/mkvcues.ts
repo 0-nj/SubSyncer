@@ -95,7 +95,7 @@ export async function readIndexedSubtitles(
   const subtitleTracks = listSubtitleTracks(tracks);
   if (subtitleTracks.length === 0) return null;
 
-  const entries = collectEntries(cues, scaleNs);
+  const entries = collectEntries(cues, scaleNs, indexedTrackNumbers(subtitleTracks));
   const fps = videoFps(tracks);
   return subtitleTracks.map((track) => {
     // More index entries than any real track (as readIndexedTextSubtitles): the track is given no cues, so it is not used.
@@ -272,11 +272,12 @@ function readSize(
  * Child elements of [from, to). Sizes are untrusted: children past their parent are dropped. `partial`
  * keeps one trailing child cut off by the read; callers check `end` before using it.
  */
-function children(b: Buffer, from: number, to: number, partial = false): Element[] {
+function children(b: Buffer, from: number, to: number, partial = false, max = Infinity): Element[] {
   const out: Element[] = [];
   to = Math.min(to, b.length);
   let p = from;
-  while (p < to) {
+  // Callers that pass `max` read a result that long as "too many" and stop.
+  while (p < to && out.length < max) {
     const id = readId(b, p, to);
     if (!id) break;
     const size = readSize(b, p + id.len, to);
@@ -369,30 +370,46 @@ export function videoFps(tracks: Region): number | undefined {
 const MAX_TEXT_TRACK_ENTRIES = 5000;
 const MAX_TRACK_ENTRIES = 10_000;
 const maxTrackEntries = (codec: string) => /^S_TEXT\/(UTF8|WEBVTT)$/.test(codec) ? MAX_TEXT_TRACK_ENTRIES : MAX_TRACK_ENTRIES;
-/** All positions of one index together (any track): the per-track caps alone let one CuePoint of millions of empty
- *  2-byte CueTrackPositions, or entries spread over many track numbers, allocate ~70x the 16 MB index (heap out of
- *  memory). No real file comes near this; past it the index is not used. */
-const MAX_INDEX_POSITIONS = 200_000;
+/** All positions of one index together (any track), counted as they are read: one CuePoint of millions of empty
+ *  2-byte CueTrackPositions allocated ~70x the 16 MB index (heap out of memory). A real file spends ~24 bytes per
+ *  position (Interstellar's 102 GB IMAX remux: 304,612 positions for video and 75 PGS tracks in 7.3 MB), so the
+ *  16 MB index cap already bounds real files near 700,000; past this the index is forged and not used. */
+const MAX_INDEX_POSITIONS = 1_000_000;
+/** Subtitle tracks whose index entries are kept, best first as the timing service ranks them (text before
+ *  pictures, English/Arabic, full before SDH). Only these are stored, so stored entries stay within
+ *  MAX_INDEXED_TRACKS × MAX_TRACK_ENTRIES however many tracks a remux lists (75 in the Interstellar one). */
+const MAX_INDEXED_TRACKS = 24;
+const languageOrder = (language: string | undefined): number => { const rank = ['en', 'ar'].indexOf(embeddedLanguage(language)); return rank < 0 ? 9 : rank; };
+function indexedTrackNumbers(tracks: Array<{ number: number; codec: string; language?: string; forced?: boolean; name?: string }>): Set<number> {
+  const skipped = (t: { forced?: boolean; name?: string }) => Number(!!t.forced || /signs|songs|karaoke|forced/i.test(t.name || ''));
+  const ranked = [...tracks].sort((a, b) => skipped(a) - skipped(b) || Number(/PGS|VOBSUB/.test(a.codec)) - Number(/PGS|VOBSUB/.test(b.codec)) ||
+    languageOrder(a.language) - languageOrder(b.language) || embeddedTrackRank(a.language, undefined, a.name) - embeddedTrackRank(b.language, undefined, b.name));
+  return new Set(ranked.slice(0, MAX_INDEXED_TRACKS).map((t) => t.number));
+}
 
-function collectEntries(cues: Region, scaleNs: number): Map<number, Entry[]> {
+function collectEntries(cues: Region, scaleNs: number, wanted: Set<number>): Map<number, Entry[]> {
   const toMs = (value: number): number => (value * scaleNs) / 1e6;
   const byTrack = new Map<number, Entry[]>();
   let total = 0;
-  for (const point of children(cues.buf, cues.start, cues.end)) {
+  for (const point of children(cues.buf, cues.start, cues.end, false, MAX_INDEX_POSITIONS + 1)) {
     if (point.id !== ID.CuePoint || point.end > cues.end) continue;
     let time: number | undefined;
     const positions: Array<{ track: number; duration: number | undefined }> = [];
-    for (const field of children(cues.buf, point.start, point.end)) {
+    // Bounded before the list is built: one CuePoint can hold millions of empty children.
+    const fields = children(cues.buf, point.start, point.end, false, MAX_INDEX_POSITIONS - total + 2);
+    if (fields.length > MAX_INDEX_POSITIONS - total + 1) throw new Error('cue index too large');
+    for (const field of fields) {
       if (field.id === ID.CueTime) time = uint(cues.buf, field.start, field.end);
       else if (field.id === ID.CueTrackPositions) {
         if (++total > MAX_INDEX_POSITIONS) throw new Error('cue index too large');
         let track = 0;
         let duration: number | undefined;
-        for (const inner of children(cues.buf, field.start, field.end)) {
+        for (const inner of children(cues.buf, field.start, field.end, false, 16)) {
           if (inner.id === ID.CueTrack) track = uint(cues.buf, inner.start, inner.end);
           else if (inner.id === ID.CueDuration) duration = uint(cues.buf, inner.start, inner.end);
         }
-        positions.push({ track, duration });
+        // Video, audio and tracks past MAX_INDEXED_TRACKS are counted, not kept.
+        if (wanted.has(track)) positions.push({ track, duration });
       }
     }
     if (time === undefined || !Number.isFinite(time)) continue;
@@ -437,9 +454,10 @@ export async function readIndexedTextSubtitles(url:string,reader:Pick<VideoReade
  const indexedByTrack=new Map<number,Array<{time:number;duration?:number;cluster:number;relative:number}>>();
  const wanted=new Set(available.map(t=>t.number));
  let total=0;
- for(const point of children(indexed.buf,indexed.start,indexed.end)){
+ for(const point of children(indexed.buf,indexed.start,indexed.end,false,MAX_INDEX_POSITIONS+1)){
   if(point.id!==ID.CuePoint||point.end>indexed.end)continue;let time:number|undefined;const positions:any[]=[];
-  for(const field of children(indexed.buf,point.start,point.end)){if(field.id===ID.CueTime)time=uint(indexed.buf,field.start,field.end);else if(field.id===ID.CueTrackPositions){if(++total>MAX_INDEX_POSITIONS)throw new Error('cue index too large');const position:any={};for(const inner of children(indexed.buf,field.start,field.end)){const value=uint(indexed.buf,inner.start,inner.end);if(inner.id===ID.CueTrack)position.track=value;else if(inner.id===0xf1)position.cluster=value;else if(inner.id===0xf0)position.relative=value;else if(inner.id===ID.CueDuration)position.duration=Number.isFinite(value)?value:undefined;}positions.push(position);}}
+  const fields=children(indexed.buf,point.start,point.end,false,MAX_INDEX_POSITIONS-total+2);if(fields.length>MAX_INDEX_POSITIONS-total+1)throw new Error('cue index too large');
+  for(const field of fields){if(field.id===ID.CueTime)time=uint(indexed.buf,field.start,field.end);else if(field.id===ID.CueTrackPositions){if(++total>MAX_INDEX_POSITIONS)throw new Error('cue index too large');const position:any={};for(const inner of children(indexed.buf,field.start,field.end)){const value=uint(indexed.buf,inner.start,inner.end);if(inner.id===ID.CueTrack)position.track=value;else if(inner.id===0xf1)position.cluster=value;else if(inner.id===0xf0)position.relative=value;else if(inner.id===ID.CueDuration)position.duration=Number.isFinite(value)?value:undefined;}positions.push(position);}}
   if(time!==undefined&&Number.isSafeInteger(time))for(const position of positions)if(wanted.has(position.track)&&Number.isSafeInteger(position.cluster)&&Number.isSafeInteger(position.relative)){const list=indexedByTrack.get(position.track)??[];list.push({...position,time});indexedByTrack.set(position.track,list);}
  }
  for(const track of available.slice(0,options.firstUsable?64:2)){

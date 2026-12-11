@@ -26,3 +26,29 @@ it('does not retime a file whose own lines run backwards (an incompatible cut)',
  const backwards=video.map((t,i)=>t+(i<300?3:-7));
  expect(planLineRetime(backwards,video)).toBeNull();
 });
+
+// 2026-12-11 Breaking Bad S05E14: an Arabic HDTV subtitle on the Netflix file drifts in steps (0 → +0.4 → −0.7 →
+// −1.6 → −2.3 s). A translation merges and splits lines, so only about half of its starts sit on an English line, and
+// short stretches at a level of their own appear between the steps; the plan used to be refused for both.
+it('retimes a translation whose lines only partly follow the video, folding short stretches',()=>{
+ let seed=7;const random=()=>(seed=(seed*16807)%2147483647)/2147483647;
+ const steps=[[0,0],[150,1.2],[300,2.6],[450,3.9]] as const;
+ const shift=(i:number)=>[...steps].reverse().find(([from])=>i>=from)![1];
+ const translation=video.flatMap((t,i)=>{
+  if(i%7===3)return [];                                    // merged into the line before
+  // As measured on the real file: ~2/3 of starts within 0.3 s of a video line, the rest 0.3–0.9 s off either way.
+  const own=random()<.65?t+(random()-.5)*.2:t+(random()<.5?-1:1)*(.3+random()*.6);
+  // A short stretch whose matched lines sit half a second off (a few re-cut lines, not an edit).
+  return [own+shift(i)+(i>=200&&i<210?.5:0)];
+ });
+ const plan=planLineRetime(translation,video)!;
+ expect(plan).not.toBeNull();
+ expect(plan.matched).toBeLessThan(.85);
+ expect(plan.segments.map(s=>Math.round(-s.delta*10)/10||0)).toEqual([0,1.2,2.6,3.9]);
+ expect(withinOneSecond(translation,video)).toBe(false);
+ expect(withinOneSecond(retimeTimeline(translation,plan),video)).toBe(true);
+});
+it('still refuses another episode at the lower matched share',()=>{
+ let at3=25;const other=Array.from({length:520},(_,i)=>at3+=2.2+((i*48611)%71)/10);
+ expect(planLineRetime(other,video)).toBeNull();
+});
