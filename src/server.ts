@@ -70,7 +70,7 @@ import { landingPage } from './landing.js';
 import { buildManifest } from './manifest.js';
 import { logoMarkSvg } from './logo.js';
 import { runPipeline, fallbackPipeline, prefetchVerification, type RequestIdentity } from './pipeline.js';
-import { absoluteEpisodeFor, episodeTitleFor, parseSeriesId } from './meta/episode.js';
+import { absoluteEpisodeFor, episodeTitleFor, otherEpisodeTitlesFor, parseSeriesId } from './meta/episode.js';
 import { arcKeywords, foreignArcKeywords } from './meta/arcs.js';
 import { hasArcBearingSub, hasTitleBearingSub } from './score/score.js';
 import { playerBody, subtitleContentType, subtitleExtension } from './shift/player-body.js';
@@ -1124,7 +1124,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           if (sid) {
             // Both read the same cached Cinemeta series entry.
             const identityDeadline=Math.min(primaryDeadline-6000,Date.now()+2000);
-            const [episodeTitle,absoluteEpisode] = await Promise.all([beforeDeadline(episodeTitleFor(sid.imdbId, sid.season, sid.episode),identityDeadline,()=>undefined),beforeDeadline(absoluteEpisodeFor(sid.imdbId, sid.season, sid.episode),identityDeadline,()=>undefined)]);
+            const [episodeTitle,absoluteEpisode,otherEpisodeTitles] = await Promise.all([beforeDeadline(episodeTitleFor(sid.imdbId, sid.season, sid.episode),identityDeadline,()=>undefined),beforeDeadline(absoluteEpisodeFor(sid.imdbId, sid.season, sid.episode),identityDeadline,()=>undefined),beforeDeadline(otherEpisodeTitlesFor(sid.imdbId, sid.season, sid.episode),identityDeadline,()=>[] as string[])]);
             const arc = arcKeywords(sid.imdbId, sid.season);
             const foreign = foreignArcKeywords(sid.imdbId, sid.season);
             identity = {
@@ -1133,6 +1133,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
               episode: sid.episode,
               ...(episodeTitle !== undefined ? { episodeTitle } : {}),
               ...(absoluteEpisode !== undefined ? { absoluteEpisode } : {}),
+              ...(otherEpisodeTitles.length ? { otherEpisodeTitles } : {}),
               ...(arc.length > 0 ? { arcKeywords: arc } : {}),
               ...(foreign.length > 0 ? { foreignArcKeywords: foreign } : {}),
             };

@@ -21,6 +21,8 @@ interface MetaVideo {
 const cache = new Map<string, { at: number; ttl: number; videos: MetaVideo[] | null }>();
 /** Concurrent requests for one series share a single Cinemeta fetch. */
 const inflight = new Map<string, Promise<MetaVideo[] | null>>();
+/** Series names from the same Cinemeta answers (an episode titled like its series names nothing). */
+const seriesNames = new Map<string, string>();
 
 async function seriesVideos(imdbId: string): Promise<MetaVideo[] | null> {
   const hit = cache.get(imdbId);
@@ -39,8 +41,13 @@ async function seriesVideos(imdbId: string): Promise<MetaVideo[] | null> {
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
       if (res.ok) {
-        const payload = (await res.json()) as { meta?: { videos?: MetaVideo[] } };
+        const payload = (await res.json()) as { meta?: { videos?: MetaVideo[]; name?: string } };
         videos = Array.isArray(payload.meta?.videos) ? payload.meta!.videos! : null;
+        if (typeof payload.meta?.name === 'string') {
+          seriesNames.delete(imdbId);
+          seriesNames.set(imdbId, payload.meta.name);
+          while (seriesNames.size > MAX_ENTRIES) seriesNames.delete(seriesNames.keys().next().value!);
+        }
       }
     } catch {
       // Cinemeta down or slow: fall through with null, the pipeline just loses
@@ -86,6 +93,31 @@ export async function episodeTitleFor(
   const v = videos.find((x) => x.season === season && (x.episode ?? x.number) === episode);
   const title = v?.name ?? v?.title;
   return typeof title === 'string' && title.trim().length > 0 ? title.trim() : undefined;
+}
+
+const generic=(s:string)=>/^(?:episode|ep|chapter|part|capitulo|capítulo|folge|épisode|episodio|bölüm|حلقة|الحلقة)\s*\d+$/i.test(s.trim())||/^\d+$/.test(s.trim());
+const plain=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g,'');
+
+/** Titles of the series' other episodes: a release naming one of them is another episode, whatever number it carries
+ *  (Twin Peaks: "S01 E01 - Traces to Nowhere" is episode 2, filed as 1 by sites that count the pilot as 0).
+ *  Generic titles ("Episode 2"), titles shared with the requested one, and titles one contains the other are left out. */
+export async function otherEpisodeTitlesFor(imdbId:string,season:number,episode:number):Promise<string[]>{
+  const videos=await seriesVideos(imdbId);
+  if(!videos)return [];
+  const own=videos.filter(x=>x.season===season&&(x.episode??x.number)===episode).map(v=>v.name??v.title).find((t):t is string=>typeof t==='string'&&t.trim().length>0);
+  if(!own||generic(own))return [];
+  const mine=plain(own),series=plain(seriesNames.get(imdbId)??''),seen=new Set<string>(),out:string[]=[];
+  for(const v of videos){
+    if(v.season===season&&(v.episode??v.number)===episode)continue;
+    const title=v.name??v.title;
+    if(typeof title!=='string'||!title.trim()||generic(title))continue;
+    const p=plain(title);
+    if(p.length<8||p.includes(mine)||mine.includes(p)||(series&&(series.includes(p)||p.includes(series)))||seen.has(p))continue;
+    seen.add(p);out.push(title.trim());
+  }
+  // A title two episodes share names neither of them.
+  const counts=new Map<string,number>();for(const v of videos){const t=v.name??v.title;if(typeof t==='string')counts.set(plain(t),(counts.get(plain(t))??0)+1);}
+  return out.filter(t=>(counts.get(plain(t))??0)===1);
 }
 
 /** A series id with an explicit season and episode, e.g. `tt9335498:3:1`. */

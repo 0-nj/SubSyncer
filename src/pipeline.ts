@@ -394,6 +394,27 @@ function keepUnchecked(checked:Candidate[],rest:Candidate[],maxResults:number):C
   });
 }
 
+/** Rows of one language with the same release name from different sites are one file listed twice: the first stays.
+ *  Two rows from the same site keep both (separate uploads). Names too short to tell files apart are left alone. */
+export function withoutMirrors(rows:Candidate[]):Candidate[]{
+  const seen=new Map<string,Set<string>>();
+  return rows.filter(c=>{
+    const name=c.releaseText.toLowerCase().replace(/\.(?:srt|ass|ssa|vtt|sub|zip)$/,'').replace(/[^\p{L}\p{N}]+/gu,'');
+    if(name.length<12||c.raw.machineTranslated===true)return true;
+    const key=canonicalLanguage(c.raw.lang)+'|'+name,source=verificationSource(c),sites=seen.get(key);
+    if(!sites){seen.set(key,new Set([source]));return true;}
+    if(sites.has(source))return true;
+    sites.add(source);return false;
+  });
+}
+
+/** A full subtitle whose last line comes before 60% of the video's last known line belongs to a shorter episode. */
+export function endsTooEarly(timeline:number[],reference:VideoTimingReference):boolean{
+  const videoEnd=Math.max(0,...[reference,...reference.alternatives??[]].map(t=>t.timeline.at(-1)??0));
+  const last=timeline.at(-1);
+  return timeline.length>=50&&last!==undefined&&videoEnd>=20*60&&last<videoEnd*.6;
+}
+
 /** Assess only the downloaded candidates; reused by the first-ready scan. */
 function assessTimings(
   fetched:Array<{c:Candidate;result:Fetched}>,extras:RequestExtras,target:ParsedRelease,
@@ -462,6 +483,11 @@ function assessTimings(
       verification=withExternalTiming(verification,result.timeline,result.cues,videoReference,externalReference);
       // A previous video's saved correction cannot validate a new video through filename/consensus alone.
       if(c.raw.syncFallback===true&&isTrustedSubtitleOrigin(c.raw)&&!videoReference&&!externalReference&&verification.timingSource!=='hash')verification={...verification,timingAnchored:false,timingSource:undefined,agreement:undefined,offset:undefined,rate:undefined,differentCut:undefined,groupConsistent:undefined};
+      // Ends long before the video does (lines stop at 46 min of a 94-min episode): another, shorter episode.
+      if(videoReference&&!videoReference.speech&&endsTooEarly(result.timeline,videoReference)&&!isForced(detectForced(c.releaseText,result.verification))){
+        verified.push({...c,verification,dropped:'wrong episode',reasons:[...c.reasons,'ends before the video']});
+        continue;
+      }
       const next: Candidate = { ...c, verification, ...(verification.timingSource==='embedded'&&verification.agreement!==undefined?{reasons:[...c.reasons,'video timing reference']}:{}) };
       // The video itself outranks any hash claim: a measured mismatch even after
       // correction takes the hash bonus back, so the claim cannot outrank others.
@@ -593,6 +619,8 @@ export interface RequestIdentity {
   arcKeywords?: string[];
   /** Keywords naming a different arc of the same anime. */
   foreignArcKeywords?: string[];
+  /** Titles of the series' other episodes (Cinemeta). */
+  otherEpisodeTitles?: string[];
   /** The title is anime, whose releases may be filed under a different season. */
   anime?: boolean;
 }
@@ -618,6 +646,7 @@ async function rankSubtitles(subs:RawSubtitle[],extras:RequestExtras,config:Conf
     ...(identity.absoluteEpisode !== undefined ? { absoluteEpisode: identity.absoluteEpisode } : {}),
     ...(identity.arcKeywords ? { arcKeywords: identity.arcKeywords } : {}),
     ...(identity.foreignArcKeywords ? { foreignArcKeywords: identity.foreignArcKeywords } : {}),
+    ...(identity.otherEpisodeTitles?.length ? { otherEpisodeTitles: identity.otherEpisodeTitles } : {}),
     ...(identity.anime ? { anime: true } : {}),
   });
   return {target,ranked:rank(extras.filename||extras.videoHash?scored:applyPriors(scored,identity.noDetails))};
@@ -696,6 +725,9 @@ export async function runPipeline(
   // Keep hidden, inspected candidates available for selection-time recovery,
   // including when the viewer chooses a single result per language.
   const selectionPool=ordered;
+  // The same file listed by two sites (SubDL and Subsource share uploads; OpenSubtitles mirrors) took two of the few
+  // rows: keep the first of each language + release name + other site. They stay in selectionPool as backups.
+  ordered=withoutMirrors(ordered);
   if(config.preferSynced)ordered=preferSyncedSubtitles(ordered,c=>timingReady(c.verification,config.autoShift),c=>c.raw.lang);
   if (config.maxResults > 0) ordered = capPerLanguage(ordered, config.maxResults);
 

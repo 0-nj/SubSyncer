@@ -6,7 +6,7 @@ import { WorkLimiter ,WorkQueueFullError} from '../work-limit.js';
 import {embeddedLanguage,embeddedTrackRank} from './track-language.js';
 import { VideoReader, videoHash } from './range.js';
 import { readIndexedSubtitles } from './mkvcues.js';
-import { sampleTimings,sampleTimingTracks,type SampleOptions } from './probe.js';
+import { sampleTimings,sampleTimingTracks,type SampleOptions,SAMPLE_MIN_ONSETS,SAMPLE_WINDOWS,SAMPLE_WINDOW_SECONDS,BACKGROUND_WINDOWS,BACKGROUND_WINDOW_SECONDS } from './probe.js';
 import { findVideoFiles, matchesVideoSize, NZB_FILE_RATIO, sameName, type VideoSourceOptions,type VideoFile } from './sources.js';
 import {TimingCache,timingCacheDir,timingKey,VIDEO_REFERENCE_CACHE_POLICY} from './cache.js';
 import {join} from 'node:path';
@@ -125,7 +125,7 @@ export class VideoTimingService {
     const dir=options.cacheDir??timingCacheDir();
     this.diagnostics=new TimingDiagnostics(dir);
     this.shared=new TimingCache(dir?join(dir,'references'):undefined,(value:unknown):value is VideoTimingReference=>{
-      const validTrack=(t:VideoTimingTrack)=>!!t&&Array.isArray(t.timeline)&&t.timeline.length>=50&&t.timeline.length<=100000&&t.timeline.every(Number.isFinite)&&(t.cues===undefined||(Array.isArray(t.cues)&&t.cues.length<=100000&&t.cues.every(c=>!!c&&Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end>c.start)))&&(t.language===undefined||(typeof t.language==='string'&&t.language.length<=16))&&(t.sdh===undefined||typeof t.sdh==='boolean');
+      const validTrack=(t:VideoTimingTrack)=>!!t&&Array.isArray(t.timeline)&&t.timeline.length>=SAMPLE_MIN_ONSETS&&t.timeline.length<=100000&&t.timeline.every(Number.isFinite)&&(t.cues===undefined||(Array.isArray(t.cues)&&t.cues.length<=100000&&t.cues.every(c=>!!c&&Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end>c.start)))&&(t.language===undefined||(typeof t.language==='string'&&t.language.length<=16))&&(t.sdh===undefined||typeof t.sdh==='boolean');
       const validSpeech=(s:SpeechReference|undefined)=>!!s&&Number.isFinite(s.duration)&&Array.isArray(s.windows)&&s.windows.length>=3&&s.windows.length<=32&&s.windows.every(w=>Array.isArray(w)&&w.length===2&&w.every(Number.isFinite)&&w[1]>w[0])&&Array.isArray(s.onsets)&&s.onsets.length>=12&&s.onsets.length<=5000&&s.onsets.every(Number.isFinite);
       const v=value as VideoTimingReference;return !!v&&v.source==='embedded'&&(v.trusted===undefined||typeof v.trusted==='boolean')&&(v.fps===undefined||(typeof v.fps==='number'&&v.fps>=1&&v.fps<=300))&&(v.fingerprint===undefined||(typeof v.fingerprint==='string'&&/^[a-f0-9]{64}$/.test(v.fingerprint)))&&(v.videoSize===undefined||(Number.isSafeInteger(v.videoSize)&&v.videoSize>0))&&(v.method==='audio'?validSpeech(v.speech)&&Array.isArray(v.timeline)&&v.timeline.length<=5000&&v.timeline.every(Number.isFinite)&&v.alternatives===undefined:['mkv-index','sampled'].includes(v.method)&&validTrack(v)&&v.speech===undefined)&&Number.isFinite(v.bytesRead)&&(v.alternatives===undefined||(Array.isArray(v.alternatives)&&v.alternatives.length<=63&&v.alternatives.every(validTrack)&&[v,...v.alternatives].reduce((sum,t)=>sum+t.timeline.length,0)<=100000));
     },VIDEO_REFERENCE_CACHE_POLICY);
@@ -455,7 +455,7 @@ export class VideoTimingService {
           if(trusted)this.scheduleBackground(config,file,origins,hint,id,skipped);
           continue;
         }
-        const sampledTracks=(sampled??[]).filter(t=>t.length>=50);
+        const sampledTracks=(sampled??[]).filter(t=>t.length>=SAMPLE_MIN_ONSETS);
         if(sampledTracks.length){this.report({event:'video_timing_ready',stage:'sample',mediaId:id,source:file.source,cues:sampledTracks.reduce((n,t)=>n+t.length,0),bytes:reader.bytesRead,elapsedMs:Date.now()-started});return {reference:{timeline:sampledTracks[0]!,...(sampledTracks.length>1?{alternatives:sampledTracks.slice(1).map(timeline=>({timeline}))}:{}),source:'embedded',method:'sampled',bytesRead:reader.bytesRead,...provenance}};}
         // No subtitle track to time by: listen to the voices instead, after this response (audio sync, if on).
         if(this.scheduleAudio(config,file,origins,hint,id)){failure={code:'audio_pending',retryable:true,retryAfterMs:AUDIO_SYNC.deadlineMs};continue;}
@@ -475,6 +475,10 @@ export class VideoTimingService {
     const key=this.scopedKey(config,hint),now=Date.now(),skip=(code:TimingFailure['code'])=>this.report({event:'video_timing_failure',stage:'sample',mediaId:id,source:file.source,code,retryable:false,bytes:estimate,background:true});
     if(this.stored(config,hint)||this.backgroundKeys.has(key))return;
     if((this.backgroundFailures.get(key)??0)>now)return;
+    // The request's estimate is for 6 × 20 s; the background reads up to 8 × 45 s, shortened to fit its byte limit.
+    const perSecond=estimate/(SAMPLE_WINDOWS*SAMPLE_WINDOW_SECONDS);
+    const windowSeconds=Math.max(SAMPLE_WINDOW_SECONDS,Math.min(BACKGROUND_WINDOW_SECONDS,Math.floor(BACKGROUND_SAMPLING.maxBytes/1.5/(perSecond*BACKGROUND_WINDOWS))));
+    if(windowSeconds>SAMPLE_WINDOW_SECONDS)estimate=Math.ceil(perSecond*BACKGROUND_WINDOWS*windowSeconds);
     if(estimate>BACKGROUND_SAMPLING.maxBytes){this.backgroundFailures.set(key,now+BACKGROUND_SAMPLING.retryAfterMs);return skip('read_budget');}
     if(this.background.length>=BACKGROUND_SAMPLING.queue)return skip('queue_full');
     this.backgroundKeys.add(key);
@@ -486,8 +490,8 @@ export class VideoTimingService {
       try{
         const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
         if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase())throw Object.assign(new Error('hash mismatch'),{code:'hash_mismatch'});
-        const options:SampleOptions={chunkBytes:BACKGROUND_SAMPLING.chunkBytes,probeTimeoutMs:BACKGROUND_SAMPLING.probeTimeoutMs,capWindows:true};
-        const tracks=((this.options.sample?await this.options.sample(reader,head.url,head.size,deadline,options).then(t=>t?[t]:null):await sampleTimingTracks(reader,head.url,head.size,deadline,options))??[]).filter(t=>t.length>=50);
+        const options:SampleOptions={chunkBytes:BACKGROUND_SAMPLING.chunkBytes,probeTimeoutMs:BACKGROUND_SAMPLING.probeTimeoutMs,capWindows:true,...(windowSeconds>SAMPLE_WINDOW_SECONDS?{windows:BACKGROUND_WINDOWS,windowSeconds}:{})};
+        const tracks=((this.options.sample?await this.options.sample(reader,head.url,head.size,deadline,options).then(t=>t?[t]:null):await sampleTimingTracks(reader,head.url,head.size,deadline,options))??[]).filter(t=>t.length>=SAMPLE_MIN_ONSETS);
         if(!tracks.length)throw Object.assign(new Error('no usable tracks'),{code:'no_usable_tracks'});
         this.keep(config,hint,{timeline:tracks[0]!,...(tracks.length>1?{alternatives:tracks.slice(1).map(timeline=>({timeline}))}:{}),source:'embedded',method:'sampled',bytesRead:reader.bytesRead,trusted:true,fingerprint:videoFingerprint(head.size,head.bytes,tail.bytes),videoSize:head.size});
         this.report({event:'video_timing_ready',stage:'sample',mediaId:id,source:file.source,cues:tracks.reduce((n,t)=>n+t.length,0),bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true});

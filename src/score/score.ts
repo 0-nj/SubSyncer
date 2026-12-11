@@ -101,6 +101,8 @@ export interface ScoreOptions {
   arcKeywords?: string[];
   /** Keywords that name a *different* arc of the same anime. */
   foreignArcKeywords?: string[];
+  /** Titles of the series' other episodes: a release naming one (and not the requested title) is another episode. */
+  otherEpisodeTitles?: string[];
   /** Accepted language codes for the preferred language, e.g. ['en','eng']. */
   langPref?: string[];
   /** Drop non-preferred languages instead of demoting them. Default true. */
@@ -110,6 +112,9 @@ export interface ScoreOptions {
   /** The title is anime: its arcs are filed under conflicting season numbers, so seasons are not compared. */
   anime?: boolean;
 }
+
+/** Penalty for a release naming another episode's title when mismatches are only demoted. */
+export const OTHER_EPISODE_PENALTY = 200;
 
 /** Penalty for a live-action episode file naming another season when mismatches are only demoted. */
 export const SEASON_MISMATCH_PENALTY = 30;
@@ -208,6 +213,13 @@ export function scoreCandidate(
   }
 
   const titleMatch = names.some((n) => matchesEpisodeTitle(n, options.episodeTitle));
+  // Named after another episode of the series: the number in the name is off by one (pilot counted as 0) or wrong.
+  if (!titleMatch && !inRequestedArc && options.otherEpisodeTitles?.length &&
+    names.some((n) => options.otherEpisodeTitles!.some((t) => matchesEpisodeTitle(n, t)))) {
+    if (options.dropMismatches) return { score: -1, reasons: ['other episode title'], dropped: 'wrong episode' };
+    score -= OTHER_EPISODE_PENALTY;
+    reasons.push('other episode title');
+  }
   const identity = titleMatch || inRequestedArc;
   if (identity) {
     score += IDENTITY_WEIGHT;
