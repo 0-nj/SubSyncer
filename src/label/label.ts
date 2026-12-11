@@ -78,14 +78,14 @@ function timingDisplay(description:string,locale:string,guess=false):string {
  // Shown as plain "unconfirmed" (2026-12-05); the description itself keeps its full name.
  return indicator+' '+localize(description.replace(/^timing unconfirmed/,'unconfirmed'),locale);
 }
-/** Filename match colour: 0–35 red, 36–60 yellow, 61–79 orange, 80–100 green. */
-export function matchDot(n:number):string{return n<=35?'🔴':n<=60?'🟡':n<80?'🟠':'🟢';}
-/** "🟢 92% match" for rows timed by filename only; undefined when timing was measured (presets show no timing percent). */
+/** "name 92%" beside the timing label when timing is not confirmed; undefined once timing is confirmed or fixed.
+ *  No colour (2026-12-11): a red dot on filename similarity read as "out of sync", and an in-sync Interstellar file
+ *  showed "🔴 26%". Colours now speak only about timing: red is a measured mismatch, never a name. */
 function filenameMatchText(c:Candidate,locale:string):string|undefined{
+ if(timingReady(c.verification,true))return undefined;
  const percent=resultPercent(c);if(!percent.filename)return undefined;
  const n=Number(/^(\d{1,3})%/.exec(percent.text)?.[1]);if(!Number.isFinite(n))return undefined;
- const text=locale==='en'?n+'% match':locale==='ar'?localize(n+'% ',locale)+'تطابق':localize(n+'% filename match',locale);
- return matchDot(n)+' '+text;
+ return locale==='en'?'name '+n+'%':locale==='ar'?'الاسم '+localize(n+'%',locale):localize(n+'% filename match',locale);
 }
 
 /** Row text, e.g. `English · Erai-raws · exact file match` or `English · SDH · +2.5s`. */
@@ -168,8 +168,8 @@ export function buildRowLabel(c:Candidate,index:number,total:number,locale:strin
 
   if(c.parsed.sdh)notes.push('SDH');
   if(c.reasons.includes('timing corrected')&&timingReady(c.verification,true))notes.push(timingDisplay(c.verification?.rate!==undefined&&Math.abs(c.verification.rate-1)>.005?'drift fixed':'sync fixed',locale,c.raw.videoGuess===true));
-  // A filename match only appears on unconfirmed rows, so it replaces the "🟡 unconfirmed" label there (2026-12-05).
-  else if(!(filenameMatchText(c,locale)&&timingDescription(c).startsWith('timing unconfirmed')))notes.push(timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true));
+  // The timing label always shows; an uncoloured name match follows it on rows whose timing is not confirmed (2026-12-11).
+  else notes.push(timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true));
   if(c.reasons.includes('timing corrected')&&timingReady(c.verification,true)&&c.verification?.offset!==undefined&&Math.abs(c.verification.offset)>=.1)notes.push(`${c.verification.offset>0?'+':''}${c.verification.offset.toFixed(1)}s`);
   if(c.verification?.timingSource==='embedded'&&(c.reasons.includes('timing corrected')||timingNote(c)==='in sync'))notes.push(c.verification.speechTiming===true?'synced by audio':'video timing reference');
   const match=filenameMatchText(c,locale);
@@ -244,12 +244,12 @@ function resultFields(c:Candidate,index:number,total:number,locale:string):Recor
   filename:String(c.raw.displayFilename||compactSubtitleFilename(String(c.raw.fileName||c.raw.releaseName||c.releaseText||''))),
   source:String(c.raw.upstream||c.raw.source||localize('unknown release',locale)),
   quality:c.raw.sharedSync===true&&c.raw.syncResolution==='unknown'?(locale==='ar'?'غير معروف':phrase('Unknown',locale)):qualityParts(c.releaseText,c.parsed.source,c.parsed.resolution).map(value=>locale==='ar'?arabicQuality(value):value).join(' '),
-  // Built-in formats: the filename match replaces "🟡 unconfirmed" (custom templates still get it through syncLabel).
-  sync:filenameMatchText(c,locale)&&timingDescription(c).startsWith('timing unconfirmed')?'':timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true),
+  sync:timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true),
   syncLabel:timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true),
-  // Presets' {percent}: filename match only ("🟢 92% match"); timing percent only through custom {subtitle.percent}/{subtitle.percentText}.
+  // Presets' {percent}: the uncoloured name match ("name 92%") on rows without confirmed timing; timing percent only
+  // through custom {subtitle.percent}/{subtitle.percentText}.
   percent:filenameMatchText(c,locale)??(percent.text==='?%'?localize('?%',locale):''),
-  percentText:percent.filename?(filenameMatchText(c,locale)?.replace(/^\S+ /,'')??localize('?%',locale)):localize(percent.text==='?%'?'?%':percent.text+' timing match',locale),
+  percentText:percent.filename?(filenameMatchText(c,locale)??localize('?%',locale)):localize(percent.text==='?%'?'?%':percent.text+' timing match',locale),
  };
 }
 export function formatResultLabel(c:Candidate,index:number,total:number,locale:string,format:string,includeOrigin=true):string {

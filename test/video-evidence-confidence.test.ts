@@ -24,8 +24,8 @@ it.each(['en','ar'] as const)('does not confirm or correct agreeing release-matc
  ],extras,{...config,resultLocale},{timingStatus:'timeout'});
  expect(result.subtitles.length).toBeGreaterThan(0);expect(result.stats.timingReady).toBe(0);
  for(const row of result.subtitles){
-  // Unconfirmed rows show only their filename match (no 🟡 unconfirmed label).
-  expect(row.label).toMatch(resultLocale==='ar'?/تطابق/:/% match/);
+  // Unconfirmed rows keep the 🟡 unconfirmed label, followed by their uncoloured name match (2026-12-11).
+  expect(row.label).toMatch(resultLocale==='ar'?/🟡 .*الاسم/:/🟡 unconfirmed.*name \d+%/);
   expect(row.label).not.toMatch(/🟢 (?:in sync|sync fixed|drift fixed|timing match)/);
   const shift=parseShiftPath(new URL(row.url).pathname);
   if(shift){expect(shift.offset).toBe(0);expect(shift.rate).toBe(1);}

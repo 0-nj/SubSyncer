@@ -182,7 +182,7 @@ it('reuses a verified hash and offers other hashes only as unconfirmed candidate
  expect(result.subtitles).toHaveLength(4);expect(shared).toHaveLength(1);expect(shared[0]!.id).toContain('SubSyncer Sync');expect(shared[0]!.id).not.toContain('%');expect(parseShiftPath(new URL(shared[0]!.url).pathname)?.url).toContain(item!.id);
  expect((await f.call()).subtitles.some(row=>row.id.includes('SubSyncer Sync'))).toBe(false);
  const fallback=(await f.call('movie','tt123',f.english,'abcdef1234567890')).subtitles.filter(row=>row.id.includes('SubSyncer Sync'));
- expect(fallback).toHaveLength(1);expect(fallback[0]!.id).not.toContain('unconfirmed');expect(fallback[0]!.id).not.toContain('sync fixed');expect(fallback[0]!.id).toContain('🟢 100% match');expect(fallback[0]!.id).not.toContain('100% timing match');
+ expect(fallback).toHaveLength(1);expect(fallback[0]!.id).toContain('unconfirmed');expect(fallback[0]!.id).not.toContain('sync fixed');expect(fallback[0]!.id).toContain('name 100%');expect(fallback[0]!.id).not.toContain('100% timing match');
  const response=await fetch(f.origin+new URL(shared[0]!.url).pathname);expect(response.status).toBe(200);expect(await response.text()).toContain('حوار عربي');expect(f.translate).not.toHaveBeenCalled();
 }));
 
