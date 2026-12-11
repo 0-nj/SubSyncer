@@ -101,7 +101,7 @@ export function withVideoTiming(verification:Verification,timeline:number[],cues
  // Cache complete evidence; candidate-local details stay out, and any changed interval invalidates the key.
  const dir=timingCacheDir();
  const cache=measurements??=new TimingCache<TimingMetrics>(dir?join(dir,'verified-alignments'):undefined,validMetrics,SUBTITLE_RESULT_CACHE_POLICY);
- const key=timingKey(['embedded-timing-v9-nudge',timeline,cues??null,tracks.map(t=>[t.timeline,t.cues??null,t.language??null,t.sdh??false]),reference.fps??null,options.language?canonicalLanguage(options.language):null,options.originalLanguage?canonicalLanguage(options.originalLanguage):null,(verification.backwardCues??0)>0]);
+ const key=timingKey(['embedded-timing-v10-steps',timeline,cues??null,tracks.map(t=>[t.timeline,t.cues??null,t.language??null,t.sdh??false]),reference.fps??null,options.language?canonicalLanguage(options.language):null,options.originalLanguage?canonicalLanguage(options.originalLanguage):null,(verification.backwardCues??0)>0]);
  const saved=cache.get(key);
  if(saved)return {...verification,...saved,timingAnchored:true,timingSource:'embedded'};
  const remember=(result:Verification):Verification=>{
