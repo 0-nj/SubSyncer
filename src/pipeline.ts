@@ -404,16 +404,23 @@ function keepUnchecked(checked:Candidate[],rest:Candidate[],maxResults:number):C
  */
 export function withoutRepeatedFiles(rows:Candidate[],picked?:ReadonlyMap<string,{hash:string;misfit:boolean}>):Candidate[]{
   const key=(c:Candidate,hash?:string)=>canonicalLanguage(c.raw.lang)+'|'+(hash??c.raw.url);
-  // A copy known only from a pick never pushes out the copy checked here, whatever their order (ready rows are sorted
-  // to the top later): Grey's Anatomy S15E01 AMZN, 2026-12-12, lost its "in sync" row to a higher-ranked mirror.
-  const checked=new Set(rows.filter(c=>c.verification?.contentHash).map(c=>key(c,c.verification!.contentHash)));
-  const seen=new Set<string>();
+  // Checked rows: one per identical file. A picked row is known by its words, so the same translation re-timed for
+  // another release (each served synced to this video, so the same file in the end) is one row too. A copy known
+  // only from a pick never pushes out the checked copy, whatever their order (ready rows are sorted up later):
+  // Grey's Anatomy S15E01 AMZN, 2026-12-12, lost its "in sync" row to a higher-ranked mirror.
+  const checkedWords=new Set(rows.filter(c=>c.verification?.textHash).map(c=>key(c,c.verification!.textHash)));
+  const seen=new Set<string>(),seenWords=new Set<string>();
   return rows.filter(c=>{
     const hash=c.verification?.contentHash,known=hash?undefined:picked?.get(c.raw.url);
     if(known?.misfit)return false;
-    const k=key(c,hash??known?.hash);
-    if(seen.has(k)||(known&&checked.has(k)))return false;
-    seen.add(k);return true;
+    if(known){
+      const words=key(c,known.hash);
+      if(checkedWords.has(words)||seenWords.has(words))return false;
+      seenWords.add(words);return true;
+    }
+    const k=key(c,hash);
+    if(seen.has(k))return false;
+    seen.add(k);if(c.verification?.textHash)seenWords.add(key(c,c.verification.textHash));return true;
   });
 }
 

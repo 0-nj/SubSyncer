@@ -9,7 +9,7 @@ import {beforeDeadline} from './search-readiness.js';
 import {SELECTION_RESPONSE_MS,SELECTION_TIMING_MS,PLAYBACK_FILE_MS} from './playback-budget.js';
 import {rewriteSubtitle,type ShiftRequest} from './shift/route.js';
 import {isFetchableUrl} from './net.js';
-import {fetchAndInspect,DEFAULT_FETCH_OPTIONS,type Fetched,inspectContent,subtitleContentHash} from './verify/fetch.js';
+import {fetchAndInspect,DEFAULT_FETCH_OPTIONS,type Fetched,inspectContent,subtitleTextHash} from './verify/fetch.js';
 import {timingReady,partialTiming} from './label/timing.js';
 import {withVideoTiming,lineRetimePlan} from './verify/video-timing.js';
 import {retimeSubtitle} from './verify/line-retime.js';
@@ -38,7 +38,7 @@ export interface SelectionInput {
  shareableBackups?:string[];
 }
 interface SelectionRecord extends SelectionInput {key:string;expires:number}
-/** What a pick taught about one provider file for one video: its text (as the list-time contentHash) and whether it
+/** What a pick taught about one provider file for one video: its words (as the list-time textHash) and whether it
  *  fit the video (`misfit`: its own check failed and another file was served in its place). */
 export interface PickedRow {hash:string;misfit:boolean}
 /** One video of one title for one install; null when the app sent nothing that tells two videos apart. */
@@ -208,7 +208,7 @@ export class SelectionRecheck {
    // A conclusive check teaches the next list of this video; a timeout or missing reference teaches nothing.
    if(row.sourceUrl&&selected.original&&(reference||english)&&result.timingStatus!=='timeout'){
     const misfit=result.fallbackUsed===true;
-    if(misfit||result.timingStatus==='confirmed'||result.timingStatus==='corrected')this.rememberPick(row,subtitleContentHash(selected.original),misfit);
+    if(misfit||result.timingStatus==='confirmed'||result.timingStatus==='corrected')this.rememberPick(row,subtitleTextHash(selected.original),misfit);
    }
    return {body:JSON.stringify(result),ttlMs:reference||english?3600000:1000};
   },{deadline:selectionDeadline}));

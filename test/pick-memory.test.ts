@@ -3,7 +3,7 @@ import {SelectionRecheck,type SelectionInput} from '../src/selection-recheck.js'
 import {VideoTimingService} from '../src/video-sync/service.js';
 import {loadConfig} from '../src/config.js';
 import {withVideoTiming,fineOffset} from '../src/verify/video-timing.js';
-import {subtitleContentHash} from '../src/verify/fetch.js';
+import {subtitleTextHash,inspectContent} from '../src/verify/fetch.js';
 import {withoutRepeatedFiles} from '../src/pipeline.js';
 import type {Candidate} from '../src/types.js';
 
@@ -29,7 +29,10 @@ it('remembers what a picked file is, per video, and bumps that video\'s list rev
  expect(store.pickRevision(owner,extras)).toBe(0);
  const result=await store.download(id(store.ticket(input)!));
  expect(result?.timingStatus).toBe('corrected');
- expect(store.pickedRows(owner,'tt1:15:1',extras)?.get(input.sourceUrl!)).toEqual({hash:subtitleContentHash(srt(2)),misfit:false});
+ expect(store.pickedRows(owner,'tt1:15:1',extras)?.get(input.sourceUrl!)).toEqual({hash:subtitleTextHash(srt(2)),misfit:false});
+ // The same words re-timed are the same translation; other words are not.
+ expect(subtitleTextHash(srt(7))).toBe(subtitleTextHash(srt(2)));expect(subtitleTextHash(srt(2,'كلام'))).not.toBe(subtitleTextHash(srt(2)));
+ expect(inspectContent(Buffer.from(srt(-1))).verification.textHash).toBe(subtitleTextHash(srt(2)));
  expect(store.pickRevision(owner,extras)).toBeGreaterThan(0);
  // Another video of the same episode, or another install, learns nothing from it.
  expect(store.pickedRows(owner,'tt1:15:1',{...extras,filename:'Show.S15E01.720p.AMZN.WEB-DL.mkv'})).toBeUndefined();
@@ -49,7 +52,7 @@ it('learns nothing when the video could not be checked',async()=>{
  expect(store.pickedRows(owner,'tt1:15:1',extras)).toBeUndefined();expect(store.pickRevision(owner,extras)).toBe(0);
 });
 
-const row=(url:string,contentHash?:string):Candidate=>({raw:{id:url,url,lang:'ar'},parsed:{} as never,releaseText:url,score:0,reasons:[],...(contentHash?{verification:{ok:true,status:200,contentHash}}:{})}) as Candidate;
+const row=(url:string,words?:string):Candidate=>({raw:{id:url,url,lang:'ar'},parsed:{} as never,releaseText:url,score:0,reasons:[],...(words?{verification:{ok:true,status:200,contentHash:'bytes-'+url,textHash:words}}:{})}) as Candidate;
 it('lists one row per file: picked mirrors of a checked file merge, and picked files that did not fit drop out',()=>{
  const rows=[row('https://a/checked','h1'),row('https://b/mirror'),row('https://c/misfit'),row('https://d/new'),row('https://e/unpicked')];
  const picked=new Map([['https://b/mirror',{hash:'h1',misfit:false}],['https://c/misfit',{hash:'h3',misfit:true}],['https://d/new',{hash:'h4',misfit:false}]]);

@@ -116,6 +116,8 @@ export interface Verification {
   timingAnchored?: boolean;
   timingSource?: 'embedded' | 'hash' | 'identity' | 'release';
   contentHash?: string;
+  /** The words alone, without times or numbering: one translation re-timed for another release shares it. */
+  textHash?: string;
   providerStatus?: number;
   failureCode?: string;
   retryAt?: number;

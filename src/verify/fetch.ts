@@ -143,6 +143,7 @@ export function inspectContent(buf: Buffer, options: FetchOptions = DEFAULT_FETC
       bytes: buf.byteLength,
       cueCount: timeline.length,
       contentHash:hashCleanContent(ads!.content),
+      textHash:hashCleanText(ads!.content),
       firstCue: timeline[0],
       lastCue: timeline[timeline.length - 1],
       // Parsed timelines are sorted; keep the file-order signal that a release
@@ -177,12 +178,18 @@ export function inspectContent(buf: Buffer, options: FetchOptions = DEFAULT_FETC
   };
 }
 
-/** Attach alignment figures to a verification, given a reference timeline. */
 /** Identity of a subtitle's text after ad lines are removed: the same upload from two sites hashes alike. */
 function hashCleanContent(content:string):string{return createHash('sha256').update(content.replace(/\r\n/g,'\n').trim()).digest('hex');}
-/** The list-time `contentHash` of a decoded subtitle body, for files read outside fetchAndInspect (a pick). */
-export function subtitleContentHash(text:string):string{return hashCleanContent(stripAds(text).content);}
+/** Identity of the words alone (no numbers, times or tags): one translation re-timed for another release hashes alike. */
+function hashCleanText(content:string):string{
+  const words=content.replace(/\r\n/g,'\n').split('\n').filter(line=>!/-->/.test(line)&&!/^\s*\d+\s*$/.test(line)&&!/^\s*(?:WEBVTT|\[|Style:|Format:|Dialogue:\s*\d+,[^,]*,[^,]*,)/i.test(line))
+    .map(line=>line.replace(/<[^>]*>|\{[^}]*\}/g,'').replace(/[\s\u200e\u200f\u202a-\u202e]+/g,' ').trim()).filter(Boolean).join('\n');
+  return createHash('sha256').update(words).digest('hex');
+}
+/** The list-time `textHash` of a decoded subtitle body, for files read outside fetchAndInspect (a pick). */
+export function subtitleTextHash(text:string):string{return hashCleanText(stripAds(text).content);}
 
+/** Attach alignment figures to a verification, given a reference timeline. */
 export function withAlignment(
   verification: Verification,
   timeline: Timeline,
