@@ -7,6 +7,7 @@ import {TimingCache,timingCacheDir,timingKey,SUBTITLE_RESULT_CACHE_POLICY} from 
 import {join} from 'node:path';
 import {canonicalLanguage} from '../languages.js';
 import {planLineRetime,retimeTimeline,type RetimePlan} from './line-retime.js';
+import {plausibleRates} from './cues.js';
 import {withSpeechTiming,speechRetimePlan} from './speech-timing.js';
 
 const metricKeys=['offset','rate','agreement','runnerUp','differentCut','maxMovement','groupConsistent','groupCoverage','withinSecond','shiftImproves','shiftVerified','lineRetime'] as const;
@@ -80,14 +81,31 @@ function topTrustTracks(reference:VideoTimingReference,language?:string,original
  const top=Math.min(...considered.map(r=>r.trust));
  return considered.filter(r=>r.trust===top).map(r=>r.track);
 }
-/** Step-wise retiming against the most trusted track, accepted only if within a second of every top track. */
-export function lineRetimePlan(timeline:number[],reference:VideoTimingReference,options:{language?:string;originalLanguage?:string}={}):RetimePlan|null{
+/** A frame-rate plan replaces a plan at the video's own speed only when it places this many more of the lines. */
+const RETIME_RATE_MARGIN=.05;
+/**
+ * Step-wise retiming against the most trusted track, accepted only if within a second of every top track.
+ * `rate` is the frame-rate ratio the whole-file alignment found: a subtitle for another frame rate with ad-break steps
+ * is planned at that rate too (only that one: each try costs a planning pass).
+ */
+export function lineRetimePlan(timeline:number[],reference:VideoTimingReference,options:{language?:string;originalLanguage?:string;cues?:CueInterval[];rate?:number}={}):RetimePlan|null{
  // Voices: only a step fit that clearly beats chance (verify/speech-timing.ts) places the stretches.
  if(reference.speech)return speechRetimePlan(timeline,reference.speech);
  const top=topTrustTracks(reference,options.language,options.originalLanguage);if(!top.length)return null;
- const plan=planLineRetime(timeline,top[0]!.timeline);if(!plan)return null;
- const retimed=retimeTimeline(timeline,plan);
- return top.every(track=>withinOneSecond(retimed,track.timeline))?plan:null;
+ const track=top[0]!;
+ const accepted=(rate:number):RetimePlan|null=>{
+  const plan=planLineRetime(timeline,track.timeline,{rate,...(options.cues?{cues:options.cues}:{}),...(track.cues?{referenceCues:track.cues}:{})});
+  if(!plan)return null;
+  const retimed=retimeTimeline(timeline,plan);
+  return top.every(t=>withinOneSecond(retimed,t.timeline))?plan:null;
+ };
+ const atSpeed=accepted(1);
+ const hint=options.rate,near=(a:number,b:number)=>Math.abs(a/b-1)<.002;
+ const rate=hint!==undefined&&Number.isFinite(hint)&&!near(hint,1)?plausibleRates(reference.fps).find(r=>r!==1&&near(r,hint)):undefined;
+ // Drift at the video's own speed needs more stretches than a plan allows, so a few stretches at speed 1 stand.
+ if(rate===undefined||(atSpeed&&atSpeed.segments.length<=3))return atSpeed;
+ const scaled=accepted(rate);
+ return scaled&&(!atSpeed||scaled.matched>=atSpeed.matched+RETIME_RATE_MARGIN)?scaled:atSpeed;
 }
 /** Recent cost of aligning one track; alignment is synchronous and blocks the event loop. */
 let trackMs=250;
@@ -101,7 +119,7 @@ export function withVideoTiming(verification:Verification,timeline:number[],cues
  // Cache complete evidence; candidate-local details stay out, and any changed interval invalidates the key.
  const dir=timingCacheDir();
  const cache=measurements??=new TimingCache<TimingMetrics>(dir?join(dir,'verified-alignments'):undefined,validMetrics,SUBTITLE_RESULT_CACHE_POLICY);
- const key=timingKey(['embedded-timing-v10-steps',timeline,cues??null,tracks.map(t=>[t.timeline,t.cues??null,t.language??null,t.sdh??false]),reference.fps??null,options.language?canonicalLanguage(options.language):null,options.originalLanguage?canonicalLanguage(options.originalLanguage):null,(verification.backwardCues??0)>0]);
+ const key=timingKey(['embedded-timing-v11-far-steps',timeline,cues??null,tracks.map(t=>[t.timeline,t.cues??null,t.language??null,t.sdh??false]),reference.fps??null,options.language?canonicalLanguage(options.language):null,options.originalLanguage?canonicalLanguage(options.originalLanguage):null,(verification.backwardCues??0)>0]);
  const saved=cache.get(key);
  if(saved)return {...verification,...saved,timingAnchored:true,timingSource:'embedded'};
  const remember=(result:Verification):Verification=>{
@@ -134,7 +152,7 @@ export function withVideoTiming(verification:Verification,timeline:number[],cues
    if(verified)return {...v,shiftVerified:true};
    // No single correction fits but the subtitle may follow the video line for
    // line with step-wise drift (ad-break gaps): retime it per stretch.
-   if(v.differentCut!==undefined&&(verification.backwardCues??0)===0&&lineRetimePlan(timeline,reference,options))return {...v,lineRetime:true};
+   if(v.differentCut!==undefined&&(verification.backwardCues??0)===0&&lineRetimePlan(timeline,reference,{...options,...(cues?{cues}:{}),...(v.rate!==undefined?{rate:v.rate}:{})}))return {...v,lineRetime:true};
    return v;
   }
   if(v.differentCut===true)return v;

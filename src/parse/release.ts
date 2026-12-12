@@ -42,14 +42,22 @@ function stripTechnicalNumbers(name: string): string {
 }
 
 /** Explicit technical tags only; missing tags never imply a match or mismatch. */
-function technicalTags(name: string): Pick<ParsedRelease,'videoCodec'|'audioCodec'|'streamingService'|'edition'> {
+/** UK broadcasters, and the US one that airs them cut down. Bare `UK`/`US` only in capitals, so a film named "Us" is no tag. */
+const UK_BROADCAST=/\b(?:itvx?|bbc(?:[ .-]?(?:one|two|three|four))?|iplayer|ch4|channel[ .-]?4|all4|britbox|sky[ .-]?(?:atlantic|one|max|showcase))\b/i;
+const US_BROADCAST=/\b(?:pbs|masterpiece)\b/i;
+function broadcastRegion(n:string):'uk'|'us'|undefined{
+ const tags=n.split(/[\s.\-[\]()]+/);
+ const uk=UK_BROADCAST.test(n)||tags.includes('UK'),us=US_BROADCAST.test(n)||tags.includes('US');
+ return uk===us?undefined:uk?'uk':'us';
+}
+function technicalTags(name: string): Pick<ParsedRelease,'videoCodec'|'audioCodec'|'streamingService'|'edition'|'broadcastRegion'> {
  const n=name.replace(/_/g,' ');
  const videoCodec=/\b(?:x[ .-]?265|h[ .-]?265|hevc)\b/i.test(n)?'hevc':/\b(?:x[ .-]?264|h[ .-]?264|avc)\b/i.test(n)?'avc':/\bav1\b/i.test(n)?'av1':/\b(?:xvid|divx)\b/i.test(n)?'mpeg4':undefined;
  const audioCodec=/\b(?:true[ .-]?hd)\b/i.test(n)?'truehd':/\bdts[ .-]?(?:hd[ .-]?)?ma\b/i.test(n)?'dts-hd-ma':/\bdts[ .-]?hd\b/i.test(n)?'dts-hd':/\bdts\b/i.test(n)?'dts':/\b(?:e[ .-]?ac[ .-]?3|ddp|dd\+|dolby[ .-]?digital[ .-]?plus)(?=$|[^a-z])/i.test(n)?'eac3':/\b(?:ac[ .-]?3|dd|dolby[ .-]?digital)\b/i.test(n)?'ac3':/\baac(?=$|[^a-z0-9]|[1-8](?:\.\d)?(?:$|[^a-z0-9]))/i.test(n)?'aac':/\bflac\b/i.test(n)?'flac':/\b(?:lpcm|pcm)\b/i.test(n)?'pcm':/\b(?:opus|mp3)\b/i.exec(n)?.[0].toLowerCase();
  const services:Array<[RegExp,string]>=[[/\b(?:nf|netflix)\b/i,'netflix'],[/\b(?:amzn|amazon)\b/i,'amazon'],[/\b(?:dsnp|disney[ .-]?plus)\b/i,'disney'],[/\b(?:atvp|apple[ .-]?tv)\b/i,'apple'],[/\b(?:hmax|hbo[ .-]?max)\b/i,'hbo'],[/\b(?:cr|crunchyroll)\b/i,'crunchyroll'],[/\b(?:hulu)\b/i,'hulu'],[/\b(?:pcok|peacock)\b/i,'peacock'],[/\b(?:pmtp|paramount[ .-]?plus)\b/i,'paramount']];
  const streamingService=services.find(([re])=>re.test(n))?.[1];
  const edition=/\b(?:director'?s?[ .-]?cut|dc)\b/i.test(n)?'directors-cut':/\b(?:extended|ext)\b/i.test(n)?'extended':/\b(?:unrated|uncensored)\b/i.test(n)?'unrated':/\btheatrical\b/i.test(n)?'theatrical':/\bimax\b/i.test(n)?'imax':undefined;
- return {videoCodec,audioCodec,streamingService,edition};
+ return {videoCodec,audioCodec,streamingService,edition,broadcastRegion:broadcastRegion(n)};
 }
 
 function detectSource(name: string): string | undefined {
@@ -285,6 +293,7 @@ export async function parseRelease(name: string): Promise<ParsedRelease> {
     audioCodec: technical.audioCodec,
     streamingService: technical.streamingService,
     edition: technical.edition,
+    broadcastRegion: technical.broadcastRegion,
     sdh: winner.sdh || other.sdh,
     dub: winner.dub || other.dub,
   };

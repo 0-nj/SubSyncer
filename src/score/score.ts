@@ -13,6 +13,7 @@ export const WEIGHTS = {
   audioCodec: 3,
   streamingService: 5,
   edition: 20,
+  broadcastRegion: 20,
   episode: 14,
   season: 10,
   year: 8,
@@ -267,11 +268,11 @@ export function scoreCandidate(
   if (target.videoCodec && p.videoCodec) {
     score += target.videoCodec === p.videoCodec ? WEIGHTS.videoCodec * boost : -MISMATCH_PENALTIES.videoCodec;
   }
-  for (const field of ['audioCodec','streamingService','edition'] as const) {
+  for (const field of ['audioCodec','streamingService','edition','broadcastRegion'] as const) {
     if (!target[field] || !p[field]) continue;
     if (target[field] === p[field]) {
       score += WEIGHTS[field] * boost;
-      reasons.push(field === 'audioCodec' ? p[field]!.toUpperCase() : p[field]!);
+      reasons.push(field === 'audioCodec' || field === 'broadcastRegion' ? p[field]!.toUpperCase() : p[field]!);
     } else {
       score -= WEIGHTS[field];
     }
@@ -306,6 +307,7 @@ export function releaseAffinity(p: ParsedRelease, target: ParsedRelease): number
     s += target.videoCodec === p.videoCodec ? WEIGHTS.videoCodec : -MISMATCH_PENALTIES.videoCodec;
   }
   if (target.edition && p.edition) s += target.edition === p.edition ? WEIGHTS.edition : -WEIGHTS.edition;
+  if (target.broadcastRegion && p.broadcastRegion) s += target.broadcastRegion === p.broadcastRegion ? WEIGHTS.broadcastRegion : -WEIGHTS.broadcastRegion;
   if (target.year !== undefined && p.year === target.year) s += WEIGHTS.year;
   return s;
 }

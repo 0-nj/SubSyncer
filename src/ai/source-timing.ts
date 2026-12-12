@@ -15,7 +15,7 @@ export function alignAISource(body:string,reference:VideoTimingReference|null):{
  if(!timingReady(v,true))return {...unchanged,status:partialTiming(v)?'partial':v.differentCut?'mismatch':'unconfirmed'};
  if(v.lineRetime===true){
   // Step-wise drift: retime each stretch so translated dialogue lands on the video.
-  const plan=lineRetimePlan(inspected.timeline,reference),retimed=plan?retimeSubtitle(body,plan):null;
+  const plan=lineRetimePlan(inspected.timeline,reference,{...(inspected.cues?{cues:inspected.cues}:{}),...(v.rate!==undefined?{rate:v.rate}:{})}),retimed=plan?retimeSubtitle(body,plan):null;
   if(retimed)return {body:retimed,status:'corrected',agreement:v.agreement,offset:0,rate:1};
  }
  const shift={offset:v.offset??0,rate:v.rate??1};

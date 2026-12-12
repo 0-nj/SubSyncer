@@ -60,6 +60,8 @@ export interface ParsedRelease {
   streamingService?: string;
   /** Explicit cut/edition, e.g. extended or theatrical. */
   edition?: string;
+  /** Broadcaster cut of a UK show: `uk` (ITV, BBC, Channel 4, Sky) or `us` (PBS Masterpiece), which can differ in length. */
+  broadcastRegion?: 'uk' | 'us';
   /** True when the name advertises SDH / closed captions. */
   sdh: boolean;
   /** True when the name advertises that it is timed to a dub. */

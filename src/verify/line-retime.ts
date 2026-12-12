@@ -1,30 +1,140 @@
 import {formatClock,isAssContent,parseTimingHeader,type TimingLine} from '../shift/timestamps.js';
+import type {CueInterval} from './groups.js';
+import {removeExpiredCues} from '../shift/rewrite.js';
 /**
  * Step-wise retiming for subtitles that drift in steps (e.g. ad-break gaps). A Viterbi pass over
  * nearby line pairings keeps only long, consistent levels, which chance matches cannot form.
  */
 export interface RetimeSegment {from:number;delta:number}
-export interface RetimePlan {segments:RetimeSegment[];matched:number}
+/** `rate` (default 1) scales subtitle time before each stretch's delta: a 25 fps file with ad gaps on a 23.976 video. */
+export interface RetimePlan {segments:RetimeSegment[];matched:number;rate?:number}
+export interface RetimeOptions {
+ /** Frame-rate ratio applied to the subtitle before planning. */
+ rate?:number;
+ /** Line spans of the subtitle and the reference (seconds); without them a line lasts until the next, at most 2.5 s. */
+ cues?:readonly CueInterval[];
+ referenceCues?:readonly CueInterval[];
+}
 
 /** Bound the Viterbi pass; real subtitles have a few thousand lines. */
 export const MAX_RETIME_CUES=5000;
 /** minMatched: a translation merges and splits lines, so even a synced Arabic file has only ~45–60% of its starts
  *  within 0.3 s of an English line (a wrong episode or show: ~10%). The plan is only a proposal: lineRetimePlan
  *  accepts it only when the retimed file is within a second of every trusted track, in every third, beating chance. */
-const LIMITS={maxDelta:30,tolerance:.3,jumpCost:6,unmatchedCost:1,minSegmentLines:15,minMatched:.35,maxSegments:12,maxRawSegments:60,candidates:12,
+const LIMITS={maxDelta:30,earliest:-120,latest:180,tolerance:.3,jumpCost:6,unmatchedCost:1,minSegmentLines:15,minMatched:.35,maxSegments:12,maxRawSegments:60,candidates:12,
  levelMargin:.1,minSegmentFit:.3,chanceShifts:[-8,-5,-3,3,5,8]};
 
+/** Speech spans compared on a 0.5 s grid. A window of lines is matched by where its pattern of speech and silence
+ *  correlates with the reference, which a translation keeps when it merges or splits lines (starts alone do not). */
+const SPAN={bin:.5,window:40,step:20,coarse:2,minCorr:.3,peaks:2,maxOutside:.4,cluster:.4,minWindows:2,maxLevels:24,refineTolerance:.75,minRefined:8};
+type Span=[number,number];
+function spansFor(starts:number[],cues:readonly CueInterval[]|undefined,rate:number):Span[]{
+ const valid=(cues??[]).filter(c=>Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end>c.start);
+ if(valid.length>=starts.length*.5)return valid.map(c=>[c.start*rate,c.end*rate] as Span).sort((a,b)=>a[0]-b[0]);
+ return starts.map((t,i)=>{const next=starts[i+1];return [t*rate,(next!==undefined&&next>t?Math.min(next,t+2.5):t+2.5)*rate] as Span;});
+}
+function speechGrid(spans:Span[]):Float32Array{
+ const end=spans.reduce((m,s)=>Math.max(m,s[1]),0),grid=new Float32Array(Math.ceil(end/SPAN.bin)+2);
+ for(const [a,b] of spans){
+  for(let k=Math.floor(a/SPAN.bin);k*SPAN.bin<b&&k<grid.length;k++){
+   const lo=Math.max(a,k*SPAN.bin),hi=Math.min(b,(k+1)*SPAN.bin);
+   if(hi>lo)grid[k]=Math.min(1,grid[k]!+(hi-lo)/SPAN.bin);
+  }
+ }
+ return grid;
+}
+function nearestIn(sorted:number[],t:number):number{
+ let lo=0,hi=sorted.length;while(lo<hi){const mid=(lo+hi)>>1;if(sorted[mid]!<t)lo=mid+1;else hi=mid;}
+ const a=sorted[lo-1],b=sorted[lo];
+ return a===undefined?b!:b===undefined?a:t-a<=b-t?a:b;
+}
+/**
+ * Levels (reference − subtitle) that whole windows of lines sit at, from -120 s to +180 s: far beyond the nearest-line
+ * candidates, as when a recap or a long ad break was cut. A level counts only when two windows (half-overlapping) agree.
+ */
+export function spanLevels(sub:number[],ref:number[],subSpans:Span[],refSpans:Span[]):number[]{
+ const subGrid=speechGrid(subSpans),refGrid=speechGrid(refSpans),found:Array<{level:number;window:number}>=[];
+ const refPairs=new Float32Array(refGrid.length);for(let j=0;j<refGrid.length;j++)refPairs[j]=refGrid[j]!+(j+1<refGrid.length?refGrid[j+1]!:0);
+ const minShift=Math.round(LIMITS.earliest/SPAN.bin),maxShift=Math.round(LIMITS.latest/SPAN.bin);
+ for(let w=0,start=0;start<subSpans.length;w++,start+=SPAN.step){
+  const lines=subSpans.slice(start,start+SPAN.window);
+  if(lines.length<SPAN.window/2&&start>0)break;
+  const from=Math.max(0,Math.floor(lines[0]![0]/SPAN.bin)-4),to=Math.min(subGrid.length-1,Math.ceil(lines.at(-1)![1]/SPAN.bin)+4),len=to-from+1;
+  if(len<20)continue;
+  let mean=0;for(let k=from;k<=to;k++)mean+=subGrid[k]!;mean/=len;
+  const centred=new Float32Array(len);let norm=0;
+  for(let k=0;k<len;k++){const v=subGrid[from+k]!-mean;centred[k]=v;norm+=v*v;}
+  if(norm<1e-4)continue;norm=Math.sqrt(norm);
+  const maxOutside=Math.floor(len*SPAN.maxOutside);
+  // Reference bins outside the grid count as silence; loops stay inside the arrays (out-of-range reads are slow).
+  const corr=(shift:number):number=>{
+   const r0=from+shift;if(r0< -maxOutside||r0+len>refGrid.length+maxOutside)return -1;
+   const lo=Math.max(0,-r0),hi=Math.min(len,refGrid.length-r0);
+   let dot=0,sum=0,sum2=0;
+   for(let k=lo;k<hi;k++){const r=refGrid[r0+k]!;sum+=r;sum2+=r*r;dot+=centred[k]!*r;}
+   const variance=sum2-sum*sum/len;
+   return variance<1e-4?-1:dot/(norm*Math.sqrt(variance));
+  };
+  // Coarse scan on a 1 s grid (pairs of bins), then the best peaks are refined bin by bin.
+  const half=len>>1,coarse=new Float32Array(half);let coarseNorm=0,coarseMean=0;
+  for(let k=0;k<half;k++){coarse[k]=subGrid[from+2*k]!+subGrid[from+2*k+1]!;coarseMean+=coarse[k]!;}
+  coarseMean/=half;for(let k=0;k<half;k++){coarse[k]=coarse[k]!-coarseMean;coarseNorm+=coarse[k]!*coarse[k]!;}
+  coarseNorm=Math.sqrt(coarseNorm);
+  const coarseCorr=(shift:number):number=>{
+   const r0=from+shift;if(coarseNorm<1e-4||r0< -maxOutside||r0+len>refGrid.length+maxOutside)return -1;
+   const lo=Math.max(0,Math.ceil(-r0/2)),hi=Math.min(half,Math.floor((refPairs.length-r0+1)/2));
+   let dot=0,sum=0,sum2=0;
+   for(let k=lo;k<hi;k++){const r=refPairs[r0+2*k]!;sum+=r;sum2+=r*r;dot+=coarse[k]!*r;}
+   const variance=sum2-sum*sum/half;
+   return variance<1e-4?-1:dot/(coarseNorm*Math.sqrt(variance));
+  };
+  const scored:Array<{shift:number;corr:number}>=[];
+  for(let shift=minShift;shift<=maxShift;shift+=SPAN.coarse)scored.push({shift,corr:coarseCorr(shift)});
+  scored.sort((a,b)=>b.corr-a.corr);
+  const peaks:Array<{shift:number;corr:number}>=[];
+  for(const c of scored.slice(0,SPAN.peaks*4)){
+   if(peaks.length>=SPAN.peaks)break;
+   if(peaks.some(p=>Math.abs(p.shift-c.shift)<4))continue;
+   let best={shift:c.shift,corr:-1};for(let shift=c.shift-2;shift<=c.shift+2;shift++){const v=corr(shift);if(v>best.corr)best={shift,corr:v};}
+   if(best.corr>=SPAN.minCorr)peaks.push(best);
+  }
+  // Each peak is refined to the exact level by the window's own line starts.
+  const first=sub.findIndex(t=>t>=lines[0]![0]-1e-6),starts=sub.slice(first<0?sub.length:first,(first<0?sub.length:first)+lines.length);
+  for(const p of peaks){
+   const guess=p.shift*SPAN.bin,deltas:number[]=[];
+   for(const t of starts){const r=nearestIn(ref,t+guess);if(Math.abs(r-t-guess)<=SPAN.refineTolerance)deltas.push(r-t);}
+   if(deltas.length<SPAN.minRefined)continue;
+   deltas.sort((a,b)=>a-b);found.push({level:deltas[deltas.length>>1]!,window:w});
+  }
+ }
+ found.sort((a,b)=>a.level-b.level);
+ const groups:Array<{levels:number[];windows:Set<number>}>=[];
+ for(const f of found){
+  const last=groups.at(-1);
+  if(last&&f.level-last.levels.at(-1)!<=SPAN.cluster){last.levels.push(f.level);last.windows.add(f.window);}
+  else groups.push({levels:[f.level],windows:new Set([f.window])});
+ }
+ return groups.filter(g=>g.windows.size>=SPAN.minWindows).sort((a,b)=>b.windows.size-a.windows.size).slice(0,SPAN.maxLevels).map(g=>g.levels[g.levels.length>>1]!);
+}
+
 /** Gaps only push later lines later; backwards-running lines mean a different cut, not drift. */
-export function planLineRetime(subtitle:number[],reference:number[]):RetimePlan|null{
+export function planLineRetime(subtitle:number[],reference:number[],options:RetimeOptions={}):RetimePlan|null{
  if(subtitle.length<50||reference.length<50||subtitle.length>MAX_RETIME_CUES||reference.length>MAX_RETIME_CUES)return null;
  for(let i=1;i<subtitle.length;i++)if(subtitle[i]!<subtitle[i-1]!-.5)return null;
- const sub=[...subtitle].sort((a,b)=>a-b),ref=[...reference].sort((a,b)=>a-b);
- // Candidate deltas: reference starts within the maximum delta, nearest first.
+ const rate=options.rate??1;
+ if(!Number.isFinite(rate)||rate<=0)return null;
+ const original=[...subtitle].sort((a,b)=>a-b),sub=original.map(t=>t*rate),ref=[...reference].sort((a,b)=>a-b);
+ const levels=spanLevels(sub,ref,spansFor(original,options.cues,rate),spansFor(ref,options.referenceCues,1));
+ // Candidate deltas: reference starts within the maximum delta, nearest first, after any far window level that
+ // has a reference start near this line.
  const cands:number[][]=[];let lo=0;
  for(const t of sub){
   while(lo<ref.length&&ref[lo]!<t-LIMITS.maxDelta)lo++;
   const near:number[]=[];for(let k=lo;k<ref.length&&ref[k]!<=t+LIMITS.maxDelta;k++)near.push(ref[k]!-t);
-  near.sort((a,b)=>Math.abs(a)-Math.abs(b));cands.push(near.slice(0,LIMITS.candidates*4));
+  near.sort((a,b)=>Math.abs(a)-Math.abs(b));
+  const far:number[]=[];
+  for(const level of levels){const r=nearestIn(ref,t+level),d=r-t;if(Math.abs(d-level)<=LIMITS.tolerance*2&&far.every(f=>Math.abs(f-d)>1e-3))far.push(d);}
+  cands.push([...far,...near.slice(0,LIMITS.candidates*4).filter(d=>far.every(f=>Math.abs(f-d)>1e-3))]);
  }
  // States per line: one per candidate delta, plus "unmatched" carrying the previous level.
  type State={cost:number;delta:number;matched:boolean;prev:number;jumps:number};
@@ -123,35 +233,41 @@ export function planLineRetime(subtitle:number[],reference:number[]):RetimePlan|
  }
  if(segments.length>LIMITS.maxSegments)return null;
  if(segments.some(s=>size(s)<LIMITS.minSegmentLines||!s.deltas.length))return null;
- const plan=segments.map(s=>({from:sub[s.start]!,delta:level(s.deltas)!}));
- if(plan.every(s=>Math.abs(s.delta)<.3))return null; // already in sync; nothing to retime
- if(plan.some(s=>Math.abs(s.delta)>LIMITS.maxDelta))return null;
- return {segments:plan,matched};
+ const plan=segments.map(s=>({from:original[s.start]!,delta:level(s.deltas)!}));
+ if(rate===1&&plan.every(s=>Math.abs(s.delta)<.3))return null; // already in sync; nothing to retime
+ if(plan.some(s=>s.delta<LIMITS.earliest||s.delta>LIMITS.latest))return null;
+ return {segments:plan,matched,...(rate!==1?{rate}:{})};
 }
 
+function segmentAt(plan:RetimePlan,time:number):number{
+ let at=0;for(const [k,s] of plan.segments.entries()){if(time>=s.from-1e-6)at=k;else break;}
+ return at;
+}
 export function retimeAt(plan:RetimePlan,time:number):number{
- let delta=plan.segments[0]!.delta;for(const s of plan.segments){if(time>=s.from-1e-6)delta=s.delta;else break;}
- return time+delta;
+ return time*(plan.rate??1)+plan.segments[segmentAt(plan,time)]!.delta;
 }
 export function retimeTimeline(timeline:number[],plan:RetimePlan):number[]{return timeline.map(t=>retimeAt(plan,t));}
 
 /** Retime SRT/WebVTT by plan without creating new overlaps (existing ones are kept); ASS returns null. */
 export function retimeSubtitle(body:string,plan:RetimePlan):string|null{
  if(isAssContent(body))return null;
- const lines=body.split('\n'),timings:Array<{index:number;start:number;end:number;delta:number;timing:TimingLine}>=[];
+ const lines=body.split('\n'),timings:Array<{index:number;start:number;end:number;segment:number;timing:TimingLine}>=[];
+ const rate=plan.rate??1;
  for(const [index,line] of lines.entries()){
   if(!line.includes('-->'))continue;
   const timing=parseTimingHeader(line);if(!timing)continue;
   const start=retimeAt(plan,timing.start);
-  timings.push({index,start,end:start+(timing.end-timing.start),delta:start-timing.start,timing});
+  // A line moved wholly before the video starts gets 0 → 0 and is dropped below.
+  const end=start+(timing.end-timing.start)*rate;
+  timings.push({index,start:end<=0?0:Math.max(0,start),end:Math.max(0,end),segment:segmentAt(plan,timing.start),timing});
  }
  for(let k=0;k+1<timings.length;k++){
   const a=timings[k]!,b=timings[k+1]!;
-  if(Math.abs(a.delta-b.delta)>1e-6&&a.end>b.start-.04)a.end=Math.max(a.start+.2,b.start-.04);
+  if(a.end>0&&a.segment!==b.segment&&a.end>b.start-.04)a.end=Math.max(a.start+.2,b.start-.04);
  }
  for(const t of timings){
   const {timing}=t;
   lines[t.index]=timing.before+formatClock(t.start,timing.startClock.sep)+' --> '+formatClock(t.end,timing.endClock.sep)+timing.after;
  }
- return lines.join('\n');
+ return removeExpiredCues(lines.join('\n'));
 }

@@ -427,8 +427,10 @@ it('never translates an external source from a different cut and explains it in 
  const f=await fixture();let time=10,seed=314159;
  const times=Array.from({length:200},()=>{seed=(seed*16807)%2147483647;return time+=2+(seed%500)/100;});
  const clock=(t:number)=>{const ms=Math.round(t*1000);return [Math.floor(ms/3600000),Math.floor(ms/60000)%60,Math.floor(ms/1000)%60].map(n=>String(n).padStart(2,'0')).join(':')+','+String(ms%1000).padStart(3,'0');};
- // Same lines, but the second half sits 40 s later: another cut (or film) than the video.
- f.download.mockResolvedValue(times.map((t,i)=>`${i+1}\n${clock(t+(i<100?0:40))} --> ${clock(t+(i<100?0:40)+1)}\nDialogue number ${i}`).join('\n\n'));
+ // Same lines, but the second half drifts away (40 s, then half a second more every line): another cut (or film) than
+ // the video, which neither one shift nor ad-break steps fit. (A clean 40 s step is retimed: test/far-step-retime.test.ts.)
+ const moved=(i:number)=>i<100?0:40+(i-100)*.5;
+ f.download.mockResolvedValue(times.map((t,i)=>`${i+1}\n${clock(t+moved(i))} --> ${clock(t+moved(i)+1)}\nDialogue number ${i}`).join('\n\n'));
  const prepare=vi.fn(async()=>({extras:{videoHash:'0123456789abcdef'},reference:{timeline:times,source:'embedded' as const,method:'mkv-index' as const,bytesRead:300000},status:'ready' as const}));
  f.handler.setSourceTimingService({prepare});
  const cfg=f.current.get(owner)!;cfg.verify=true;cfg.autoShift=true;

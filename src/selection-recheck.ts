@@ -145,7 +145,7 @@ export class SelectionRecheck {
     const referenceSource=verification.timingSource;
     // Step-wise drift (ad-break gaps): retime each stretch onto the video.
     if(verification.lineRetime===true){
-     const plan=config.autoShift&&safe&&reference?lineRetimePlan(inspected.timeline,reference,timingOptions):null;
+     const plan=config.autoShift&&safe&&reference?lineRetimePlan(inspected.timeline,reference,{...timingOptions,...(inspected.cues?{cues:inspected.cues}:{}),...(verification.rate!==undefined?{rate:verification.rate}:{})}):null;
      const body=plan?retimeSubtitle(clean,plan):null;
      if(body)return {body,timingStatus:'corrected',agreement:verification.agreement,offset:0,rate:1,cached:!!cached,filename:file.filename,referenceSource:'embedded'};
      // The file drifts in steps; without a retimed body (no plan, ASS Dialogue
