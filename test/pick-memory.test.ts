@@ -2,7 +2,7 @@ import {afterEach,expect,it,vi} from 'vitest';
 import {SelectionRecheck,type SelectionInput} from '../src/selection-recheck.js';
 import {VideoTimingService} from '../src/video-sync/service.js';
 import {loadConfig} from '../src/config.js';
-import {withVideoTiming} from '../src/verify/video-timing.js';
+import {withVideoTiming,fineOffset} from '../src/verify/video-timing.js';
 import {subtitleContentHash} from '../src/verify/fetch.js';
 import {withoutRepeatedFiles} from '../src/pipeline.js';
 import type {Candidate} from '../src/types.js';
@@ -56,12 +56,27 @@ it('lists one row per file: picked mirrors of a checked file merge, and picked f
  expect(withoutRepeatedFiles(rows,picked).map(r=>r.raw.url)).toEqual(['https://a/checked','https://d/new','https://e/unpicked']);
  expect(withoutRepeatedFiles(rows).map(r=>r.raw.url)).toHaveLength(5);
 });
+it('keeps the checked copy when a picked mirror of it ranks higher',()=>{
+ const rows=[row('https://b/mirror'),row('https://a/checked','h1')];
+ expect(withoutRepeatedFiles(rows,new Map([['https://b/mirror',{hash:'h1',misfit:false}]])).map(r=>r.raw.url)).toEqual(['https://a/checked']);
+});
 
 it('moves a subtitle 0.1–0.3 s off onto the video instead of calling it in sync (Grey\'s Anatomy S15E01 DSNP)',()=>{
  const cues=(o:number)=>timeline.map(t=>({start:t+o,end:t+o+1}));
- const late=withVideoTiming({ok:true,status:200},timeline.map(t=>t+.15),cues(.15),{...reference,cues:cues(0)},{language:'ar'});
- expect(late.withinSecond).toBe(true);expect(late.shiftVerified).toBe(true);expect(late.offset).toBeCloseTo(-.15,1);
+ const late=withVideoTiming({ok:true,status:200},timeline.map(t=>t+.2),cues(.2),{...reference,cues:cues(0)},{language:'ar'});
+ expect(late.withinSecond).toBe(true);expect(late.shiftVerified).toBe(true);expect(late.offset).toBeCloseTo(-.2,1);
  // Under 0.1 s stays as it is.
  const close=withVideoTiming({ok:true,status:200},timeline.map(t=>t+.05),cues(.05),{...reference,cues:cues(0)},{language:'ar'});
  expect(close.withinSecond).toBe(true);expect(close.shiftVerified).not.toBe(true);
+});
+
+it('finds a small offset to the hundredth, also against a few sampled windows of the video',()=>{
+ const sub=timeline.map((t,i)=>t+.2+(i%5-2)*.01);
+ expect(fineOffset(sub,timeline)?.offset).toBeCloseTo(-.2,1);
+ const sampled=timeline.filter(t=>Math.floor(t/60)%4===0);
+ expect(fineOffset(sub,sampled)?.offset).toBeCloseTo(-.2,1);
+ // Under 0.1 s, or no clear gain: nothing to move.
+ expect(fineOffset(timeline.map(t=>t+.06),timeline)).toBeNull();
+ let at=5;const unrelated=Array.from({length:200},(_,i)=>at+=1.7+((i*7907)%71)/9);
+ expect(fineOffset(unrelated,timeline)).toBeNull();
 });

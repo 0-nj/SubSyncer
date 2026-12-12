@@ -63,10 +63,25 @@ function shareWithin(timeline:number[],track:number[],shift:number,tolerance=WIT
 /** For a subtitle already within a second, a correction must make it clearly tighter to be worth applying. */
 function correctionImproves(timeline:number[],track:number[],offset:number,rate:number):boolean{
  const sorted=[...timeline].sort((a,b)=>a-b);
- if(shareWithin(sorted,track,offset,.3,rate)-shareWithin(sorted,track,0,.3)>=.15)return true;
- // A 0.1–0.3 s lead or lag hides inside the 0.3 s window (Grey's Anatomy S15E01 DSNP, 2026-12-12: 0.14 s late, kept
- // as "in sync"): judge it at a window it cannot hide in, on the lines that move most.
- return Math.abs(offset)>=.1&&Math.abs(rate-1)<=.001&&shareWithin(sorted,track,offset,.12,rate)-shareWithin(sorted,track,0,.12)>=.1;
+ return shareWithin(sorted,track,offset,.3,rate)-shareWithin(sorted,track,0,.3)>=.15;
+}
+/** Fine offset steps; alignment itself works in coarser steps (it put a 0.12 s lag at 0.25 s). */
+const FINE={step:.01,reach:.4,tolerance:.12,minOffset:.1,minGain:.1};
+/**
+ * A 0.1–0.4 s lead or lag hides inside the 0.3 s window that judges corrections (Grey's Anatomy S15E01 DSNP,
+ * 2026-12-12: 0.12 s late, kept as "in sync"). Search it in 0.01 s steps at a window it cannot hide in, and take the
+ * middle of the best plateau; null unless the move is at least 0.1 s and lines clearly gain.
+ */
+export function fineOffset(timeline:number[],track:number[]):{offset:number;gain:number}|null{
+ // Counted from the video's side: a sampled reference covers a few windows, the subtitle the whole video.
+ const sorted=[...timeline].sort((a,b)=>a-b),lines=[...track].sort((a,b)=>a-b),steps=Math.round(FINE.reach/FINE.step);
+ if(sorted.length<50||lines.length<30)return null;
+ const shares=Array.from({length:steps*2+1},(_,i)=>{const offset=+((i-steps)*FINE.step).toFixed(2);return {offset,share:shareWithin(lines,sorted,-offset,FINE.tolerance)};});
+ const best=Math.max(...shares.map(s=>s.share)),top=shares.filter(s=>s.share>=best-.01);
+ // Two separate peaks: no single small correction to trust.
+ if(top.some((s,i)=>i>0&&s.offset-top[i-1]!.offset>.05+1e-9))return null;
+ const offset=+(top.reduce((n,s)=>n+s.offset,0)/top.length).toFixed(2),gain=best-shares[steps]!.share;
+ return Math.abs(offset)>=FINE.minOffset&&gain>=FINE.minGain?{offset,gain}:null;
 }
 export function withinOneSecond(timeline:number[],track:number[]):boolean{
  if(timeline.length<50||track.length<50)return false;
@@ -122,7 +137,7 @@ export function withVideoTiming(verification:Verification,timeline:number[],cues
  // Cache complete evidence; candidate-local details stay out, and any changed interval invalidates the key.
  const dir=timingCacheDir();
  const cache=measurements??=new TimingCache<TimingMetrics>(dir?join(dir,'verified-alignments'):undefined,validMetrics,SUBTITLE_RESULT_CACHE_POLICY);
- const key=timingKey(['embedded-timing-v12-tight-nudge',timeline,cues??null,tracks.map(t=>[t.timeline,t.cues??null,t.language??null,t.sdh??false]),reference.fps??null,options.language?canonicalLanguage(options.language):null,options.originalLanguage?canonicalLanguage(options.originalLanguage):null,(verification.backwardCues??0)>0]);
+ const key=timingKey(['embedded-timing-v13-fine-offset',timeline,cues??null,tracks.map(t=>[t.timeline,t.cues??null,t.language??null,t.sdh??false]),reference.fps??null,options.language?canonicalLanguage(options.language):null,options.originalLanguage?canonicalLanguage(options.originalLanguage):null,(verification.backwardCues??0)>0]);
  const saved=cache.get(key);
  if(saved)return {...verification,...saved,timingAnchored:true,timingSource:'embedded'};
  const remember=(result:Verification):Verification=>{
@@ -164,6 +179,12 @@ export function withVideoTiming(verification:Verification,timeline:number[],cues
   // disagree (that veto guards whole-video moves between two cuts; this one moves no line by more than a second).
   const nudge=improves&&v.differentCut===false&&(v.agreement??0)>=.7&&(v.agreement??0)-(v.runnerUp??0)>=.2&&Math.abs(v.offset!)<=1&&Math.abs(v.rate!-1)<=.001&&
    top.every(r=>withinOneSecond(timeline.map(t=>t*v.rate!+v.offset!),r.track.timeline));
+  // Alignment's own offset is coarse: a small move (or a nudge under a second) takes the fine offset when there is one.
+  if(v.differentCut===false&&(v.agreement??0)>=.7&&(v.agreement??0)-(v.runnerUp??0)>=.2&&Math.abs((v.rate??1)-1)<=.001){
+   const fine=fineOffset(timeline,top[0]!.track.timeline);
+   if(fine&&(!nudge||Math.abs(fine.offset-v.offset!)<=.3)&&top.every(r=>withinOneSecond(timeline.map(t=>t+fine.offset),r.track.timeline)))
+    return {...v,offset:fine.offset,rate:1,maxMovement:Math.abs(fine.offset),withinSecond:true,shiftImproves:true,shiftVerified:true};
+  }
   return {...v,withinSecond:true,...(improves?{shiftImproves:true}:{}),...(nudge?{shiftVerified:true}:{})};
  };
  const rank=(a:Verification,b:Verification)=>Number(b.groupConsistent===true)-Number(a.groupConsistent===true)||(b.agreement??0)-(a.agreement??0)||(b.groupCoverage??0)-(a.groupCoverage??0);

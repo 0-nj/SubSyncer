@@ -403,12 +403,17 @@ function keepUnchecked(checked:Candidate[],rest:Candidate[],maxResults:number):C
  * place, so listing it again would repeat another row).
  */
 export function withoutRepeatedFiles(rows:Candidate[],picked?:ReadonlyMap<string,{hash:string;misfit:boolean}>):Candidate[]{
+  const key=(c:Candidate,hash?:string)=>canonicalLanguage(c.raw.lang)+'|'+(hash??c.raw.url);
+  // A copy known only from a pick never pushes out the copy checked here, whatever their order (ready rows are sorted
+  // to the top later): Grey's Anatomy S15E01 AMZN, 2026-12-12, lost its "in sync" row to a higher-ranked mirror.
+  const checked=new Set(rows.filter(c=>c.verification?.contentHash).map(c=>key(c,c.verification!.contentHash)));
   const seen=new Set<string>();
   return rows.filter(c=>{
-    const known=c.verification?.contentHash?undefined:picked?.get(c.raw.url);
+    const hash=c.verification?.contentHash,known=hash?undefined:picked?.get(c.raw.url);
     if(known?.misfit)return false;
-    const key=canonicalLanguage(c.raw.lang)+'|'+(c.verification?.contentHash??known?.hash??c.raw.url);
-    if(seen.has(key))return false;seen.add(key);return true;
+    const k=key(c,hash??known?.hash);
+    if(seen.has(k)||(known&&checked.has(k)))return false;
+    seen.add(k);return true;
   });
 }
 
