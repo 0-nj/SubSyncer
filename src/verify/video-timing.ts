@@ -63,7 +63,10 @@ function shareWithin(timeline:number[],track:number[],shift:number,tolerance=WIT
 /** For a subtitle already within a second, a correction must make it clearly tighter to be worth applying. */
 function correctionImproves(timeline:number[],track:number[],offset:number,rate:number):boolean{
  const sorted=[...timeline].sort((a,b)=>a-b);
- return shareWithin(sorted,track,offset,.3,rate)-shareWithin(sorted,track,0,.3)>=.15;
+ if(shareWithin(sorted,track,offset,.3,rate)-shareWithin(sorted,track,0,.3)>=.15)return true;
+ // A 0.1–0.3 s lead or lag hides inside the 0.3 s window (Grey's Anatomy S15E01 DSNP, 2026-12-12: 0.14 s late, kept
+ // as "in sync"): judge it at a window it cannot hide in, on the lines that move most.
+ return Math.abs(offset)>=.1&&Math.abs(rate-1)<=.001&&shareWithin(sorted,track,offset,.12,rate)-shareWithin(sorted,track,0,.12)>=.1;
 }
 export function withinOneSecond(timeline:number[],track:number[]):boolean{
  if(timeline.length<50||track.length<50)return false;
@@ -119,7 +122,7 @@ export function withVideoTiming(verification:Verification,timeline:number[],cues
  // Cache complete evidence; candidate-local details stay out, and any changed interval invalidates the key.
  const dir=timingCacheDir();
  const cache=measurements??=new TimingCache<TimingMetrics>(dir?join(dir,'verified-alignments'):undefined,validMetrics,SUBTITLE_RESULT_CACHE_POLICY);
- const key=timingKey(['embedded-timing-v11-far-steps',timeline,cues??null,tracks.map(t=>[t.timeline,t.cues??null,t.language??null,t.sdh??false]),reference.fps??null,options.language?canonicalLanguage(options.language):null,options.originalLanguage?canonicalLanguage(options.originalLanguage):null,(verification.backwardCues??0)>0]);
+ const key=timingKey(['embedded-timing-v12-tight-nudge',timeline,cues??null,tracks.map(t=>[t.timeline,t.cues??null,t.language??null,t.sdh??false]),reference.fps??null,options.language?canonicalLanguage(options.language):null,options.originalLanguage?canonicalLanguage(options.originalLanguage):null,(verification.backwardCues??0)>0]);
  const saved=cache.get(key);
  if(saved)return {...verification,...saved,timingAnchored:true,timingSource:'embedded'};
  const remember=(result:Verification):Verification=>{

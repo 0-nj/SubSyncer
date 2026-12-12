@@ -142,7 +142,7 @@ export function inspectContent(buf: Buffer, options: FetchOptions = DEFAULT_FETC
       status: status,
       bytes: buf.byteLength,
       cueCount: timeline.length,
-      contentHash:createHash('sha256').update(ads!.content.replace(/\r\n/g,'\n').trim()).digest('hex'),
+      contentHash:hashCleanContent(ads!.content),
       firstCue: timeline[0],
       lastCue: timeline[timeline.length - 1],
       // Parsed timelines are sorted; keep the file-order signal that a release
@@ -178,6 +178,11 @@ export function inspectContent(buf: Buffer, options: FetchOptions = DEFAULT_FETC
 }
 
 /** Attach alignment figures to a verification, given a reference timeline. */
+/** Identity of a subtitle's text after ad lines are removed: the same upload from two sites hashes alike. */
+function hashCleanContent(content:string):string{return createHash('sha256').update(content.replace(/\r\n/g,'\n').trim()).digest('hex');}
+/** The list-time `contentHash` of a decoded subtitle body, for files read outside fetchAndInspect (a pick). */
+export function subtitleContentHash(text:string):string{return hashCleanContent(stripAds(text).content);}
+
 export function withAlignment(
   verification: Verification,
   timeline: Timeline,

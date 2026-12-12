@@ -396,6 +396,22 @@ function keepUnchecked(checked:Candidate[],rest:Candidate[],maxResults:number):C
 
 /** Rows of one language with the same release name from different sites are one file listed twice: the first stays.
  *  Two rows from the same site keep both (separate uploads). Names too short to tell files apart are left alone. */
+/**
+ * One row per file and language. A row checked here is known by its text; an unchecked row picked before
+ * (selection-recheck.ts) is known by what that pick read: its text (one upload listed by several sites under other
+ * release names is one row) and whether it fit this video (when its own check failed another file was served in its
+ * place, so listing it again would repeat another row).
+ */
+export function withoutRepeatedFiles(rows:Candidate[],picked?:ReadonlyMap<string,{hash:string;misfit:boolean}>):Candidate[]{
+  const seen=new Set<string>();
+  return rows.filter(c=>{
+    const known=c.verification?.contentHash?undefined:picked?.get(c.raw.url);
+    if(known?.misfit)return false;
+    const key=canonicalLanguage(c.raw.lang)+'|'+(c.verification?.contentHash??known?.hash??c.raw.url);
+    if(seen.has(key))return false;seen.add(key);return true;
+  });
+}
+
 export function withoutMirrors(rows:Candidate[]):Candidate[]{
   const seen=new Map<string,Set<string>>();
   return rows.filter(c=>{
@@ -601,6 +617,9 @@ export interface RequestIdentity {
   onAutomaticSync?:(repair:{url:string;agreement:number;bodyHash:string;body:string;offset:number;rate:number})=>void;
   /** A checked file's voices hint at step-wise drift but are too few to prove it: read the extra audio windows (once). */
   onDenserAudio?:()=>void;
+  /** Provider files picked for this video before (selection-recheck.ts), keyed by provider URL: their text hash, and
+   *  whether their own check failed so another file was served in their place. */
+  pickedRows?:ReadonlyMap<string,{hash:string;misfit:boolean}>;
   /** Stop eager inspection after a ready result in each language; others sync on selection. */
   deferTiming?:boolean;
   /** Install + title: download-limited checks share one budget across this title's requests for 10 minutes. */
@@ -717,7 +736,7 @@ export async function runPipeline(
   ordered=rank(applyTimingScore(ordered,config.autoShift));
   // Timed from a file guessed from the TorBox account (the app named none): shown as a guess, not a confirmed sync.
   if(extras.videoGuess)ordered=ordered.map(c=>videoBackedTiming(c.verification)?{...c,raw:{...c.raw,videoGuess:true}}:c);
-  if(config.verify){const seen=new Set<string>();ordered=ordered.filter(c=>{const key=canonicalLanguage(c.raw.lang)+'|'+(c.verification?.contentHash??c.raw.url);if(seen.has(key))return false;seen.add(key);return true;});}
+  if(config.verify)ordered=withoutRepeatedFiles(ordered,identity.pickedRows);
 
   // Keep the ready file above unchecked metadata matches in deferred mode.
   ordered.sort((a,b)=>timingTier(b.verification,config.autoShift)-timingTier(a.verification,config.autoShift));

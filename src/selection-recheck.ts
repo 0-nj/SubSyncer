@@ -9,7 +9,7 @@ import {beforeDeadline} from './search-readiness.js';
 import {SELECTION_RESPONSE_MS,SELECTION_TIMING_MS,PLAYBACK_FILE_MS} from './playback-budget.js';
 import {rewriteSubtitle,type ShiftRequest} from './shift/route.js';
 import {isFetchableUrl} from './net.js';
-import {fetchAndInspect,DEFAULT_FETCH_OPTIONS,type Fetched,inspectContent} from './verify/fetch.js';
+import {fetchAndInspect,DEFAULT_FETCH_OPTIONS,type Fetched,inspectContent,subtitleContentHash} from './verify/fetch.js';
 import {timingReady,partialTiming} from './label/timing.js';
 import {withVideoTiming,lineRetimePlan} from './verify/video-timing.js';
 import {retimeSubtitle} from './verify/line-retime.js';
@@ -38,6 +38,15 @@ export interface SelectionInput {
  shareableBackups?:string[];
 }
 interface SelectionRecord extends SelectionInput {key:string;expires:number}
+/** What a pick taught about one provider file for one video: its text (as the list-time contentHash) and whether it
+ *  fit the video (`misfit`: its own check failed and another file was served in its place). */
+export interface PickedRow {hash:string;misfit:boolean}
+/** One video of one title for one install; null when the app sent nothing that tells two videos apart. */
+export function pickedVideoKey(owner:string,mediaId:string,extras:RequestExtras):string|null{
+ const video=extras.videoHash?'h:'+extras.videoHash.toLowerCase():extras.filename?'f:'+extras.filename+'|'+(extras.videoSize??''):null;
+ return video&&createHash('sha256').update(owner+'|'+mediaId+'|'+video).digest('hex');
+}
+const PICKED_TTL_MS=24*3600000,PICKED_VIDEOS=2000,PICKED_ROWS=60;
 /** `shareable` describes the delivered body (picked file, backup or alternative), not the ticket. */
 export interface SelectionResult {body:string;shareable?:boolean;timingStatus:TimingStatus;agreement?:number;offset:number;rate:number;cached:boolean;filename?:string;fallbackUsed?:boolean;attempts?:number;referenceSource?:'embedded'|'hash'|'release'|'none'}
 const originalUrl='https://selected.invalid/subtitle.srt';
@@ -50,6 +59,10 @@ export class SelectionRecheck {
  private cache=new ResponseCache(100,16_000_000);
  private downloads=new ResponseCache(100,16_000_000);
  private work=new WorkLimiter(8,16);
+ /** Picks per video, newest last: a reopened list merges rows that were the same file and drops rows that did not fit. */
+ private picked=new Map<string,{expires:number;rows:Map<string,PickedRow>}>();
+ /** Bumped per install + video whenever a pick teaches something new, so a cached list of that video is rebuilt. */
+ private pickRevisions=new Map<string,number>();
  constructor(private timing:VideoTimingService,private resolve:(owner:string)=>Config|null,dir=process.env.CONFIG_DIR?join(process.env.CONFIG_DIR,'..','selection-recheck'):undefined,private external?:ExternalTimingService,private load?:(url:string,language:string,timeoutMs:number)=>Promise<Fetched>){
   this.records=new PrivateRecords(dir);
   for(const file of dir?readdirSync(dir).filter(f=>/^[\w-]{32}\.bin$/.test(f)):[]){
@@ -80,6 +93,29 @@ export class SelectionRecheck {
   const id=randomBytes(24).toString('base64url'),expires=Date.now()+24*3600000;
   this.records.put(id,{...input,key,expires});this.index.set(id,{key,expires,bytes,owner:input.owner});this.byKey.set(key,id);this.prune();
   return this.index.has(id)?'/select/'+id+'.srt':undefined;
+ }
+ /** Provider files picked for this video in the last day, keyed by their provider URL. */
+ pickedRows(owner:string,mediaId:string,extras:RequestExtras):ReadonlyMap<string,PickedRow>|undefined {
+  const key=pickedVideoKey(owner,mediaId,extras);if(!key)return;
+  const entry=this.picked.get(key);if(!entry)return;
+  if(entry.expires<=Date.now()){this.picked.delete(key);return;}
+  return entry.rows;
+ }
+ /** Changes when a pick for this install's video taught the list something; part of the list cache key. */
+ pickRevision(owner:string,extras:RequestExtras):number{const key=pickedVideoKey(owner,'',extras);return key?this.pickRevisions.get(key)??0:0;}
+ private rememberPick(row:SelectionRecord,hash:string,misfit:boolean){
+  const key=pickedVideoKey(row.owner,row.mediaId,row.extras);if(!key||!row.sourceUrl)return;
+  const entry=this.picked.get(key)??{expires:0,rows:new Map<string,PickedRow>()};
+  this.picked.delete(key);entry.expires=Date.now()+PICKED_TTL_MS;
+  const before=entry.rows.get(row.sourceUrl);
+  entry.rows.delete(row.sourceUrl);entry.rows.set(row.sourceUrl,{hash,misfit});
+  if(!before||before.hash!==hash||before.misfit!==misfit){
+   const rev=pickedVideoKey(row.owner,'',row.extras)!;this.pickRevisions.delete(rev);this.pickRevisions.set(rev,Date.now());
+   while(this.pickRevisions.size>PICKED_VIDEOS)this.pickRevisions.delete(this.pickRevisions.keys().next().value!);
+  }
+  while(entry.rows.size>PICKED_ROWS)entry.rows.delete(entry.rows.keys().next().value!);
+  this.picked.set(key,entry);
+  while(this.picked.size>PICKED_VIDEOS)this.picked.delete(this.picked.keys().next().value!);
  }
  ownerOf(id:string):string|undefined {const row=this.index.get(id);return row&&row.expires>Date.now()?row.owner:undefined;}
  get(id:string):SelectionRecord|undefined {
@@ -168,6 +204,11 @@ export class SelectionRecheck {
      }
     }
     if(needsMore&&result.timingStatus!=='confirmed'&&result.timingStatus!=='corrected')this.timing.densifyAudio(config,prepared.extras,row.type,row.mediaId);
+   }
+   // A conclusive check teaches the next list of this video; a timeout or missing reference teaches nothing.
+   if(row.sourceUrl&&selected.original&&(reference||english)&&result.timingStatus!=='timeout'){
+    const misfit=result.fallbackUsed===true;
+    if(misfit||result.timingStatus==='confirmed'||result.timingStatus==='corrected')this.rememberPick(row,subtitleContentHash(selected.original),misfit);
    }
    return {body:JSON.stringify(result),ttlMs:reference||english?3600000:1000};
   },{deadline:selectionDeadline}));

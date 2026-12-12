@@ -947,7 +947,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
     if(cachedTiming)parsed.extras=cachedTiming.extras;
     // Background confirmation must bypass an earlier unconfirmed response immediately.
     const cachedEnglish=externalTiming.peek(owner,parsed.extras,parsed.type,parsed.id,cachedTiming?.reference);
-    const key = `${owner}|${cacheFingerprint(config)}|${route.rest}|${JSON.stringify(parsed.extras)}|${ai.publicRevision()}|${syncLibrary.revision()}|${cachedTiming?'video-ready':'video-pending'}|english-${cachedEnglish?.source??'pending'}`;
+    const key = `${owner}|${cacheFingerprint(config)}|${route.rest}|${JSON.stringify(parsed.extras)}|${ai.publicRevision()}|${syncLibrary.revision()}|picks-${userRoute?selections.pickRevision(owner,parsed.extras):0}|${cachedTiming?'video-ready':'video-pending'}|english-${cachedEnglish?.source??'pending'}`;
     try {
       const responseDeadline=requestStarted+PLAYBACK_RESPONSE_MS;
       const targetDeadline=Math.min(responseDeadline,requestStarted+PLAYBACK_TARGET_MS);
@@ -1247,6 +1247,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           };
           identity.originalLanguage=await beforeDeadline(originalLanguageTask,Math.min(primaryDeadline,Date.now()+300),()=>undefined)??undefined;
           const verificationStarted=Date.now();
+          if(userRoute&&(parsed.type==='movie'||parsed.type==='series'))identity.pickedRows=selections.pickedRows(owner,directId,parsed.extras);
           const onSelection:RequestIdentity['onSelection']=file=>{
             // An unchecked row from a download-limited source always gets a pick link (checked, cleaned, with backups);
             // otherwise a pick link is only worth it when the video's timing can be checked.
