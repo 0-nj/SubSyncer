@@ -15,6 +15,24 @@
 
 A subtitle addon for Stremio, Nuvio and other apps that use Stremio addons. It searches many subtitle sources, ranks the results for the file you play and checks and repairs their timing. AI translation with your own key is optional. Setup and results are available in English and Arabic.
 
+## Docker images
+
+Copy the one you want:
+
+**Stable** (tested, use this):
+
+```
+ghcr.io/0-nj/subsyncer:stable
+```
+
+**Beta** (newest changes, may break):
+
+```
+ghcr.io/0-nj/subsyncer:beta
+```
+
+Both run on `linux/amd64` and `linux/arm64`. To start one, see [Run it with Docker](#run-it-with-docker).
+
 ## Features
 
 - Subtitles from Community Subtitles, Subtitle Cat and keyless OpenSubtitles, plus optional SubDL, SubSource, OpenSubtitles, Wyzie and other Stremio subtitle addons.
