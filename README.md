@@ -71,7 +71,7 @@ The image is `ghcr.io/0-nj/subsyncer` for `linux/amd64` and `linux/arm64`:
 
 | Tag | What it is |
 |---|---|
-| `stable` (also `latest`) | The tested version from the `stable` branch. Use this. |
+| `stable` | The tested version from the `stable` branch. Use this. |
 | `beta` | New changes still being tried, from the `beta` branch. May break. |
 | `1.2.3`, `1.2`, `1` | Fixed versions, from release tags. |
 

@@ -51,5 +51,5 @@ deployment. The Watchtower label above opts this service in when Watchtower
 uses `WATCHTOWER_LABEL_ENABLE=true`. Set `WATCHTOWER_CLEANUP=true` on
 Watchtower to remove the replaced local image after a successful update.
 
-`stable` (and `latest`) follow the `stable` branch; `beta` follows the `beta` branch and
+`stable` follows the `stable` branch; `beta` follows the `beta` branch and
 may break. Version tags such as `v1.2.3` publish `1.2.3`, `1.2`, and `1` tags.
