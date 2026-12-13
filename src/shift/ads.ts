@@ -333,7 +333,7 @@ function CREDIT_LINES_20261116():RegExp[] {
     // HeatDown is a download site; "turn the heat down" is speech: only the name alone on its line, or its address.
     /^[-=~.:\s>]*heat\s*down(?:\.com)?[-=~.:\s<]*$|\bheatdown\.com\b|^pepars\b|\begy\s*translator\b/i,
     /\banimanga\.gen\.tr\b|\bmovieddl\b|\bforom\.com\b|\bsous-titres\.eu\b|\buksubtitles\.ru\b|\bmissax\.com\b|\bfilmkio\b|\b4us\.tv\b/i,
-    /^[-=~.:\s>]*(?:for\s+)?(?:www\s*\.\s*)?addic7ed\s*\.\s*com[-=~.:\s<]*$|\bopen-subtitles\b|simplefiletranslator|support\s+us\s+and\s+donate|^gabung\s+sekarang\b|\bamericascardroom\b|\bwest\w*\s+art\s+tv\b|@\s*viki\.com\b|@irc\.[\w-]+\.net\b|\bpreuzeto\b/i,
+    /^[-=~.:\s>]*(?:for\s+)?(?:www\s*\.\s*)?addic7ed\s*\.\s*com[-=~.:\s<]*$|\bopen-subtitles\b|simplefiletranslator|support\s+us\s+and\s+donate|^gabung\s+sekarang\b|\bamericascardroom\b|\bwest\w*\s+art\s+tv\b|@\s*viki\.com\b|@irc\.[\w-]+\.net\b|^[-=~.:\s>*]*preuzeto\b[^?؟]*$/i,
     // a line that is only a web address ("www. addic7ed .com", "-=www.ydy.com/bbs=-", ".:: FilmKio.Com ::."), not
     // screen text in the story ("www.fbi.gov")
     new RegExp(String.raw`^[-=~.:\s>]*(?=www)${STORY_SITE}(?:www\s*\.\s*)[\w-]+(?:\s*\.\s*[\w-]+)+(?:\/\S*)?[-=~.:\s<]*$`,'i'),
@@ -399,7 +399,8 @@ function CREDIT_LINES_20261116():RegExp[] {
     /^صاحب\s+هذه\s+(?:ال)?ترجم[ةه]|حقوق\s+(?:هذه\s+)?(?:ال)?ترجم[ةه]\s+محفوظ|جميع\s+الحقوق\s+محفوظ[ةه]\s+لموقع|الحقوق\s+المتعلق[ةه]\s+ب(?:ال)?ترجم/,
     /ترجم[ةه]\s+حصر\S*\s+(?:فقط\s+)?(?:لصالح|ل|على|لمنتد)|بالترجم[ةه]\s+(?:ال)?حصري[ةه]|وبترجمتنا|^اهداء\s+(?:الى\s+)?(?:ال)?مترجم/,
     // 5. Persian fansub cards (AI sources): team, Telegram and Instagram lines
-    /تلگرام|اینستاگرام|کاری\s+از\s+تیم|^بررسی\s+ترجمه/,
+    // ("عکسهاتون همه جای اینستاگرامه" and "در اینستاگرام خود؟" are speech: the app name alone is not enough)
+    /(?:تلگرام|اینستاگرام)(?=[^?؟]*$).*?(?:کانال|ای\s*دی|آی\s*دی|پیج|دنبال\s+کنید|فالو|عضو|جوین|@|[:：]|\.com|t\.me)|(?:کانال|ای\s*دی|آی\s*دی|پیج|دنبال\s+کنید|فالو|عضو|جوین|@)[^?؟]*(?:تلگرام|اینستاگرام)[^?؟]*$|کاری\s+از\s+تیم|^بررسی\s+ترجمه/,
   ];
 }
 /** Every 2026-11-13 shape needs one of these: dialogue lines without them skip the group (a 40,000-cue file stays fast). */

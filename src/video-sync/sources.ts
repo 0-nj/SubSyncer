@@ -313,6 +313,16 @@ export function aioUsenetLink(url:string,origin:string):boolean{
   let u:URL;try{u=new URL(url);}catch{return false;}
   return u.origin===origin&&!u.username&&!u.password&&(isAioUsenetStream(u)||/^\/api\/v1\/debrid\/playback\/[^?#]{8,2000}$/.test(u.pathname)&&!u.search);
 }
+/** For the log only: why a same-name built-in Usenet row's link is not opened ('' when it is fine); no link is logged. */
+export function aioLinkProblem(url:unknown,origin:string):string{
+  if(typeof url!=='string')return ':nourl';
+  let u:URL;try{u=new URL(url);}catch{return ':badurl';}
+  if(aioUsenetLink(url,origin))return '';
+  if(u.origin!==origin)return u.hostname===new URL(origin).hostname?':scheme':':origin';
+  if(u.username||u.password)return ':auth';
+  if(u.search)return ':query';
+  return ':path';
+}
 /** A link to the install's own AIOStreams proxy: AIOStreams fetches the file, so the service sees one address only. */
 export function aioProxyLink(url:string,origin:string):boolean{
   try{const u=new URL(url);return u.origin===origin&&isAioProxyStream(u);}catch{return false;}
@@ -416,7 +426,7 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
         aioUsenetRows++;
         // For the log: how each same-name row compares with the request (size ratio, library mark); no names or links.
         {const h=stream.behaviorHints??{},n=String(h.filename||streamFilename(stream)),z=Number(h.videoSize)||0;
-         if(hint.filename&&sameName(n,hint.filename)&&sameRows.length<8)sameRows.push((stream.streamData?.library===true?'L':'')+(z&&hint.videoSize?Math.round(z/hint.videoSize*1000)/1000:'?'));}
+         if(hint.filename&&sameName(n,hint.filename)&&sameRows.length<8)sameRows.push((stream.streamData?.library===true?'L':'')+(z&&hint.videoSize?Math.round(z/hint.videoSize*1000)/1000:'?')+aioLinkProblem(stream.url,origin));}
         if(typeof stream.url!=='string'||!hint.filename||!aioUsenetLink(stream.url,origin)){unsupportedRejected++;continue;}
         const h=stream.behaviorHints??{},fileSize=aioFileSize(stream),file:VideoFile={url:stream.url,name:String(h.filename||streamFilename(stream)),size:Number(h.videoSize)||0,source:'aiostreams-usenet',...(fileSize?{fileSize}:{})};
         if(!(Number.isSafeInteger(file.size)&&file.size>=0&&videoName(file.name,hint)&&(file.size===0||usable(file,hint)))){invalidRejected++;continue;}
