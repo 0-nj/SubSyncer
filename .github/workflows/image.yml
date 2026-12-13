@@ -33,9 +33,8 @@ jobs:
           images: ghcr.io/${{ github.repository }}
           flavor: latest=false
           tags: |
-            # stable branch = stable (also latest); beta = changes still being tried.
+            # stable branch = stable; beta = changes still being tried.
             type=raw,value=stable,enable=${{ github.ref == 'refs/heads/stable' }}
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/stable' }}
             type=raw,value=beta,enable=${{ github.ref == 'refs/heads/beta' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
