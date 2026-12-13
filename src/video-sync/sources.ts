@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import type { Config } from '../config.js';
 import type { RequestExtras } from '../types.js';
+import { findWebdavFile, webdavConfig } from './webdav.js';
 import { publicFetch } from '../public-fetch.js';
 import { isFetchableUrl } from '../net.js';
 import {isAioProxyStream,isAioUsenetStream,isExternalProxyStream,isPublicVideoUrl,isTorBoxVideo,isStremThruTorBoxLink} from './range.js';
 import {selfHostServiceAllowed,homeServer} from '../runtime-settings.js';
 import {TimingError,timingFailure,retryAfterMs,refusalDetail,errorDetail,type TimingDiagnostic,type TimingFailure} from './diagnostics.js';
-export interface VideoFile {url:string;name:string;size:number;hash?:string;source:'torbox'|'premiumize'|'realdebrid'|'alldebrid'|'stream-addon'|'aiostreams-usenet'|'aiostreams-debrid';
+export interface VideoFile {url:string;name:string;size:number;hash?:string;source:'torbox'|'premiumize'|'realdebrid'|'alldebrid'|'stream-addon'|'aiostreams-usenet'|'aiostreams-debrid'|'aiostreams-webdav';
  /** An AIOStreams debrid row served through the MediaFlow or StremThru proxy set in AIOStreams (not its own proxy). */proxy?:'mediaflow'|'stremthru';
  /** A self-hosted Usenet row: its size is the NZB's, the served file is a little smaller. */nzb?:boolean;
  /** AIOStreams Usenet: its streamData.size (the same NZB-listed size as videoSize, kept for the size log). */fileSize?:number;
@@ -18,7 +19,8 @@ export const NZB_FILE_RATIO={min:.85,max:1};
 export function aioFileSize(stream:any):number|undefined{const v=stream?.streamData?.size;return Number.isSafeInteger(v)&&v>0?v:undefined;}
 export interface VideoSourceOptions {
  fetch?:typeof fetch;onDiagnostic?:(event:TimingDiagnostic)=>void;
- freshAccount?:boolean;skipStreamLookup?:boolean;skipImmediateRefresh?:boolean;discoveryDeadlineAt?:number;
+ freshAccount?:boolean;skipStreamLookup?:boolean;
+ /** Tests: the fetch for the owner's AIOStreams WebDAV (a private address, so never the public fetch). */webdavFetch?:typeof fetch;skipImmediateRefresh?:boolean;discoveryDeadlineAt?:number;
  /** Wait before asking AIOStreams a second time (tests set 0). */aioRetryMs?:number;
 }
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -405,6 +407,12 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
     if(file)return [file];
    }catch(error){report({event:'video_timing_failure',stage:'discovery',source,operation:'account_lookup',...timingFailure(error)});}
   }
+  // The server owner's own AIOStreams library over WebDAV (webdav.ts): its built-in Usenet files, found by the played name.
+  if(hint.filename&&webdavConfig())try{
+   const file=await findWebdavFile(hint,{...(options.webdavFetch?{fetch:options.webdavFetch}:{}),...(signal?{signal}:{})});
+   options.onDiagnostic?.({event:'video_timing_discovery',stage:'discovery',source:'aiostreams-webdav',operation:'library_lookup',candidates:file?1:0});
+   if(file)return [file];
+  }catch(error){report({event:'video_timing_failure',stage:'discovery',source:'aiostreams-webdav',operation:'library_lookup',...timingFailure(error)});}
   // The stream picked through SubSyncer is the fallback: an account match stays trusted and shareable.
   if(played)return [played];
   // Stream addons rediscover the file from its movie/episode identity. No torrent is added.

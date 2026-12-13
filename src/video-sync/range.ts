@@ -1,4 +1,5 @@
 import { request as httpRequest } from 'node:http';
+import { inWebdav, webdavConfig } from './webdav.js';
 import { request as httpsRequest } from 'node:https';
 import {createHash} from 'node:crypto';
 import { lookup } from 'node:dns/promises';
@@ -115,6 +116,14 @@ export class VideoReader {
   constructor(private raw:string, private addonOrigins:string[]=[], private maxBytes=32*1024*1024, timeoutMs=45000,private torBoxOrigins:string[]=[],private onDiagnostic?:(event:TimingDiagnostic)=>void,private usenetOrigins:string[]=[],private homeDebrid=false,private proxyOrigins:string[]=[]) {
     this.timer=setTimeout(()=>this.controller.abort(),timeoutMs);this.timer.unref();
   }
+  /** This reader reads a file of the server owner's AIOStreams WebDAV share (webdav.ts): links inside the share are
+   *  allowed (a private address too) and get the owner's login; nothing outside it does. Set only for a file found there. */
+  private webdav=false;
+  allowWebdav():this{this.webdav=!!webdavConfig();return this;}
+  private inShare(url:URL):boolean{return this.webdav&&inWebdav(url);}
+  private headersFor(target:URL,headers:Record<string,string>):Record<string,string>{
+    const config=this.inShare(target)?webdavConfig():undefined;return config?{...headers,Authorization:config.auth}:headers;
+  }
   close():void {clearTimeout(this.timer);this.controller.abort();this.chunks.clear();this.chunkBytes=0;}
   /** Video bytes come from TorBox only (its known domains, or a CDN origin its API just returned); other hosts may only redirect there. */
   /** A link the provider's own API returned for the install's key (TorBox, Premiumize) is read as is, whatever its host. */
@@ -124,10 +133,10 @@ export class VideoReader {
   private aioUsenet(url:URL):boolean {return this.usenetOrigins.includes(url.origin)&&(isAioUsenetStream(url)||isAioProxyStream(url));}
   /** The MediaFlow / StremThru proxy named by the install's AIOStreams row, on its stream path only. */
   private externalProxy(url:URL):boolean {return this.proxyOrigins.includes(url.origin)&&isExternalProxyStream(url);}
-  private videoAllowed(url:URL):boolean {return this.apiOrigin(url)||this.aioUsenet(url)||this.externalProxy(url)||!isRestrictedDebridVideo(url.href)&&isTorBoxVideo(url);}
+  private videoAllowed(url:URL):boolean {return this.inShare(url)||this.apiOrigin(url)||this.aioUsenet(url)||this.externalProxy(url)||!isRestrictedDebridVideo(url.href)&&isTorBoxVideo(url);}
   private allowed(url:URL):boolean {
     // A StremThru Torz link from the install's own stream addon list: only a hop, its answer must redirect to TorBox.
-    return this.apiOrigin(url)||!isRestrictedDebridVideo(url.href)&&(this.videoAllowed(url) || (url.protocol === 'https:' && !url.username && !url.password && this.addonOrigins.includes(url.origin)) || this.addonOrigins.length>0&&isStremThruTorBoxLink(url));
+    return this.inShare(url)||this.apiOrigin(url)||!isRestrictedDebridVideo(url.href)&&(this.videoAllowed(url) || (url.protocol === 'https:' && !url.username && !url.password && this.addonOrigins.includes(url.origin)) || this.addonOrigins.length>0&&isStremThruTorBoxLink(url));
   }
   /** Batch scattered subtitle packets; unsupported hosts use bounded ordinary reads. */
   async readMany(ranges:Array<{from:number;to:number}>,url=this.raw):Promise<RangeResult[]> {
@@ -151,11 +160,11 @@ export class VideoReader {
     if(this.controller.signal.aborted)throw new TimingError('Video range unavailable','timeout',true);
     checkCooldown(this.raw,url);
     const target=new URL(url);if(hops>5||!this.allowed(target))throw notTorBoxOrUnsafe(target,hops);
-    const addresses=await lookup(target.hostname,{all:true});if(!addresses.length||addresses.some(a=>!isPublicAddress(a.address)))throw new TimingError('Unsafe video address','unsafe_address',false);
+    const addresses=await lookup(target.hostname,{all:true});if(!addresses.length||!this.inShare(target)&&addresses.some(a=>!isPublicAddress(a.address)))throw new TimingError('Unsafe video address','unsafe_address',false);
     const address=pickAddress(addresses),payloadLimit=ranges.reduce((n,r)=>n+r.to-r.from+1,0),bodyLimit=payloadLimit+64*2048;
     this.requests++;
     return new Promise((resolve,reject)=>{
-      const req=(target.protocol==='https:'?httpsRequest:httpRequest)(target,{method:'GET',signal:this.controller.signal,headers:{Range:'bytes='+ranges.map(r=>r.from+'-'+r.to).join(','),'User-Agent':'SubSyncer/1.5.5','Accept-Encoding':'identity'},lookup:pinnedLookup(address)},res=>{
+      const req=(target.protocol==='https:'?httpsRequest:httpRequest)(target,{method:'GET',signal:this.controller.signal,headers:this.headersFor(target,{Range:'bytes='+ranges.map(r=>r.from+'-'+r.to).join(','),'User-Agent':'SubSyncer/1.5.5','Accept-Encoding':'identity'}),lookup:pinnedLookup(address)},res=>{
         const status=res.statusCode??500;
         if(status>=300&&status<400&&res.headers.location){res.destroy();this.readMultipart(ranges,new URL(res.headers.location,target).href,hops+1).then(resolve,reject);return;}
         if(status===429){const wait=noteRateLimit(this.raw,url,target,String(res.headers['retry-after']??''));res.destroy();reject(new TimingError('Video host rate limited','rate_limited',true,429,wait,target.hostname));return;}
@@ -219,12 +228,12 @@ export class VideoReader {
     if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||to<from||to-from+1>4*1024*1024||hops>5)throw new TimingError('Video range unavailable','range_refused',false);
     const target=new URL(url);if(!this.allowed(target))throw new TimingError('Video host is not TorBox','not_torbox',false);
     const addresses=await lookup(target.hostname,{all:true});
-    if(!addresses.length||addresses.some(a=>!isPublicAddress(a.address)))throw new TimingError('Unsafe video address','unsafe_address',false);
+    if(!addresses.length||!this.inShare(target)&&addresses.some(a=>!isPublicAddress(a.address)))throw new TimingError('Unsafe video address','unsafe_address',false);
     const address=pickAddress(addresses);
     this.requests++;
     return new Promise<RangeResult>((resolve,reject)=>{
       const req=(target.protocol==='https:'?httpsRequest:httpRequest)(target,{
-        method:'GET',signal:this.controller.signal,headers:{Range:`bytes=${from}-${to}`,'User-Agent':'SubSyncer/1.5.5','Accept-Encoding':'identity'},
+        method:'GET',signal:this.controller.signal,headers:this.headersFor(target,{Range:`bytes=${from}-${to}`,'User-Agent':'SubSyncer/1.5.5','Accept-Encoding':'identity'}),
         lookup:pinnedLookup(address),
       },res=>{
         const status=res.statusCode??500;

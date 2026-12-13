@@ -1,3 +1,4 @@
+import { webdavConfig } from './webdav.js';
 import { createHash } from 'node:crypto';
 import type {CueInterval} from '../verify/groups.js';
 import type { Config } from '../config.js';
@@ -85,7 +86,9 @@ export function referencesAgree(a:VideoTimingReference,b:VideoTimingReference):b
 }
 /** TorBox accounts that read a video hash, each pointing at its own (scoped) reference. */
 interface ReferenceCandidates {entries:Array<{account:string;size:number;key:string}>}
-export const hasVideoConnection=(config:Config)=>!!(config.playbackVideo||config.torboxApiKey||config.premiumizeApiKey||config.streamAddons?.length);
+export const hasVideoConnection=(config:Config)=>!!(config.playbackVideo||config.torboxApiKey||config.premiumizeApiKey||config.streamAddons?.length||webdavConfig());
+/** A file of the owner's AIOStreams WebDAV share is read with the owner's login (range.ts allows it for this reader only). */
+export function webdavReader(file:VideoFile,reader:VideoReader):VideoReader{return file.source==='aiostreams-webdav'?reader.allowWebdav():reader;}
 /** Holds packet times only. Credentials and signed media URLs never enter results or disk caches. */
 export class VideoTimingService {
   private fingerprintPending=new Map<string,Promise<{extras:RequestExtras;reference:VideoTimingReference|null}>>();
@@ -211,8 +214,8 @@ export class VideoTimingService {
     return [];
   }
   private reader(file:VideoFile,origins:string[],id:string,stage:()=>TimingStage,deadline=Infinity,maxBytes=32*1024*1024,maxTimeoutMs=45000):VideoReader{
-    return this.options.reader?.(file.url,origins)??new VideoReader(file.url,origins,maxBytes,Math.max(1,Math.min(maxTimeoutMs,deadline-Date.now())),file.source==='torbox'||file.source==='premiumize'||file.source==='realdebrid'||file.source==='alldebrid'?[new URL(file.url).origin]:[],event=>this.report({...event,stage:stage(),mediaId:id,source:file.source}),file.source==='aiostreams-usenet'||file.source==='aiostreams-debrid'&&!file.proxy?[new URL(file.url).origin]:[],
-      (file.source==='realdebrid'||file.source==='alldebrid')&&homeServer(),file.source==='aiostreams-debrid'&&file.proxy?[new URL(file.url).origin]:[]);
+    return this.options.reader?.(file.url,origins)??webdavReader(file,new VideoReader(file.url,origins,maxBytes,Math.max(1,Math.min(maxTimeoutMs,deadline-Date.now())),file.source==='torbox'||file.source==='premiumize'||file.source==='realdebrid'||file.source==='alldebrid'?[new URL(file.url).origin]:[],event=>this.report({...event,stage:stage(),mediaId:id,source:file.source}),file.source==='aiostreams-usenet'||file.source==='aiostreams-debrid'&&!file.proxy?[new URL(file.url).origin]:[],
+      (file.source==='realdebrid'||file.source==='alldebrid')&&homeServer(),file.source==='aiostreams-debrid'&&file.proxy?[new URL(file.url).origin]:[]));
   }
   /** Shared across installations. The video hash can be forged, so one TorBox account's read never fills it alone:
    *  a reference is kept for its own connections first and shared once a second account's read of the same hash and
@@ -363,7 +366,7 @@ export class VideoTimingService {
               // Size alone cannot identify a video when the player omitted its hash (a guess is fingerprinted and marked as one).
               const basename=(name:string)=>name.replace(/\\/g,'/').split('/').at(-1)?.toLowerCase();
               // AIOStreams reports the NZB's size for Usenet rows, not the served file's: the file was already matched by link, library or row name and size.
-              const nzbSize=file.source==='aiostreams-usenet'||file.nzb===true;
+              const nzbSize=file.source==='aiostreams-usenet'||file.source==='aiostreams-webdav'||file.nzb===true;
               if(!guessed&&nzbSize&&!config.playbackVideo&&hint.filename&&!sameName(file.name,hint.filename))console.log(JSON.stringify({event:'video_timing_name_differs',mediaId:id,source:file.source}));
               if(!guessed&&((!config.playbackVideo&&(!hint.filename||(nzbSize?!sameName(file.name,hint.filename):basename(file.name)!==basename(hint.filename))))||(!nzbSize&&hint.videoSize&&file.size>0&&!matchesVideoSize(file.size,hint.videoSize))))continue;
               const origins=(config.streamAddons??[]).map(url=>new URL(url).origin);
@@ -453,7 +456,7 @@ export class VideoTimingService {
         if(skipped!==undefined){
           failure={code:'sample_budget',retryable:false};
           this.report({event:'video_timing_failure',stage:'sample',mediaId:id,source:file.source,code:failure.code,retryable:false,bytes:reader.bytesRead,elapsedMs:Date.now()-started});
-          if(trusted)this.scheduleBackground(config,file,origins,hint,id,skipped);
+          if(trusted||file.source==='aiostreams-webdav')this.scheduleBackground(config,file,origins,hint,id,skipped);
           continue;
         }
         const sampledTracks=(sampled??[]).filter(t=>t.length>=SAMPLE_MIN_ONSETS);
@@ -472,7 +475,7 @@ export class VideoTimingService {
   }
   /** TorBox files only: a background read fills this connection's cache and counts toward sharing it (see keep). */
   private scheduleBackground(config:Config,file:VideoFile,origins:string[],hint:RequestExtras,id:string,estimate:number):void{
-    if(file.source!=='torbox'||!(this.options.backgroundSampling??process.env.VIDEO_BACKGROUND_SAMPLING!=='false')||!hint.videoHash)return;
+    if(file.source!=='torbox'&&file.source!=='aiostreams-webdav'||!(this.options.backgroundSampling??process.env.VIDEO_BACKGROUND_SAMPLING!=='false')||!hint.videoHash)return;
     const key=this.scopedKey(config,hint),now=Date.now(),skip=(code:TimingFailure['code'])=>this.report({event:'video_timing_failure',stage:'sample',mediaId:id,source:file.source,code,retryable:false,bytes:estimate,background:true});
     if(this.stored(config,hint)||this.backgroundKeys.has(key))return;
     if((this.backgroundFailures.get(key)??0)>now)return;
@@ -496,7 +499,7 @@ export class VideoTimingService {
         const clusters=!this.options.sample&&isMatroska(head.bytes)?await sampleClusterSubtitles(head.url,reader,{windows:options.windows??SAMPLE_WINDOWS,windowSeconds:options.windowSeconds??SAMPLE_WINDOW_SECONDS,deadlineAt:deadline,minOnsets:SAMPLE_MIN_ONSETS}).catch(()=>null):null;
         const tracks=(clusters?.length?clusters:(this.options.sample?await this.options.sample(reader,head.url,head.size,deadline,options).then(t=>t?[t]:null):await sampleTimingTracks(reader,head.url,head.size,deadline,options))??[]).filter(t=>t.length>=SAMPLE_MIN_ONSETS);
         if(!tracks.length)throw Object.assign(new Error('no usable tracks'),{code:'no_usable_tracks'});
-        this.keep(config,hint,{timeline:tracks[0]!,...(tracks.length>1?{alternatives:tracks.slice(1).map(timeline=>({timeline}))}:{}),source:'embedded',method:'sampled',bytesRead:reader.bytesRead,trusted:true,fingerprint:videoFingerprint(head.size,head.bytes,tail.bytes),videoSize:head.size});
+        this.keep(config,hint,{timeline:tracks[0]!,...(tracks.length>1?{alternatives:tracks.slice(1).map(timeline=>({timeline}))}:{}),source:'embedded',method:'sampled',bytesRead:reader.bytesRead,trusted:file.source==='torbox',fingerprint:videoFingerprint(head.size,head.bytes,tail.bytes),videoSize:head.size});
         this.report({event:'video_timing_ready',stage:'sample',mediaId:id,source:file.source,cues:tracks.reduce((n,t)=>n+t.length,0),bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true});
       }catch(error){
         this.backgroundFailures.set(key,Date.now()+BACKGROUND_SAMPLING.retryAfterMs);

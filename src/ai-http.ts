@@ -13,7 +13,7 @@ import {embeddedText} from './video-sync/text.js';
 import {timingFailure,TimingError} from './video-sync/diagnostics.js';
 import {findVideoFiles} from './video-sync/sources.js';
 import {VideoReader,videoHash} from './video-sync/range.js';
-import {hasVideoConnection,videoFingerprint,VideoTimingService} from './video-sync/service.js';
+import {hasVideoConnection,videoFingerprint,VideoTimingService,webdavReader} from './video-sync/service.js';
 import {checkAISource,isNoSourceMessage,mismatchSubtitle,noSourceSubtitle,SourceMismatchError} from './ai/source-timing.js';
 import {problemOf,nextPacificMidnight,providerProblemSubtitle,type ProviderProblem} from './ai/provider-problem.js';
 import {filenameYearConflict} from './video-year.js';
@@ -450,7 +450,7 @@ export class AISubtitleHTTP {
       if(!hint.videoHash&&(!hint.filename||basename(file.name)!==basename(hint.filename)||(hint.videoSize&&file.size&&file.size!==hint.videoSize)))continue;
       // Only TorBox files can ever be confirmed into the shared entry; the account is the requesting install's own.
       const torbox=file.source==='torbox',account=torbox&&config.torboxApiKey?digest('torbox:'+config.torboxApiKey):undefined;
-      const reader=new VideoReader(file.url,(config.streamAddons??[]).map(url=>new URL(url).origin),32*1024*1024,Math.max(1,deadline-Date.now()),file.source==='torbox'||file.source==='premiumize'||file.source==='realdebrid'||file.source==='alldebrid'?[new URL(file.url).origin]:[],undefined,[],(file.source==='realdebrid'||file.source==='alldebrid')&&homeServer());
+      const reader=webdavReader(file,new VideoReader(file.url,(config.streamAddons??[]).map(url=>new URL(url).origin),32*1024*1024,Math.max(1,deadline-Date.now()),file.source==='torbox'||file.source==='premiumize'||file.source==='realdebrid'||file.source==='alldebrid'?[new URL(file.url).origin]:[],undefined,[],(file.source==='realdebrid'||file.source==='alldebrid')&&homeServer()));
       let stage='fingerprint',hash='',fingerprint='';
       try{
         const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
