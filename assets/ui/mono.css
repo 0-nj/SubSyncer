@@ -20,9 +20,9 @@ html,body{background:var(--paper)}
 
 /* ---------- Header controls: theme, Ko-fi, language ---------- */
 :is(.header-tools,.landing-tools){display:flex;align-items:center;gap:4px}
-:is(#theme,#locale,.kofi-link){position:relative;display:inline-grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:999px;background:transparent;color:var(--ink);cursor:pointer;overflow:hidden;transition:background-color .2s ease,transform 160ms var(--ease-out)}
-:is(#theme,#locale,.kofi-link):active{transform:scale(.94)}
-@media (hover:hover) and (pointer:fine){:is(#theme,#locale,.kofi-link):hover{background:var(--hover)}}
+:is(#theme,#locale,.kofi-link,.admin-link){position:relative;display:inline-grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:999px;background:transparent;color:var(--ink);cursor:pointer;overflow:hidden;transition:background-color .2s ease,transform 160ms var(--ease-out)}
+:is(#theme,#locale,.kofi-link,.admin-link):active{transform:scale(.94)}
+@media (hover:hover) and (pointer:fine){:is(#theme,#locale,.kofi-link,.admin-link):hover{background:var(--hover)}}
 
 /* Sun and moon share the button and trade places with a turn. */
 #theme .theme-icon{grid-area:1/1;display:grid;place-items:center;transition:transform 300ms var(--ease-out),opacity 200ms ease}
@@ -40,6 +40,7 @@ html,body{background:var(--paper)}
 
 /* Ko-fi cup: steam rises and the heart beats once on hover; it presses like a button. */
 .kofi-link svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;overflow:visible}
+.admin-link svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .kofi-link .kofi-heart{fill:currentColor;stroke:none;transform-box:fill-box;transform-origin:center;transition:transform 200ms var(--ease-out)}
 .kofi-link .kofi-steam{opacity:0;transform:translateY(3px);transition:opacity 200ms ease,transform 300ms var(--ease-out)}
 @media (hover:hover) and (pointer:fine){
