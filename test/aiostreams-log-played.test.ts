@@ -33,6 +33,9 @@ describe('AIOStreams failover from its log',()=>{
   expect(playedInstead(elsewhere,CLICKED,NOW)).toBeUndefined();
   expect(playedInstead([chain(NOW-60_000),succeeded(NOW-59_000,'Unrelated.mkv (debrid via TorBox)')],CLICKED,NOW)).toBeUndefined();
   expect(playedInstead([chain(NOW-11*60_000),succeeded(NOW-11*60_000+1000,`${OTHER} (debrid via TorBox)`)],CLICKED,NOW)).toBeUndefined();
+  // lines after the moment asked about (a later play of the same file with another chain) do not undo the answer
+  const later=[chain(NOW-60_000),succeeded(NOW-50_000,`${OTHER} (debrid via TorBox)`),chain(NOW+60_000,CLICKED)];
+  expect(playedInstead(later,CLICKED,NOW)?.name).toBe(OTHER);
  });
 });
 

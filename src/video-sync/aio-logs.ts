@@ -48,7 +48,7 @@ export const PLAY_WINDOW_MS = 10 * 60_000;
  * played (no lower-priority success), when it played the same file another way (a variant), or when nothing matches.
  */
 export function playedInstead(records: LogRecord[], filename: string, now = Date.now()): ChainEntry | undefined {
-  const sorted = records.filter(r => r.ts >= now - PLAY_WINDOW_MS).sort((a, b) => a.seq - b.seq);
+  const sorted = records.filter(r => r.ts >= now - PLAY_WINDOW_MS && r.ts <= now).sort((a, b) => a.seq - b.seq);
   let chain: Set<string> | undefined, played: ChainEntry | undefined;
   for (const record of sorted) {
     let entry: { msg?: unknown; chain?: unknown; label?: unknown };
