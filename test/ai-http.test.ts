@@ -107,6 +107,20 @@ describe('AI subtitle HTTP integration', () => {
     expect(handler.offerExternalPreferred(owner,config(),hint,media)).toEqual([]);
   });
 
+  it('gives the played video (hash included) to the voice and oracle readers for a preferred-source job',async()=>{
+    // 2026-12-14: preferred jobs keep the video as embeddedTarget; voice pitch read only externalTarget and never ran.
+    const {handler,current}=await fixture();
+    const c={...config(),torboxApiKey:'private-video-key',ai:{...config().ai!,sourceLanguage:'auto'}};current.set(owner,c);
+    handler.setQueueResolver(vi.fn(async()=>subtitle));
+    handler.setSourceTimingService({prepare:vi.fn(async()=>({extras:{},reference:null,status:'unavailable' as const}))});
+    const voice=vi.fn(async()=>null),oracle=vi.fn(async()=>undefined);handler.setVoiceResolver(voice);handler.setOracleResolver(oracle);
+    const hint={filename:'Example.S01E03.mkv',videoSize:5_000_000,videoHash:'0123456789abcdef'},media={id:'tt123:1:3',type:'series'};
+    const path=new URL(handler.offerExternalPreferred(owner,c,hint,media)[0]!.url).pathname;
+    await call(handler,path);await completed(handler,path.replace('.srt','.json'));
+    expect(voice).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({mediaId:'tt123:1:3',extras:expect.objectContaining({videoHash:'0123456789abcdef'})}));
+    expect(oracle).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({extras:expect.objectContaining({filename:'Example.S01E03.mkv'})}));
+  });
+
   it('uses the external English/original/broad resolver without attempting embedded extraction',async()=>{
     const {handler,current,service}=await fixture();
     const c={...config(),streamAddons:['https://video.example/manifest.json']};current.set(owner,c);

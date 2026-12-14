@@ -686,13 +686,16 @@ export class AISubtitleHTTP {
       // The cast list with genders (TMDB), for names in the dialogue; a slow or missing list never holds the job up.
       // Arabic jobs also look up the genres (term packs) and a second-language subtitle for gender hints; both optional.
       const arabicJob=/^ar(?:-|$)/i.test(job.config.ai!.targetLanguage),mediaType=job.metadata.mediaType;
+      // The played video's details: offered rows keep them as externalTarget, the preferred source (the main path when the
+      // install reads its videos) as embeddedTarget. Both count (2026-12-14: voice pitch never ran for preferred jobs).
+      const playedHint=(job.externalTarget??job.embeddedTarget)?.hint;
       const oracleTask=arabicJob&&this.oracleResolver&&mediaType&&/^tt\d+(?::\d+:\d+)?$/.test(job.metadata.mediaId??'')
-        ?beforeDeadline(this.oracleResolver(job.config,{mediaId:job.metadata.mediaId!,type:mediaType,extras:job.externalTarget?.hint}).catch(()=>undefined),Math.min(deadline,Date.now()+25000),()=>undefined):Promise.resolve(undefined);
+        ?beforeDeadline(this.oracleResolver(job.config,{mediaId:job.metadata.mediaId!,type:mediaType,extras:playedHint}).catch(()=>undefined),Math.min(deadline,Date.now()+25000),()=>undefined):Promise.resolve(undefined);
       // The whole audio is read once per video (minutes on a slow link): waited for up to VOICE_GENDER_WAIT_MS (default 4 min).
-      const voiceTask=arabicJob&&this.voiceResolver&&mediaType&&job.externalTarget?.hint?.videoHash&&/^tt\d+(?::\d+:\d+)?$/.test(job.metadata.mediaId??'')
-        ?beforeDeadline(this.voiceResolver(job.config,{mediaId:job.metadata.mediaId!,type:mediaType,extras:job.externalTarget?.hint}).catch(()=>null),Math.min(deadline-5*60000,Date.now()+(Number(process.env.VOICE_GENDER_WAIT_MS)||240000)),()=>null):Promise.resolve(null);
+      const voiceTask=arabicJob&&this.voiceResolver&&mediaType&&playedHint?.videoHash&&/^tt\d+(?::\d+:\d+)?$/.test(job.metadata.mediaId??'')
+        ?beforeDeadline(this.voiceResolver(job.config,{mediaId:job.metadata.mediaId!,type:mediaType,extras:playedHint}).catch(()=>null),Math.min(deadline-5*60000,Date.now()+(Number(process.env.VOICE_GENDER_WAIT_MS)||240000)),()=>null):Promise.resolve(null);
       // For the log: why the voice pitch was not asked for (self-host VOICE_GENDER reads the video's audio).
-      const voiceSkip=!arabicJob?'not_arabic':!this.voiceResolver?'off':!mediaType?'no_media_type':!job.externalTarget?.hint?.videoHash?'no_video_hash':!/^tt\d+(?::\d+:\d+)?$/.test(job.metadata.mediaId??'')?'no_imdb_id':undefined;
+      const voiceSkip=!arabicJob?'not_arabic':!this.voiceResolver?'off':!mediaType?'no_media_type':!playedHint?.videoHash?'no_video_hash':!/^tt\d+(?::\d+:\d+)?$/.test(job.metadata.mediaId??'')?'no_imdb_id':undefined;
       const [characters,facts,oracle,voice]=await Promise.all([beforeDeadline(castGenders(job.metadata.mediaId,job.metadata.mediaType),Math.min(deadline,Date.now()+6000),()=>undefined),
         arabicJob?beforeDeadline(titleFacts(job.metadata.mediaId,job.metadata.mediaType),Math.min(deadline,Date.now()+6000),()=>undefined):Promise.resolve(undefined),oracleTask,voiceTask]);
       console.log(JSON.stringify({event:'ai_cast_list',mediaId:job.metadata.mediaId,characters:characters?characters.split(', ').length:0}));
