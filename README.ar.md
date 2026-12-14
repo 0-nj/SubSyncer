@@ -104,6 +104,8 @@ docker compose pull && docker compose up -d
 
 **مكتبتا Usenet والتورنت في AIOStreams الخاص بك.** إذا كان SubSyncer يعمل بجانب AIOStreams الخاص بك، فضع ‎`AIOSTREAMS_WEBDAV_URL`‎ (مثل ‎`http://aiostreams:3000/webdav`‎) و‎`AIOSTREAMS_WEBDAV_USER`‎ و‎`AIOSTREAMS_WEBDAV_PASS`‎. يجد SubSyncer حينها الملف الذي تشغّله في مكتبة Usenet المدمجة في AIOStreams أو في مكتبة محرك التورنت الخاص به، ويقرأ توقيته منه مباشرة، حتى ملفات 4K Remux. في AIOStreams أضف مستخدمًا لا يستطيع إلا WebDAV: ‎`AIOSTREAMS_AUTH=<مستخدموك>,subsyncer:<كلمة المرور>`‎ و‎`AIOSTREAMS_AUTH_PERMISSIONS=subsyncer=webdav`‎. أي مستخدم غير مذكور في ‎`AIOSTREAMS_AUTH_PERMISSIONS`‎ يكون مديرًا، فلا تعطِ SubSyncer واحدًا منهم. هذا الدخول يقرأ مكتبتك كلها: استخدمه فقط على خادم يخدمك أنت وأهل بيتك. صفوف Usenet وصفوف الخدمات عبر البروكسي تُقرأ فقط من AIOStreams يشغّله صاحبه لنفسه، ولا تُقرأ أبدًا من نسخة عامة (ElfHosted وViren وغيرهما من الاستضافات المجتمعية).
 
+**أي ملف شغّله AIOStreams فعلًا.** إذا فشل الملف الذي ضغطته (تنزيل TorBox لا يبدأ، أو NZB لا يُجلب)، يشغّل AIOStreams بصمت الملف التالي في سلسلة البدائل، ويبقى المشغّل يذكر الملف الذي ضغطته، فتُضبط الترجمة على ملف لا تشاهده. ضع ‎`AIOSTREAMS_LOGS_URL`‎ (مثل ‎`http://aiostreams:3000`‎) و‎`AIOSTREAMS_LOGS_USER`‎ و‎`AIOSTREAMS_LOGS_PASS`‎، فيقرأ SubSyncer سجل AIOStreams ليعرف الملف الذي شُغّل فعلًا. لا يقرأ السجل إلا مدير في AIOStreams، فأضف له مستخدمًا مستقلًا (‎`AIOSTREAMS_AUTH=<مستخدموك>,subsyncerlogs:<كلمة المرور>`‎) لتستطيع حذفه وحده.
+
 تشغّل خادمًا عامًا؟ ضع ‎`SELF_HOST_FEATURES=false`‎. عندها تبقى ميزات الخادم المنزلي والمزامنة بالصوت وجنس الصوت ومكتبة WebDAV مطفأة، حتى لو قال متغير آخر أو خيار في لوحة التحكم غير ذلك.
 
 تفعيل **SubSyncer streams** في صفحة الإعداد هو الطريقة الأدق: يعرف SubSyncer حينها الصف الذي اخترته بالضبط.

@@ -65,6 +65,7 @@ import { loadConfig, type Config } from './config.js';
 import { applyUrlConfig, parseRoute } from './config-url.js';
 import { configureAssets } from './configure.js';
 import { audioOnly, homeServer, lockedSelfHostSettings, selfHostLocked } from './runtime-settings.js';
+import { aioPlayedFile } from './video-sync/aio-logs.js';
 import { ownerAvatarFile } from './site-shell.js';
 import { landingPage } from './landing.js';
 import { buildManifest } from './manifest.js';
@@ -890,6 +891,9 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
     let parsed;
     try { parsed = parseSubtitlePath(route.rest+url.search); } catch { return send(res,400,JSON.stringify({err:'Invalid subtitle path'})); }
     if (!parsed) return send(res, 404, JSON.stringify({ err: 'not found' }));
+    // Self-host: AIOStreams' log names the file it really played when the clicked one failed over (aio-logs.ts); the
+    // played file's details replace the clicked one's before anything (cache key included) uses them.
+    if(userRoute&&parsed.extras.filename)parsed.extras=await aioPlayedFile(parsed.extras);
     // Normalize query-style hints into the Stremio path format for upstreams
     // and cache keys too; otherwise different video files can share a response.
     {

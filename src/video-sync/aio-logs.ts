@@ -1,0 +1,117 @@
+import { sameName } from './sources.js';
+import { selfHostLocked } from '../runtime-settings.js';
+import type { RequestExtras } from '../types.js';
+
+/**
+ * Which file AIOStreams really played (2026-12-14, self-hosted servers next to their own AIOStreams).
+ *
+ * AIOStreams plays a row through a failover chain: when the clicked file fails (a TorBox download that will not start,
+ * an NZB that will not grab), it plays the next file of the chain. The player still reports the clicked row's name, size
+ * and hash, so SubSyncer would time subtitles against a file nobody watched. Seen live: Forrest Gump FraMeSToR clicked,
+ * the RuTracker "prodigy1201" file played.
+ *
+ * AIOStreams writes each step to its log ("resolving failover chain" with the clicked file first; "failover succeeded
+ * on a lower-priority attempt" with the file that played instead), and its dashboard serves that log at
+ * GET /api/v1/dashboard/logs. That API is admin only (AIOStreams has no narrower permission for it), so the owner gives
+ * SubSyncer an AIOStreams admin login: AIOSTREAMS_LOGS_URL (the AIOStreams address, e.g. http://aiostreams:3000),
+ * AIOSTREAMS_LOGS_USER, AIOSTREAMS_LOGS_PASS. SubSyncer only signs in and reads the log, at that address only, and never
+ * follows a redirect. Off when SELF_HOST_FEATURES=false.
+ *
+ * The log does not say which AIOStreams user played what, so a play is matched by the clicked file's name within the
+ * last few minutes: on a server shared by many people, two of them clicking the same file at once could be mixed up.
+ */
+export interface AioLogsConfig { origin: string; user: string; pass: string }
+export function aioLogsConfig(): AioLogsConfig | undefined {
+  if (selfHostLocked()) return undefined;
+  const raw = process.env.AIOSTREAMS_LOGS_URL?.trim() ?? '', user = process.env.AIOSTREAMS_LOGS_USER?.trim() ?? '', pass = process.env.AIOSTREAMS_LOGS_PASS ?? '';
+  if (!raw || !user || !pass) return undefined;
+  try {
+    const url = new URL(raw);
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) return undefined;
+    return { origin: url.origin, user, pass };
+  } catch { return undefined; }
+}
+
+/** One step of a failover chain: `[↳ ]<name> (<kind> via <service>[, clicked|variant])`. */
+export interface ChainEntry { name: string; kind: string; service: string; clicked: boolean }
+export function parseChainLabel(label: string): ChainEntry | undefined {
+  const m = /^\s*(?:↳\s*)?(.+?) \(([^()]*?) via ([^(),]+?)(?:, (clicked|variant))?\)\s*$/.exec(label);
+  return m ? { name: m[1]!.trim(), kind: m[2]!.trim(), service: m[3]!.trim(), clicked: m[4] === 'clicked' } : undefined;
+}
+
+export interface LogRecord { seq: number; ts: number; line: string }
+/** How long after the click a play is looked for: the player asks for subtitles within seconds of starting. */
+export const PLAY_WINDOW_MS = 10 * 60_000;
+
+/**
+ * The file that played in place of the clicked `filename`, from AIOStreams' log; undefined when the clicked file itself
+ * played (no lower-priority success), when it played the same file another way (a variant), or when nothing matches.
+ */
+export function playedInstead(records: LogRecord[], filename: string, now = Date.now()): ChainEntry | undefined {
+  const sorted = records.filter(r => r.ts >= now - PLAY_WINDOW_MS).sort((a, b) => a.seq - b.seq);
+  let chain: Set<string> | undefined, played: ChainEntry | undefined;
+  for (const record of sorted) {
+    let entry: { msg?: unknown; chain?: unknown; label?: unknown };
+    try { entry = JSON.parse(record.line); } catch { continue; }
+    if (entry.msg === 'resolving failover chain' && Array.isArray(entry.chain) && typeof entry.chain[0] === 'string') {
+      const clicked = parseChainLabel(entry.chain[0]);
+      // A chain for another file ends the one being followed only when it comes from a new click of that other file:
+      // range requests of one play repeat the same chain, and other people's chains may come in between.
+      if (clicked?.clicked && sameName(clicked.name, filename)) {
+        const labels = new Set(entry.chain.filter((l): l is string => typeof l === 'string').map(l => l.replace(/^\s*↳\s*/, '').trim()));
+        if (!chain || ![...labels].every(l => chain!.has(l))) played = undefined;
+        chain = labels;
+      }
+    } else if (chain && entry.msg === 'failover succeeded on a lower-priority attempt' && typeof entry.label === 'string') {
+      const label = entry.label.replace(/^\s*↳\s*/, '').trim(), step = parseChainLabel(label);
+      if (step && chain.has(label)) played = step;
+    }
+  }
+  return played && !sameName(played.name, filename) ? played : undefined;
+}
+
+let session: { key: string; cookie: string; expires: number } | undefined;
+const SESSION_MS = 30 * 60_000, TIMEOUT_MS = 2500;
+async function signIn(config: AioLogsConfig, fetcher: typeof fetch): Promise<string> {
+  const key = config.origin + '\n' + config.user + '\n' + config.pass;
+  if (session?.key === key && session.expires > Date.now()) return session.cookie;
+  const res = await fetcher(config.origin + '/api/v1/auth/login', { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS),
+    headers: { 'content-type': 'application/json', 'user-agent': 'SubSyncer' }, body: JSON.stringify({ username: config.user, password: config.pass }) });
+  const cookie = res.headers.get('set-cookie')?.split(';')[0] ?? '';
+  if (res.status !== 200 || !cookie.startsWith('aiostreams.session=')) throw Error(`AIOStreams login refused (${res.status})`);
+  session = { key, cookie, expires: Date.now() + SESSION_MS };
+  return cookie;
+}
+async function readLog(config: AioLogsConfig, fetcher: typeof fetch): Promise<LogRecord[]> {
+  const query = new URLSearchParams({ q: 'failover', module: 'server,failover', limit: '2000' }).toString();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const cookie = await signIn(config, fetcher);
+    const res = await fetcher(`${config.origin}/api/v1/dashboard/logs?${query}`, { redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS), headers: { cookie, 'user-agent': 'SubSyncer' } });
+    // An expired session (or AIOStreams restarted with a new secret) signs in once more.
+    if ((res.status === 401 || res.status === 403) && attempt === 0) { session = undefined; continue; }
+    if (res.status !== 200) throw Error(`AIOStreams log answered ${res.status}`);
+    const body = await res.json() as { data?: { logs?: unknown } };
+    const logs = Array.isArray(body.data?.logs) ? body.data.logs : [];
+    return logs.filter((r): r is LogRecord => !!r && typeof r === 'object' && Number.isFinite((r as LogRecord).seq) && Number.isFinite((r as LogRecord).ts) && typeof (r as LogRecord).line === 'string');
+  }
+  return [];
+}
+
+/**
+ * The request's video details for the file AIOStreams really played, when that differs from the clicked one; else the
+ * details unchanged. Size and hash are dropped then: the player took them from the clicked row.
+ */
+export async function aioPlayedFile(extras: RequestExtras, options: { fetch?: typeof fetch; config?: AioLogsConfig; now?: number } = {}): Promise<RequestExtras> {
+  const config = options.config ?? aioLogsConfig();
+  if (!config || !extras.filename) return extras;
+  try {
+    const played = playedInstead(await readLog(config, options.fetch ?? fetch), extras.filename, options.now);
+    if (!played) return extras;
+    console.log(JSON.stringify({ event: 'aiostreams_log_played', clicked: extras.filename, played: played.name, kind: played.kind, service: played.service }));
+    const { videoSize: _size, videoHash: _hash, ...rest } = extras;
+    return { ...rest, filename: played.name };
+  } catch (error) {
+    console.log(JSON.stringify({ event: 'aiostreams_log_failure', error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' }));
+    return extras;
+  }
+}

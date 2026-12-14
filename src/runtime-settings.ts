@@ -20,7 +20,7 @@ export interface RuntimeSettings {
  selfHostOff:string[];
  /** Audio sync reads per video (MB) and per day (GB). */
  audioMaxMb:number;audioDailyGb:number;
- /** SELF_HOST_FEATURES=false: home server, audio sync, audio-only, voice gender and WebDAV are off whatever else says (see selfHostLocked()). */
+ /** SELF_HOST_FEATURES=false: home server, audio sync, audio-only, voice gender, WebDAV and the AIOStreams log are off whatever else says (see selfHostLocked()). */
  selfHostLocked:boolean;
 }
 const ranges={audioMaxMb:[50,4096],audioDailyGb:[1,1000],aiDailyLimit:[0,10000],syncDailyLimit:[0,10000],queueLimit:[1,200],searchTimeoutMs:[1000,30000],verifyTimeoutMs:[1000,30000]} as const;
@@ -58,7 +58,7 @@ export function selfHostLocked():boolean{return process.env.SELF_HOST_FEATURES?.
 export function lockedSelfHostSettings():string[]{
  if(!selfHostLocked())return [];
  const saved=runtimeOverrides(),on=(name:string)=>process.env[name]?.trim().toLowerCase()==='true';
- return [...(['homeServer','audioSync','audioOnly'] as const).filter(name=>saved[name]===true),...['HOME_SERVER','AUDIO_SYNC','AUDIO_ONLY','VOICE_GENDER'].filter(on),...(process.env.AIOSTREAMS_WEBDAV_URL?.trim()?['AIOSTREAMS_WEBDAV_URL']:[])];
+ return [...(['homeServer','audioSync','audioOnly'] as const).filter(name=>saved[name]===true),...['HOME_SERVER','AUDIO_SYNC','AUDIO_ONLY','VOICE_GENDER'].filter(on),...['AIOSTREAMS_WEBDAV_URL','AIOSTREAMS_LOGS_URL'].filter(name=>!!process.env[name]?.trim())];
 }
 const LOCKED_SETTINGS=new Set(['homeServer','audioSync','audioOnly']);
 /** Audio sync reads tens to hundreds of MB of a video with no subtitle track and runs a speech model on it, so it is
