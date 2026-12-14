@@ -98,19 +98,24 @@ All settings live in one file, `.env`, next to `docker-compose.yml`. Start from 
 
 Keys and passwords are secrets: keep `.env` readable by you only (`chmod 600 .env`). After a change, run `docker compose up -d`.
 
-**WebDAV in two steps.** In AIOStreams' own `.env`, add a user that may only use WebDAV, after your own login, and restart AIOStreams:
+**WebDAV in two steps.** Make a long password first, for example with `openssl rand -hex 24`.
+
+1. In AIOStreams' own `.env`, keep your admin login first and add a second user, `subsyncer`, that may only use WebDAV. Restart AIOStreams.
 
 ```env
-AIOSTREAMS_AUTH=you:<your password>,subsyncer:<password 1>
+# AIOStreams .env
+BASE_URL=https://aiostreams.example.com
+AIOSTREAMS_AUTH=admin:MyAdminPassword,subsyncer:3f9c1e7a5b2d8f4e6a0c9b1d7e3f5a2c8b4d6e0f1a3c5e7b
 AIOSTREAMS_AUTH_PERMISSIONS=subsyncer=webdav
 ```
 
-Then in SubSyncer's `.env`:
+2. In SubSyncer's `.env`, put the same user and password. Restart SubSyncer (`docker compose up -d`).
 
 ```env
+# SubSyncer .env
 AIOSTREAMS_WEBDAV_URL=http://aiostreams:3000/webdav
 AIOSTREAMS_WEBDAV_USER=subsyncer
-AIOSTREAMS_WEBDAV_PASS=<password 1>
+AIOSTREAMS_WEBDAV_PASS=3f9c1e7a5b2d8f4e6a0c9b1d7e3f5a2c8b4d6e0f1a3c5e7b
 ```
 
 Use `http://aiostreams:3000` when both run in the same Docker network, otherwise your AIOStreams' `https://` address. Never give SubSyncer your admin login for this: it is used on every play.
