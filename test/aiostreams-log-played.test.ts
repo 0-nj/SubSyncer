@@ -21,6 +21,10 @@ describe('AIOStreams failover from its log',()=>{
  it('names the file that played when the clicked one failed, through repeated chains of one play',()=>{
   const log=[chain(NOW-60_000),chain(NOW-59_000),succeeded(NOW-50_000,`${OTHER} (debrid via TorBox)`),chain(NOW-49_000),chain(NOW-48_000)];
   expect(playedInstead(log,CLICKED,NOW)).toEqual({name:OTHER,kind:'debrid',service:'TorBox',clicked:false});
+  // live 05:21: the chain just before the success had another backup in it, and later chains dropped it again
+  const varied=[chain(NOW-60_000),rec(NOW-55_000,{module:'server',msg:'resolving failover chain',chain:[`${CLICKED} (debrid via TorBox, clicked)`,`${OTHER} (debrid via TorBox)`,'Forrest.Gump.1994.MULTi.2160p-DENDA.mkv (debrid via TorBox)']}),
+   succeeded(NOW-50_000,`${OTHER} (debrid via TorBox)`),chain(NOW-49_000)];
+  expect(playedInstead(varied,CLICKED,NOW)?.name).toBe(OTHER);
   // the player may name the release without the extension
   expect(playedInstead(log,CLICKED.replace(/\.mkv$/,''),NOW)?.name).toBe(OTHER);
  });

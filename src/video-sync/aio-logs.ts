@@ -55,13 +55,10 @@ export function playedInstead(records: LogRecord[], filename: string, now = Date
     try { entry = JSON.parse(record.line); } catch { continue; }
     if (entry.msg === 'resolving failover chain' && Array.isArray(entry.chain) && typeof entry.chain[0] === 'string') {
       const clicked = parseChainLabel(entry.chain[0]);
-      // A chain for another file ends the one being followed only when it comes from a new click of that other file:
-      // range requests of one play repeat the same chain, and other people's chains may come in between.
-      if (clicked?.clicked && sameName(clicked.name, filename)) {
-        const labels = new Set(entry.chain.filter((l): l is string => typeof l === 'string').map(l => l.replace(/^\s*↳\s*/, '').trim()));
-        if (!chain || ![...labels].every(l => chain!.has(l))) played = undefined;
-        chain = labels;
-      }
+      // Every range request of a play logs the chain again, and its backups vary between requests (live: a DENDA file in
+      // one of seven): all backups of the clicked file's chains count. The latest success among them is the file playing.
+      if (clicked?.clicked && sameName(clicked.name, filename))
+        for (const l of entry.chain) if (typeof l === 'string') (chain ??= new Set()).add(l.replace(/^\s*↳\s*/, '').trim());
     } else if (chain && entry.msg === 'failover succeeded on a lower-priority attempt' && typeof entry.label === 'string') {
       const label = entry.label.replace(/^\s*↳\s*/, '').trim(), step = parseChainLabel(label);
       if (step && chain.has(label)) played = step;
