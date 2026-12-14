@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it} from 'vitest';
-import {aioLogsConfig,aioPlayedFile,parseChainLabel,playedInstead,type LogRecord} from '../src/video-sync/aio-logs.js';
+import {aioLogsConfig,aioPlayedFile,importedIds,parseChainLabel,playedInstead,type LogRecord} from '../src/video-sync/aio-logs.js';
 
 // AIOStreams nightly 2026-12-14 log lines (module server / failover), as GET /api/v1/dashboard/logs returns them.
 const CLICKED='Forrest.Gump.1994.UHD.BluRay.2160p.TrueHD.Atmos.7.1.DV.HEVC.REMUX-FraMeSToR.mkv';
@@ -27,6 +27,18 @@ describe('AIOStreams failover from its log',()=>{
   expect(playedInstead(varied,CLICKED,NOW)?.name).toBe(OTHER);
   // the player may name the release without the extension
   expect(playedInstead(log,CLICKED.replace(/\.mkv$/,''),NOW)?.name).toBe(OTHER);
+ });
+ it('works the same for any service of the chain: Real-Debrid, AllDebrid, Usenet',()=>{
+  for(const service of ['Real-Debrid','AllDebrid','AIOStreams']){
+   const kind=service==='AIOStreams'?'usenet':'debrid';
+   const log=[rec(NOW-60_000,{module:'server',msg:'resolving failover chain',chain:[`${CLICKED} (${kind} via ${service}, clicked)`,`${OTHER} (${kind} via ${service})`]}),succeeded(NOW-50_000,`${OTHER} (${kind} via ${service})`)];
+   expect(playedInstead(log,CLICKED,NOW)).toEqual({name:OTHER,kind,service,clicked:false});
+  }
+ });
+ it('lists the releases the engine imported in the play window, latest first',()=>{
+  const imp=(at:number,id:string)=>rec(at,{module:'engine',msg:`release ${id} imported in 152 ms`});
+  const a='28aa0bac70a8'+'0'.repeat(28),b='3f2e56d5'+'1'.repeat(32);
+  expect(importedIds([imp(NOW-11*60_000,'9'.repeat(40)),imp(NOW-60_000,b),imp(NOW-30_000,a),imp(NOW-20_000,b),imp(NOW+5_000,'8'.repeat(40)),rec(NOW-1,{msg:'release x imported'})],NOW)).toEqual([b,a]);
  });
  it('changes nothing when the clicked file played, or the same file played another way',()=>{
   expect(playedInstead([chain(NOW-60_000),chain(NOW-59_000)],CLICKED,NOW)).toBeUndefined();

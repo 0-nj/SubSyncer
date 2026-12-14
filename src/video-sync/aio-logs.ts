@@ -79,8 +79,8 @@ async function signIn(config: AioLogsConfig, fetcher: typeof fetch): Promise<str
   session = { key, cookie, expires: Date.now() + SESSION_MS };
   return cookie;
 }
-async function readLog(config: AioLogsConfig, fetcher: typeof fetch): Promise<LogRecord[]> {
-  const query = new URLSearchParams({ q: 'failover', module: 'server,failover', limit: '2000' }).toString();
+async function readLog(config: AioLogsConfig, fetcher: typeof fetch, search: { q: string; module: string } = { q: 'failover', module: 'server,failover' }): Promise<LogRecord[]> {
+  const query = new URLSearchParams({ ...search, limit: '2000' }).toString();
   for (let attempt = 0; attempt < 2; attempt++) {
     const cookie = await signIn(config, fetcher);
     const res = await fetcher(`${config.origin}/api/v1/dashboard/logs?${query}`, { redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS), headers: { cookie, 'user-agent': 'SubSyncer' } });
@@ -110,5 +110,30 @@ export async function aioPlayedFile(extras: RequestExtras, options: { fetch?: ty
   } catch (error) {
     console.log(JSON.stringify({ event: 'aiostreams_log_failure', error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' }));
     return extras;
+  }
+}
+
+/**
+ * The releases AIOStreams' download engine imported within the play window, latest first ("release <id> imported in
+ * N ms"; logged again on every play of a release already in the library). [] without the log login or on any error.
+ * Picks which of two same-name copies of a Usenet release played (webdav.ts).
+ */
+export function importedIds(records: LogRecord[], now = Date.now()): string[] {
+  const ids: string[] = [];
+  for (const record of records.filter(r => r.ts >= now - PLAY_WINDOW_MS && r.ts <= now).sort((a, b) => b.seq - a.seq)) {
+    let msg: unknown;
+    try { msg = (JSON.parse(record.line) as { msg?: unknown }).msg; } catch { continue; }
+    const id = typeof msg === 'string' ? /^release ([0-9a-f]{40}) imported\b/i.exec(msg)?.[1]?.toLowerCase() : undefined;
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+export async function recentImports(options: { fetch?: typeof fetch; config?: AioLogsConfig; now?: number } = {}): Promise<string[]> {
+  const config = options.config ?? aioLogsConfig();
+  if (!config) return [];
+  try { return importedIds(await readLog(config, options.fetch ?? fetch, { q: 'imported', module: 'engine' }), options.now); }
+  catch (error) {
+    console.log(JSON.stringify({ event: 'aiostreams_log_failure', error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' }));
+    return [];
   }
 }

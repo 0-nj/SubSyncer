@@ -90,6 +90,29 @@ describe('the library lookup',()=>{
   expect(releaseNamed(`${release}-8002`,name)).toBe(false);
   expect(releaseNamed(`${release}-zzzzzzzz`,name)).toBe(false);
  });
+ it('picks the copy that played when AIOStreams holds two of one release: its log, else the newest',async()=>{
+  // Live library 2026-12-14: From.S04E07…-playWEB-28aa0bac and -3f2e56d5, both grabbed 2026-12-02; the log's
+  // "release 28aa0bac70a8… imported" names the copy a play used. A first copy has no suffix: its by-id folder shares its time.
+  const at=(iso:string)=>`<D:getlastmodified>${new Date(iso).toUTCString()}</D:getlastmodified>`;
+  const dated=(href:string,dir:boolean,iso:string,size=0)=>entry(href,dir,size).replace('</D:resourcetype>','</D:resourcetype>'+at(iso));
+  const plain=enc(`/webdav/usenet/content/${release}`)+'/',older=enc(`/webdav/usenet/content/${release}-3f2e56d5`)+'/',newer=enc(`/webdav/usenet/content/${release}-28aa0bac`)+'/';
+  const when:Record<string,string>={[plain]:'2026-11-20T10:00:00Z',[older]:'2026-12-02T18:19:59Z',[newer]:'2026-12-02T18:20:09Z'};
+  const lib=(async(url:string|URL|Request)=>{
+   const path=new URL(String(url)).pathname;
+   if(path==='/webdav/usenet/content/')return new Response(ms(entry(path,true),...Object.entries(when).map(([h,t])=>dated(h,true,t))),{status:207});
+   if(path==='/webdav/usenet/by-id/')return new Response(ms(entry(path,true),dated('/webdav/usenet/by-id/aaaa1111'+'0'.repeat(32)+'/',true,when[plain]!),dated('/webdav/usenet/by-id/3f2e56d5'+'0'.repeat(32)+'/',true,when[older]!)),{status:207});
+   if(path in when)return new Response(ms(entry(path,true),entry(path+'x'+path.length+'.mkv',false,70_000_000_000)),{status:207});
+   return new Response('',{status:404});
+  }) as typeof fetch;
+  const played=async(ids:string[])=>(await findWebdavFile({filename:name,videoSize:70_000_000_000},{fetch:lib,config,imports:async()=>ids}))!.url;
+  expect(await played([])).toContain(newer);
+  expect(await played(['3f2e56d5'+'9'.repeat(32),'28aa0bac'+'9'.repeat(32)])).toContain(older);
+  expect(await played(['aaaa1111'+'0'.repeat(32)])).toContain(plain);
+  expect(await played(['ffffffff'+'0'.repeat(32)])).toContain(newer);
+  // the log is not asked when there is only one copy
+  let asked=0;await findWebdavFile({filename:name,videoSize:70_000_000_000},{fetch:dav,config,imports:async()=>{asked++;return [];}});
+  expect(asked).toBe(0);
+ });
  it('finds a file in the torrents library (AIOStreams\' own torrent engine) the same way',async()=>{
   const tname='Arrival.2016.1080p.BluRay.x264-SPARKS.mkv',tfolder=enc('/webdav/torrents/content/'+tname.replace(/\.mkv$/,''))+'/';
   const seen:string[]=[];
