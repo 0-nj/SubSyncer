@@ -1,5 +1,5 @@
 import { sameName } from './sources.js';
-import { selfHostLocked } from '../runtime-settings.js';
+import { aioServer, selfHostLocked } from '../runtime-settings.js';
 import type { RequestExtras } from '../types.js';
 
 /**
@@ -13,8 +13,8 @@ import type { RequestExtras } from '../types.js';
  * AIOStreams writes each step to its log ("resolving failover chain" with the clicked file first; "failover succeeded
  * on a lower-priority attempt" with the file that played instead), and its dashboard serves that log at
  * GET /api/v1/dashboard/logs. That API is admin only (AIOStreams has no narrower permission for it), so the owner gives
- * SubSyncer an AIOStreams admin login: AIOSTREAMS_LOGS_URL (the AIOStreams address, e.g. http://aiostreams:3000),
- * AIOSTREAMS_LOGS_USER, AIOSTREAMS_LOGS_PASS. SubSyncer only signs in and reads the log, at that address only, and never
+ * SubSyncer an AIOStreams admin login, in the admin Self-host tab or as AIOSTREAMS_LOGS_URL (the AIOStreams address, e.g.
+ * http://aiostreams:3000), AIOSTREAMS_LOGS_USER, AIOSTREAMS_LOGS_PASS. SubSyncer only signs in and reads the log, at that address only, and never
  * follows a redirect. Off when SELF_HOST_FEATURES=false.
  *
  * The log does not say which AIOStreams user played what, so a play is matched by the clicked file's name within the
@@ -23,7 +23,7 @@ import type { RequestExtras } from '../types.js';
 export interface AioLogsConfig { origin: string; user: string; pass: string }
 export function aioLogsConfig(): AioLogsConfig | undefined {
   if (selfHostLocked()) return undefined;
-  const raw = process.env.AIOSTREAMS_LOGS_URL?.trim() ?? '', user = process.env.AIOSTREAMS_LOGS_USER?.trim() ?? '', pass = process.env.AIOSTREAMS_LOGS_PASS ?? '';
+  const { logsUrl: raw, logsUser: user, logsPass: pass } = aioServer();
   if (!raw || !user || !pass) return undefined;
   try {
     const url = new URL(raw);
@@ -79,13 +79,14 @@ async function signIn(config: AioLogsConfig, fetcher: typeof fetch): Promise<str
   session = { key, cookie, expires: Date.now() + SESSION_MS };
   return cookie;
 }
-async function readLog(config: AioLogsConfig, fetcher: typeof fetch, search: { q: string; module: string } = { q: 'failover', module: 'server,failover' }): Promise<LogRecord[]> {
-  const query = new URLSearchParams({ ...search, limit: '2000' }).toString();
+async function readLog(config: AioLogsConfig, fetcher: typeof fetch, search: { q: string; module: string } = { q: 'failover', module: 'server,failover' }, limit = 2000): Promise<LogRecord[]> {
+  const query = new URLSearchParams({ ...search, limit: String(limit) }).toString();
   for (let attempt = 0; attempt < 2; attempt++) {
     const cookie = await signIn(config, fetcher);
     const res = await fetcher(`${config.origin}/api/v1/dashboard/logs?${query}`, { redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS), headers: { cookie, 'user-agent': 'SubSyncer' } });
     // An expired session (or AIOStreams restarted with a new secret) signs in once more.
     if ((res.status === 401 || res.status === 403) && attempt === 0) { session = undefined; continue; }
+    if (res.status === 403) throw Error('AIOStreams log answered 403: this user is not an AIOStreams admin');
     if (res.status !== 200) throw Error(`AIOStreams log answered ${res.status}`);
     const body = await res.json() as { data?: { logs?: unknown } };
     const logs = Array.isArray(body.data?.logs) ? body.data.logs : [];
@@ -135,5 +136,15 @@ export async function recentImports(options: { fetch?: typeof fetch; config?: Ai
   catch (error) {
     console.log(JSON.stringify({ event: 'aiostreams_log_failure', error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' }));
     return [];
+  }
+}
+
+/** The Self-host tab's "Test connection": can this login sign in and read the log? */
+export async function checkAioLogs(config = aioLogsConfig(), fetcher: typeof fetch = fetch): Promise<string> {
+  if (!config) return 'not set';
+  try { session = undefined; await readLog(config, fetcher, { q: 'failover', module: 'server' }, 1); return 'ok'; }
+  catch (error) {
+    const message = error instanceof Error ? error.message.slice(0, 160) : 'unknown';
+    return /login refused \((401|403)\)/.test(message) ? 'login refused: check the user name and password' : /^AIOStreams/.test(message) ? message : 'cannot reach ' + config.origin + ' (' + message + ')';
   }
 }

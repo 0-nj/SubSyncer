@@ -1,12 +1,12 @@
 import { sameName, NZB_FILE_RATIO, type VideoFile } from './sources.js';
 import type { RequestExtras } from '../types.js';
 import { TimingError } from './diagnostics.js';
-import { selfHostLocked } from '../runtime-settings.js';
+import { aioServer, selfHostLocked } from '../runtime-settings.js';
 import { recentImports } from './aio-logs.js';
 
 /**
  * AIOStreams' WebDAV share of its built-in Usenet and torrent libraries, for a server that runs next to its own AIOStreams.
- * Set by the server owner only (AIOSTREAMS_WEBDAV_URL / _USER / _PASS), never by an install: the login reads the
+ * Set by the server owner only (the admin Self-host tab, or AIOSTREAMS_WEBDAV_URL / _USER / _PASS), never by an install: the login reads the
  * whole library. Use an AIOStreams user with only the `webdav` permission
  * (AIOSTREAMS_AUTH_PERMISSIONS=subsyncer=webdav); an unlisted AIOStreams user is an admin.
  * The address may be private (http://aiostreams:3000/webdav): it is the owner's own, so the public-address rule that
@@ -17,7 +17,7 @@ export interface WebdavConfig {origin:string;basePath:string;auth:string}
 let cached:{key:string;value:WebdavConfig|undefined}|undefined;
 export function webdavConfig():WebdavConfig|undefined{
   if(selfHostLocked())return undefined;
-  const raw=process.env.AIOSTREAMS_WEBDAV_URL?.trim()??'',user=process.env.AIOSTREAMS_WEBDAV_USER?.trim()??'',pass=process.env.AIOSTREAMS_WEBDAV_PASS??'';
+  const {webdavUrl:raw,webdavUser:user,webdavPass:pass}=aioServer();
   const key=raw+'\n'+user+'\n'+pass;
   if(cached?.key===key)return cached.value;
   let value:WebdavConfig|undefined;
@@ -85,6 +85,16 @@ const RELEASE_COPY=/-([0-9a-f]{8})$/i;
 /** A release folder named for the played file: its name, or that name with AIOStreams' copy suffix. */
 export function releaseNamed(folder:string,filename:string):boolean{
   return sameName(folder,filename)||RELEASE_COPY.test(folder)&&sameName(folder.replace(RELEASE_COPY,''),filename);
+}
+
+/** The Self-host tab's "Test connection": can this login list the share's Usenet library? */
+export async function checkWebdav(config=webdavConfig(),fetcher:typeof fetch=fetch):Promise<string>{
+  if(!config)return 'not set';
+  try{await list(`${config.origin}${config.basePath}/usenet/content/`,config,fetcher);return 'ok';}
+  catch(error){
+    if(error instanceof TimingError)return error.detail==='WebDAV login refused'?'login refused: check the user name and password, and that AIOStreams gives this user the webdav permission':error.detail??error.message;
+    return 'cannot reach '+config.origin+(error instanceof Error?' ('+error.message.slice(0,120)+')':'');
+  }
 }
 
 /**

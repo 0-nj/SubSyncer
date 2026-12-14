@@ -88,8 +88,8 @@ SubSyncer works with AIOStreams in three ways. The first is for everyone. The ot
 | Feature | Who sets it up | AIOStreams login |
 |---|---|---|
 | [Debrid and Usenet through the AIOStreams proxy](#debrid-and-usenet-through-the-aiostreams-proxy) | each user, in Setup | none: the manifest link is enough |
-| [Usenet and torrent libraries over WebDAV](#usenet-and-torrent-libraries) | the server owner, in `.env` | a user that may only use WebDAV |
-| [Which file AIOStreams really played](#which-file-aiostreams-really-played) | the server owner, in `.env` | an admin user |
+| [Usenet and torrent libraries over WebDAV](#usenet-and-torrent-libraries) | the server owner, in the dashboard | a user that may only use WebDAV |
+| [Which file AIOStreams really played](#which-file-aiostreams-really-played) | the server owner, in the dashboard | an admin user |
 
 ### Debrid and Usenet through the AIOStreams proxy
 
@@ -108,7 +108,7 @@ Usenet rows and proxied debrid rows are read only from an AIOStreams someone run
 
 ### Your own AIOStreams: logins
 
-The library and log features read your AIOStreams directly, with logins you add to it. The server owner sets them once in SubSyncer's `.env`. The people who install the addon never see or enter them. These logins can see your whole library and log, so use them only on a server that serves you and your household.
+The library and log features read your AIOStreams directly, with logins you add to it. The server owner sets them once, in the admin dashboard or in SubSyncer's `.env`. The people who install the addon never see or enter them. These logins can see your whole library and log, so use them only on a server that serves you and your household.
 
 **1. Add the logins in AIOStreams.** AIOStreams keeps its users in `AIOSTREAMS_AUTH` as `name:password` pairs. A user not listed in `AIOSTREAMS_AUTH_PERMISSIONS` is an admin.
 
@@ -123,7 +123,9 @@ AIOSTREAMS_AUTH_PERMISSIONS=subsyncer=webdav
 
 Restart AIOStreams.
 
-**2. Give SubSyncer the logins.** Add them to SubSyncer's `.env`, or to an env file only you can read:
+**2. Give SubSyncer the logins.** Open the admin dashboard's **Self-host** tab. Under **Your own AIOStreams**, enter the AIOStreams address and the two logins, press **Save**, then **Test connection**. Passwords stay on the server: the dashboard only shows that one is saved, and an empty password box keeps it.
+
+Or put them in SubSyncer's `.env`, or in an env file only you can read. Values saved in the dashboard win over these:
 
 ```env
 # Usenet and torrent libraries

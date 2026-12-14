@@ -22,7 +22,13 @@ export interface RuntimeSettings {
  audioMaxMb:number;audioDailyGb:number;
  /** SELF_HOST_FEATURES=false: home server, audio sync, audio-only, voice gender, WebDAV and the AIOStreams log are off whatever else says (see selfHostLocked()). */
  selfHostLocked:boolean;
+ /** Your own AIOStreams (Self-host tab, else environment). Passwords never leave the server: only whether one is set. */
+ aiostreams:AioServerView;
 }
+/** Where SubSyncer reaches the owner's own AIOStreams, and the two logins it may use there (WebDAV library, admin log). */
+export interface AioServer {webdavUrl:string;webdavUser:string;webdavPass:string;logsUrl:string;logsUser:string;logsPass:string;fromEnv:boolean}
+export interface AioServerView {url:string;webdavUser:string;webdavPassSet:boolean;logsUser:string;logsPassSet:boolean;fromEnv:boolean}
+interface SavedAio {url:string;webdavUser:string;webdavPass:string;logsUser:string;logsPass:string}
 const ranges={audioMaxMb:[50,4096],audioDailyGb:[1,1000],aiDailyLimit:[0,10000],syncDailyLimit:[0,10000],queueLimit:[1,200],searchTimeoutMs:[1000,30000],verifyTimeoutMs:[1000,30000]} as const;
 let saved:{path:string;at:number;value:Partial<RuntimeSettings>}|undefined;
 export function runtimeOverrides():Partial<RuntimeSettings>{
@@ -48,7 +54,43 @@ export function dailyLimitDefault(name:keyof typeof DAILY_ENV):number{
 /** The one place daily allowances resolve: admin override, else environment default. 0 means unlimited. */
 export function effectiveDailyLimit(name:keyof typeof DAILY_ENV):number{return runtimeLimit(name,dailyLimitDefault(name));}
 export function runtimeSettings():RuntimeSettings{
- return {aiDailyLimit:effectiveDailyLimit('aiDailyLimit'),syncDailyLimit:effectiveDailyLimit('syncDailyLimit'),queueLimit:queueLimit(),searchTimeoutMs:runtimeLimit('searchTimeoutMs',20000),verifyTimeoutMs:runtimeLimit('verifyTimeoutMs',Number(process.env.VERIFY_TIMEOUT_MS)||2500),testingBypassEnabled:runtimeOverrides().testingBypassEnabled!==false,disabledUsers:runtimeOverrides().disabledUsers??[],audioSync:audioSync(),audioOnly:audioOnly(),homeServer:homeServer(),selfHostOff:selfHostOff(),audioMaxMb:audioMaxMb(),audioDailyGb:audioDailyGb(),selfHostLocked:selfHostLocked()};
+ return {aiDailyLimit:effectiveDailyLimit('aiDailyLimit'),syncDailyLimit:effectiveDailyLimit('syncDailyLimit'),queueLimit:queueLimit(),searchTimeoutMs:runtimeLimit('searchTimeoutMs',20000),verifyTimeoutMs:runtimeLimit('verifyTimeoutMs',Number(process.env.VERIFY_TIMEOUT_MS)||2500),testingBypassEnabled:runtimeOverrides().testingBypassEnabled!==false,disabledUsers:runtimeOverrides().disabledUsers??[],audioSync:audioSync(),audioOnly:audioOnly(),homeServer:homeServer(),selfHostOff:selfHostOff(),audioMaxMb:audioMaxMb(),audioDailyGb:audioDailyGb(),selfHostLocked:selfHostLocked(),aiostreams:aioServerView()};
+}
+const savedAio=():SavedAio|undefined=>{const v=(runtimeOverrides() as {aiostreams?:unknown}).aiostreams;return v&&typeof v==='object'&&!Array.isArray(v)?v as SavedAio:undefined;};
+const str=(v:unknown)=>typeof v==='string'?v:'';
+/**
+ * The owner's AIOStreams: the Self-host tab's values when saved there (one address; WebDAV at <address>/webdav),
+ * else AIOSTREAMS_WEBDAV_* and AIOSTREAMS_LOGS_*. Read by webdav.ts and aio-logs.ts, which also apply SELF_HOST_FEATURES.
+ */
+export function aioServer():AioServer{
+ const saved=savedAio();
+ if(saved){const url=str(saved.url).replace(/\/+$/,'');return {webdavUrl:url?url+'/webdav':'',webdavUser:str(saved.webdavUser),webdavPass:str(saved.webdavPass),logsUrl:url,logsUser:str(saved.logsUser),logsPass:str(saved.logsPass),fromEnv:false};}
+ const env=(name:string)=>process.env[name]?.trim()??'';
+ return {webdavUrl:env('AIOSTREAMS_WEBDAV_URL'),webdavUser:env('AIOSTREAMS_WEBDAV_USER'),webdavPass:process.env.AIOSTREAMS_WEBDAV_PASS??'',logsUrl:env('AIOSTREAMS_LOGS_URL'),logsUser:env('AIOSTREAMS_LOGS_USER'),logsPass:process.env.AIOSTREAMS_LOGS_PASS??'',fromEnv:true};
+}
+function aioServerView():AioServerView{
+ const a=aioServer();
+ return {url:a.logsUrl||a.webdavUrl.replace(/\/webdav\/*$/,''),webdavUser:a.webdavUser,webdavPassSet:!!a.webdavPass,logsUser:a.logsUser,logsPassSet:!!a.logsPass,fromEnv:a.fromEnv&&!!(a.webdavUrl||a.logsUrl)};
+}
+const LOGIN_NAME=/^[^\s:,]{1,128}$/;
+/** The Self-host tab's AIOStreams box. A password left out keeps the one in use (saved, or from the environment); null forgets
+ *  everything saved here, so the environment applies again. */
+function parseAio(value:unknown):SavedAio|null{
+ if(value===null)return null;
+ if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Send the AIOStreams address and logins');
+ const v=value as Record<string,unknown>,current=aioServer();
+ const url=str(v.url).trim().replace(/\/+$/,'');
+ if(url){let u:URL;try{u=new URL(url);}catch{throw Error('Enter the AIOStreams address, like http://aiostreams:3000');}
+  if((u.protocol!=='http:'&&u.protocol!=='https:')||u.username||u.password||u.search||u.hash||url.length>300)throw Error('Enter the AIOStreams address without a login, like http://aiostreams:3000');}
+ const login=(user:unknown,pass:unknown,kept:string,what:string):[string,string]=>{
+  const name=str(user).trim();if(!name)return ['',''];
+  if(!LOGIN_NAME.test(name))throw Error(what+' user name: no spaces, commas or colons');
+  if(pass!==undefined&&(typeof pass!=='string'||pass.length>512||/[\u0000-\u001f]/.test(pass)))throw Error(what+' password is not valid');
+  const next=pass===undefined||pass===''?kept:pass;if(!next)throw Error('Enter the '+what+' password');return [name,next];
+ };
+ const [webdavUser,webdavPass]=login(v.webdavUser,v.webdavPass,current.webdavPass,'WebDAV');
+ const [logsUser,logsPass]=login(v.logsUser,v.logsPass,current.logsPass,'Log');
+ return {url,webdavUser,webdavPass,logsUser,logsPass};
 }
 /** The public addon sets SELF_HOST_FEATURES=false (2026-12-14). Self-host features are then off however the environment or
  *  the admin's Self-host tab is set: one wrong tick must not have a public server read viewers' Real-Debrid/AllDebrid
@@ -58,9 +100,9 @@ export function selfHostLocked():boolean{return process.env.SELF_HOST_FEATURES?.
 export function lockedSelfHostSettings():string[]{
  if(!selfHostLocked())return [];
  const saved=runtimeOverrides(),on=(name:string)=>process.env[name]?.trim().toLowerCase()==='true';
- return [...(['homeServer','audioSync','audioOnly'] as const).filter(name=>saved[name]===true),...['HOME_SERVER','AUDIO_SYNC','AUDIO_ONLY','VOICE_GENDER'].filter(on),...['AIOSTREAMS_WEBDAV_URL','AIOSTREAMS_LOGS_URL'].filter(name=>!!process.env[name]?.trim())];
+ return [...(['homeServer','audioSync','audioOnly'] as const).filter(name=>saved[name]===true),...['HOME_SERVER','AUDIO_SYNC','AUDIO_ONLY','VOICE_GENDER'].filter(on),...['AIOSTREAMS_WEBDAV_URL','AIOSTREAMS_LOGS_URL'].filter(name=>!!process.env[name]?.trim()),...(savedAio()?.url?['aiostreams']:[])];
 }
-const LOCKED_SETTINGS=new Set(['homeServer','audioSync','audioOnly']);
+const LOCKED_SETTINGS=new Set(['homeServer','audioSync','audioOnly','aiostreams']);
 /** Audio sync reads tens to hundreds of MB of a video with no subtitle track and runs a speech model on it, so it is
  *  for a self-hosted server with room for that. Off unless AUDIO_SYNC=true or the admin turns it on. */
 /** Test switch (AUDIO_ONLY or the admin Self-host tab): every video is timed by its audio, even one with a subtitle track;
@@ -122,6 +164,7 @@ export function saveRuntimeSettings(input:unknown):RuntimeSettings{
   else if(name==='audioSync'){if(typeof value!=='boolean')throw Error('Choose whether audio sync is enabled');next[name]=value;}
   else if(name==='audioOnly'){if(typeof value!=='boolean')throw Error('Choose whether to time by audio only');next[name]=value;}
   else if(name==='selfHostOff'){if(!Array.isArray(value)||value.some(id=>typeof id!=='string'||!(knownServices.has(id)||id==='other')))throw Error('Unknown self-hosted service');next[name]=[...new Set(value)];}
+  else if(name==='aiostreams'){const aio=parseAio(value);if(aio)next[name]=aio;else delete next[name];}
   else if(name==='testingBypassEnabled'){if(typeof value!=='boolean')throw Error('Choose whether testing exemptions are enabled');next[name]=value;}
   else if(name==='disabledUsers'){if(!Array.isArray(value)||value.length>10000||value.some(id=>typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id)))throw Error('Invalid installation IDs');next[name]=[...new Set(value)];}
   else throw Error('Unknown setting: '+name);

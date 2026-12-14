@@ -11,7 +11,9 @@ import {PrivateRecords} from './private-records.js';
 import {AdminAuth} from './admin-auth.js';
 import {AdminTelemetry} from './admin-telemetry.js';
 import {adminUserId} from './admin-id.js';
-import {adminStateDir,runtimeSettings,saveRuntimeSettings,SELF_HOST_SERVICES} from './runtime-settings.js';
+import {adminStateDir,runtimeSettings,saveRuntimeSettings,selfHostLocked,SELF_HOST_SERVICES} from './runtime-settings.js';
+import {checkWebdav} from './video-sync/webdav.js';
+import {checkAioLogs} from './video-sync/aio-logs.js';
 import {adminPage} from './admin-page.js';
 import {adMemory} from './shift/ad-memory.js';
 import type {SubtitleRequests} from './subtitle-requests.js';
@@ -94,6 +96,10 @@ export class AdminHTTP {
    if(!this.sameOrigin(req)||!this.auth.csrf(req)){this.send(res,403,{err:'Refresh the dashboard and try again'});return true;}
    const body=await this.body(req);
    if(path==='/admin/api/logout'){this.auth.logout(req,res);this.send(res,200,{ok:true});return true;}
+   if(path==='/admin/api/aiostreams-test'){
+    if(selfHostLocked())throw Error('Self-host features are locked on this server (SELF_HOST_FEATURES=false)');
+    const [webdav,logs]=await Promise.all([checkWebdav(),checkAioLogs()]);this.send(res,200,{webdav,logs});return true;
+   }
    if(path==='/admin/api/settings'){const settings=saveRuntimeSettings(body);this.deps.telemetry.record({kind:'admin_settings_changed'});this.send(res,200,{settings});return true;}
    if(path==='/admin/api/user'){
     const users=this.deps.users?.adminUsers()??[],user=users.find(u=>u.id===body.id);if(!user||typeof body.disabled!=='boolean')throw Error('Choose a registered installation');
