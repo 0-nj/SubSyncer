@@ -81,7 +81,17 @@ To switch, change the tag in `docker-compose.yml` (for example `ghcr.io/0-nj/sub
 
 Open `PUBLIC_URL/admin/login`, or use the icon at the bottom of any page, and sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` from `.env`. The password needs 12 or more characters. The dashboard shows installations, jobs, caches and reports, its **Settings** tab holds daily limits, and its **Self-host** tab holds a tick box for each debrid and Usenet service read through the AIOStreams proxy, and audio sync.
 
-## Debrid and Usenet through the AIOStreams proxy
+## AIOStreams
+
+SubSyncer works with AIOStreams in three ways. The first is for everyone. The other two are for people who run SubSyncer next to their own AIOStreams.
+
+| Feature | Who sets it up | AIOStreams login |
+|---|---|---|
+| [Debrid and Usenet through the AIOStreams proxy](#debrid-and-usenet-through-the-aiostreams-proxy) | each user, in Setup | none: the manifest link is enough |
+| [Usenet and torrent libraries over WebDAV](#usenet-and-torrent-libraries) | the server owner, in `.env` | a user that may only use WebDAV |
+| [Which file AIOStreams really played](#which-file-aiostreams-really-played) | the server owner, in `.env` | an admin user |
+
+### Debrid and Usenet through the AIOStreams proxy
 
 Debrid services such as Real-Debrid and AllDebrid allow an account to be used from one IP address at a time. To sync a subtitle to your exact video, SubSyncer has to read parts of the file you play. It never opens a debrid file from its own address; it reads only through your AIOStreams' proxy, which downloads the file for your player and for SubSyncer alike, so the service sees one IP address: your AIOStreams'.
 
@@ -90,15 +100,67 @@ Debrid services such as Real-Debrid and AllDebrid allow an account to be used fr
 
 When you play a file, SubSyncer asks your AIOStreams for the title's streams again. It picks the cached row with the same file name and size as the file you play, from any debrid or Usenet service AIOStreams lists, and reads only small parts of it through that row's proxy link: the start, the end and the subtitle track index. Rows that are not proxied and uncached rows are never opened, and only one row is opened per file. The dashboard's **Self-host** tab can leave out any service.
 
+Turning on **SubSyncer streams** in Setup is the most reliable way: SubSyncer then knows exactly which row you picked.
+
+Usenet rows and proxied debrid rows are read only from an AIOStreams someone runs for themselves, never from a public instance (ElfHosted, Viren and the other community hosts).
+
 **Home server.** If SubSyncer runs at home, on the same internet connection as the people who watch, tick **Home server** in the dashboard's **Self-host** tab (or set `HOME_SERVER=true`). Setup then asks *Where is SubSyncer hosted?* for Real-Debrid and AllDebrid: **VPS** keeps the proxy way above, **Home** takes the viewer's own API key and reads the file their debrid addon just opened (Real-Debrid downloads, AllDebrid ready magnets). The account still sees one IP address, because the server shares their connection. Never tick it on a VPS.
 
-**Your own AIOStreams' Usenet and torrent libraries.** If SubSyncer runs next to your own AIOStreams, set `AIOSTREAMS_WEBDAV_URL` (for example `http://aiostreams:3000/webdav`), `AIOSTREAMS_WEBDAV_USER` and `AIOSTREAMS_WEBDAV_PASS`. SubSyncer then finds the file you play in AIOStreams' built-in Usenet library, or in the library of its own torrent engine, and reads its timing straight from it, 4K remuxes included. On AIOStreams, add a user that may only use WebDAV: `AIOSTREAMS_AUTH=<your users>,subsyncer:<password>` and `AIOSTREAMS_AUTH_PERMISSIONS=subsyncer=webdav`. A user not listed in `AIOSTREAMS_AUTH_PERMISSIONS` is an admin, so don't give SubSyncer one of those. The login reads your whole library: use it only on a server that serves you and your household. Usenet rows and proxied debrid rows are read only from an AIOStreams someone runs for themselves, never from a public instance (ElfHosted, Viren and the other community hosts).
+### Your own AIOStreams: logins
 
-**Which file AIOStreams really played.** When the file you click fails (a TorBox download that won't start, an NZB that won't grab), AIOStreams quietly plays the next file in its failover chain. Your player still reports the clicked file, so subtitles would be timed against a file you aren't watching. Set `AIOSTREAMS_LOGS_URL` (for example `http://aiostreams:3000`), `AIOSTREAMS_LOGS_USER` and `AIOSTREAMS_LOGS_PASS`, and SubSyncer reads AIOStreams' log to find the file that really played. This works for every service in the chain: TorBox, Real-Debrid, AllDebrid and Usenet. When your Usenet library holds two copies of one release under the same name, the log also tells SubSyncer which copy played. Without the log, SubSyncer reads the newest copy. The log can only be read by an AIOStreams admin. Add a separate user for it (`AIOSTREAMS_AUTH=<your users>,subsyncerlogs:<password>`) so you can remove it on its own.
+The library and log features read your AIOStreams directly, with logins you add to it. The server owner sets them once in SubSyncer's `.env`. The people who install the addon never see or enter them. These logins can see your whole library and log, so use them only on a server that serves you and your household.
 
-Running a public server? Set `SELF_HOST_FEATURES=false`. Home server, sync by audio, voice gender and the WebDAV library then stay off, even if a variable or a dashboard tick says otherwise.
+**1. Add the logins in AIOStreams.** AIOStreams keeps its users in `AIOSTREAMS_AUTH` as `name:password` pairs. A user not listed in `AIOSTREAMS_AUTH_PERMISSIONS` is an admin.
 
-Turning on **SubSyncer streams** in Setup is the most reliable way: SubSyncer then knows exactly which row you picked.
+```env
+# AIOStreams .env
+AIOSTREAMS_AUTH=you:<your password>,subsyncer:<password 1>,subsyncerlogs:<password 2>
+AIOSTREAMS_AUTH_PERMISSIONS=subsyncer=webdav
+```
+
+- `subsyncer` may only use WebDAV. Don't give the library feature an admin login: it is used on every play.
+- `subsyncerlogs` is an admin, because AIOStreams has no narrower permission for its log. You can use your own admin login instead. A separate user lets you remove SubSyncer's access without changing your own password.
+
+Restart AIOStreams.
+
+**2. Give SubSyncer the logins.** Add them to SubSyncer's `.env`, or to an env file only you can read:
+
+```env
+# Usenet and torrent libraries
+AIOSTREAMS_WEBDAV_URL=http://aiostreams:3000/webdav
+AIOSTREAMS_WEBDAV_USER=subsyncer
+AIOSTREAMS_WEBDAV_PASS=<password 1>
+
+# Which file AIOStreams really played
+AIOSTREAMS_LOGS_URL=http://aiostreams:3000
+AIOSTREAMS_LOGS_USER=subsyncerlogs
+AIOSTREAMS_LOGS_PASS=<password 2>
+```
+
+Use the address SubSyncer reaches AIOStreams at: `http://aiostreams:3000` when both run in the same Docker network, otherwise your AIOStreams' own `https://` address. Each group works alone, so set only the one you want. Restart SubSyncer.
+
+### Usenet and torrent libraries
+
+With the WebDAV login set, SubSyncer finds the file you play in AIOStreams' built-in Usenet library, or in the library of its own torrent engine, and reads its timing straight from it, 4K remuxes included.
+
+AIOStreams sometimes holds two copies of one release under the same name, and adds `-<8 characters>` to the second one. SubSyncer reads the copy the log shows AIOStreams opening for your play. Without the log login, it reads the newest copy. A copy whose size doesn't match the file you play is never used.
+
+### Which file AIOStreams really played
+
+When the file you click fails (a TorBox download that won't start, an NZB that won't grab), AIOStreams quietly plays the next file in its failover chain. Your player still reports the clicked file, so subtitles would be timed against a file you aren't watching. With the log login set, SubSyncer reads AIOStreams' log to find the file that really played. This works for every service in the chain: TorBox, Real-Debrid, AllDebrid and Usenet.
+
+How SubSyncer uses the login:
+
+- It signs in the way the AIOStreams dashboard does and keeps the session for 30 minutes.
+- It reads only the last 10 minutes of the log, and only the failover and import lines.
+- It sends the login to the `AIOSTREAMS_LOGS_URL` address only and never follows a redirect.
+- If the log can't be read, subtitles are found as before.
+
+AIOStreams' log doesn't say which of its users played what, so SubSyncer matches a play by file name and time. On an AIOStreams shared by many people, two of them starting the same file within a few minutes could be mixed up.
+
+### Public servers
+
+Running a public server? Set `SELF_HOST_FEATURES=false`. Home server, sync by audio, voice gender, the WebDAV library and the AIOStreams log then stay off, even if a variable or a dashboard tick says otherwise.
 
 ## Audio sync
 
