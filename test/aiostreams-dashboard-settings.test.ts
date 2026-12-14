@@ -49,6 +49,13 @@ describe('AIOStreams logins in the Self-host tab',()=>{
   expect([webdavConfig(),aioLogsConfig()]).toEqual([undefined,undefined]);
   expect(lockedSelfHostSettings()).toContain('aiostreams');
  });
+ it('an empty address never switches the environment off',()=>{
+  Object.assign(process.env,{AIOSTREAMS_WEBDAV_URL:'http://env:3000/webdav',AIOSTREAMS_WEBDAV_USER:'envdav',AIOSTREAMS_WEBDAV_PASS:'env-dav'});
+  expect(()=>saveRuntimeSettings({aiostreams:{url:'',webdavUser:'subsyncer',webdavPass:'x'}})).toThrow(/address/);
+  saveRuntimeSettings({aiostreams:{url:'',webdavUser:'',logsUser:''}});
+  expect(JSON.parse(readFileSync(join(dir,'settings.json'),'utf8'))).not.toHaveProperty('aiostreams');
+  expect(webdavConfig()).toMatchObject({origin:'http://env:3000',basePath:'/webdav'});
+ });
  it('tests the connection with plain answers',async()=>{
   expect(await checkWebdav(undefined)).toBe('not set');
   expect(await checkAioLogs(undefined)).toBe('not set');

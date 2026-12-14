@@ -64,7 +64,9 @@ const str=(v:unknown)=>typeof v==='string'?v:'';
  */
 export function aioServer():AioServer{
  const saved=savedAio();
- if(saved){const url=str(saved.url).replace(/\/+$/,'');return {webdavUrl:url?url+'/webdav':'',webdavUser:str(saved.webdavUser),webdavPass:str(saved.webdavPass),logsUrl:url,logsUser:str(saved.logsUser),logsPass:str(saved.logsPass),fromEnv:false};}
+ // A box saved with no address (it happened on beta, 2026-12-14) used to switch WebDAV and the log off silently: the env applies.
+ const savedUrl=saved?str(saved.url).replace(/\/+$/,''):'';
+ if(saved&&savedUrl){const url=savedUrl;return {webdavUrl:url?url+'/webdav':'',webdavUser:str(saved.webdavUser),webdavPass:str(saved.webdavPass),logsUrl:url,logsUser:str(saved.logsUser),logsPass:str(saved.logsPass),fromEnv:false};}
  const env=(name:string)=>process.env[name]?.trim()??'';
  return {webdavUrl:env('AIOSTREAMS_WEBDAV_URL'),webdavUser:env('AIOSTREAMS_WEBDAV_USER'),webdavPass:process.env.AIOSTREAMS_WEBDAV_PASS??'',logsUrl:env('AIOSTREAMS_LOGS_URL'),logsUser:env('AIOSTREAMS_LOGS_USER'),logsPass:process.env.AIOSTREAMS_LOGS_PASS??'',fromEnv:true};
 }
@@ -80,6 +82,8 @@ function parseAio(value:unknown):SavedAio|null{
  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Send the AIOStreams address and logins');
  const v=value as Record<string,unknown>,current=aioServer();
  const url=str(v.url).trim().replace(/\/+$/,'');
+ // No address: logins alone can't be used, and an empty box means "use the environment".
+ if(!url){if(str(v.webdavUser).trim()||str(v.logsUser).trim())throw Error('Enter the AIOStreams address, like http://aiostreams:3000');return null;}
  if(url){let u:URL;try{u=new URL(url);}catch{throw Error('Enter the AIOStreams address, like http://aiostreams:3000');}
   if((u.protocol!=='http:'&&u.protocol!=='https:')||u.username||u.password||u.search||u.hash||url.length>300)throw Error('Enter the AIOStreams address without a login, like http://aiostreams:3000');}
  const login=(user:unknown,pass:unknown,kept:string,what:string):[string,string]=>{
