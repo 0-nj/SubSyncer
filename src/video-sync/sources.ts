@@ -298,6 +298,30 @@ export async function isAioStreamsAddon(manifest:string,fetcher:typeof fetch=pub
   while(aioManifests.size>2000)aioManifests.delete(aioManifests.keys().next().value!);
   return aio;
 }
+/** Public AIOStreams instances that anyone can install (IbbyLabs uptime list, uptime.ibbylabs.dev/aiostreams, 2026-12-14).
+ *  Their built-in Usenet and their own proxy are shared by thousands of viewers: SubSyncer never reads video through them,
+ *  only through an AIOStreams someone runs for themselves. AIOSTREAMS_PUBLIC_HOSTS adds more (comma separated hosts). */
+export const PUBLIC_AIOSTREAMS_HOSTS:ReadonlySet<string>=new Set([
+  'aiostreams.viren070.me','aiostreams.elfhosted.com',
+  'aiostreamsfortheweebs.midnightignite.me','aiostreamsfortheweebsstable.midnightignite.me',
+  'aiostreams.stremio.ru','aiostreams-nightly.stremio.ru',
+  'aiostreams.fortheweak.cloud','aiostreams-nightly.fortheweak.cloud',
+  'aio.atbphosting.com','aiostreams.12312023.xyz',
+  'aiostreams.forthewizards.uk','aiostreams-stable.forthewizards.uk',
+]);
+let extraPublic:{raw:string;hosts:Set<string>}|undefined;
+/** True for an AIOStreams link (manifest, playback or proxy) on a public instance. */
+export function publicAioInstance(url:string):boolean{
+  let host:string;try{host=new URL(url).hostname.toLowerCase().replace(/\.$/,'');}catch{return false;}
+  if(PUBLIC_AIOSTREAMS_HOSTS.has(host))return true;
+  const raw=process.env.AIOSTREAMS_PUBLIC_HOSTS??'';
+  if(extraPublic?.raw!==raw)extraPublic={raw,hosts:new Set(raw.split(',').map(h=>h.trim().toLowerCase().replace(/^https?:\/\//,'').replace(/[/:].*$/,'')).filter(Boolean))};
+  return extraPublic.hosts.has(host);
+}
+/** A link on which an AIOStreams instance itself serves the bytes (its proxy, its Usenet or engine stream). */
+function publicAioByteLink(url:string):boolean{
+  try{return /^\/api\/v1\/(?:proxy|usenet\/stream|engine\/stream)\//.test(new URL(url).pathname);}catch{return false;}
+}
 /** AIOStreams adds its own stream data (`streamData`) only for callers whose User-Agent starts with "AIO". */
 export const AIO_USER_AGENT='AIO-compatible SubSyncer';
 /** A row of AIOStreams' own built-in Usenet (not a debrid service), as AIOStreams labels it. */
@@ -340,6 +364,7 @@ export function externalProxyLink(stream:any):'mediaflow'|'stremthru'|undefined{
 async function aioUsenetRoute(url:string,config:Config,fetcher:typeof fetch):Promise<boolean>{
   for(const manifest of config.streamAddons??[]){
     let origin:string;try{origin=new URL(manifest).origin;}catch{continue;}
+    if(publicAioInstance(manifest))continue;
     if(aioUsenetLink(url,origin)&&await isAioStreamsAddon(manifest,fetcher))return true;
   }
   return false;
@@ -419,7 +444,7 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
   // A skipped stream lookup still runs when TorBox itself failed: the addon is then the only way to the file.
   const aioOnly=!!options.skipStreamLookup&&!lastFailure;
   for(const manifest of aioOnly?[...early.keys()]:config.streamAddons??[])try {
-    const aio=await isAioStreamsAddon(manifest,fetcher),origin=new URL(manifest).origin;
+    const aio=await isAioStreamsAddon(manifest,fetcher),origin=new URL(manifest).origin,publicAio=aio&&publicAioInstance(manifest);
     const ask=()=>sourceJson(streamUrl(manifest),aio?{'User-Agent':AIO_USER_AGENT}:{},fetcher);
     const first=aio?await early.get(manifest)?.catch(()=>undefined):undefined;
     if(aioOnly&&!first)continue;
@@ -434,8 +459,9 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
         aioUsenetRows++;
         // For the log: how each same-name row compares with the request (size ratio, library mark); no names or links.
         {const h=stream.behaviorHints??{},n=String(h.filename||streamFilename(stream)),z=Number(h.videoSize)||0;
-         if(hint.filename&&sameName(n,hint.filename)&&sameRows.length<8)sameRows.push((stream.streamData?.library===true?'L':'')+(z&&hint.videoSize?Math.round(z/hint.videoSize*1000)/1000:'?')+aioLinkProblem(stream.url,origin));}
-        if(typeof stream.url!=='string'||!hint.filename||!aioUsenetLink(stream.url,origin)){unsupportedRejected++;continue;}
+         if(hint.filename&&sameName(n,hint.filename)&&sameRows.length<8)sameRows.push((stream.streamData?.library===true?'L':'')+(z&&hint.videoSize?Math.round(z/hint.videoSize*1000)/1000:'?')+(publicAio?':public':aioLinkProblem(stream.url,origin)));}
+        // A public instance's Usenet is everyone's: never opened for timing.
+        if(publicAio||typeof stream.url!=='string'||!hint.filename||!aioUsenetLink(stream.url,origin)){unsupportedRejected++;continue;}
         const h=stream.behaviorHints??{},fileSize=aioFileSize(stream),file:VideoFile={url:stream.url,name:String(h.filename||streamFilename(stream)),size:Number(h.videoSize)||0,source:'aiostreams-usenet',...(fileSize?{fileSize}:{})};
         if(!(Number.isSafeInteger(file.size)&&file.size>=0&&videoName(file.name,hint)&&(file.size===0||usable(file,hint)))){invalidRejected++;continue;}
         // A library row of the same name is the file just played: AIOStreams' row size can differ from what the player saw.
@@ -457,7 +483,9 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
       // proxy's address, and the proxy downloads the file (read with no redirect off the proxy, see range.ts).
       const ownKey=(stream?.streamData?.service?.id==='torbox'&&!!config.torboxApiKey)||(stream?.streamData?.service?.id==='premiumize'&&!!config.premiumizeApiKey);
       const external=aio&&!ownKey?externalProxyLink(stream):undefined;
-      const proxied=aio&&typeof stream?.url==='string'&&!ownKey&&(aioProxyLink(stream.url,origin)||!!external);
+      // A public instance's own proxy is shared by all its viewers: not used. A MediaFlow/StremThru proxy of the viewer's own
+      // (set in that AIOStreams) carries the bytes itself, so such rows stay readable.
+      const proxied=aio&&typeof stream?.url==='string'&&!ownKey&&(!publicAio&&aioProxyLink(stream.url,origin)||!!external);
       if(proxied&&isAioSelfHostRow(stream)&&selfHostServiceAllowed(stream.streamData.service.id)){
         debridRows++;
         const h=stream.behaviorHints??{},nzb=stream.streamData?.type==='usenet';
@@ -476,6 +504,8 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
           catch(error){report({event:'video_timing_failure',stage:'discovery',source:'premiumize',operation:'directdl',...timingFailure(error)});}}
       }
       if(/\b(?:real[- ]?debrid|all[- ]?debrid|premiumize|debrid[- ]?link)\b|\[(?:RD|AD|PM|DL)\]|\b(?:RD|AD|PM|DL)[+⚡]/i.test(String(stream.name||'')+' '+String(stream.description||'')+' '+String(stream.title||''))){unsupportedRejected++;continue;}
+      // A public instance's own proxy (or Usenet stream) link is never a candidate, whatever the row says it is.
+      if(publicAio&&typeof stream.url==='string'&&publicAioByteLink(stream.url)){unsupportedRejected++;continue;}
       if(typeof stream.url==='string'&&!torBoxRoute(stream.url,config)){unsupportedRejected++;continue;}
       const hints=stream.behaviorHints??{},file={url:stream.url,name:String(hints.filename||streamFilename(stream)),size:Number(hints.videoSize)||0,hash:typeof hints.videoHash==='string'?hints.videoHash:undefined,source:'stream-addon' as const};
       if(!(typeof file.url==='string'&&isPublicVideoUrl(file.url)&&Number.isSafeInteger(file.size)&&file.size>=0&&videoName(file.name,hint)&&(file.size===0||usable(file,hint)))){invalidRejected++;continue;}

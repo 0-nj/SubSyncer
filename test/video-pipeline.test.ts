@@ -80,7 +80,21 @@ it('repairs the dense SubtitleCat release using real embedded intervals and repo
 
 
 describe('first ready result with selection-time alternatives',()=>{
- const candidates=()=>Array.from({length:6},(_,i)=>({id:String(i),lang:'ar',url:`https://cdn.example/${i}.srt`}));
+ // Download-limited rows (OpenSubtitles API, SubDL): with the timing ready, only the first is downloaded.
+ const candidates=()=>Array.from({length:6},(_,i)=>({id:String(i),lang:'ar',url:`https://cdn.example/${i}.srt`,downloadLimited:true}));
+ const freeCandidates=()=>candidates().map(({downloadLimited:_,...row})=>row);
+ it('with the timing ready, also checks a runner-up whose download is free, so a reopened video keeps both confirmed rows',async()=>{
+  const network=vi.fn(async(url:unknown)=>new Response(srt(String(url).includes('/1.srt')?times.map(t=>t+.01):times)));mockNetwork(network);
+  const result=await runPipeline(freeCandidates(),{filename:'Movie.mkv'}, {...config(),resultLocale:'en',resultFormat:'{sync}'},{timingReference:reference,deferTiming:true,onSelection:file=>file.sourceUrl?'https://subs.example/select/deferred.srt':undefined});
+  expect(network).toHaveBeenCalledTimes(2);expect(result.stats.inspected).toBe(2);
+  expect(result.subtitles.filter(row=>row.label?.includes('in sync'))).toHaveLength(2);
+ });
+ it('does not download a download-limited runner-up once the timing is ready',async()=>{
+  const network=vi.fn(async()=>new Response(srt(times)));mockNetwork(network);
+  const rows=[...freeCandidates().slice(0,1),...candidates().slice(1)];
+  const result=await runPipeline(rows,{filename:'Movie.mkv'}, {...config(),resultLocale:'en',resultFormat:'{sync}'},{timingReference:reference,deferTiming:true,onSelection:file=>file.sourceUrl?'https://subs.example/select/deferred.srt':undefined});
+  expect(network).toHaveBeenCalledTimes(1);expect(result.stats.inspected).toBe(1);
+ });
  it('downloads only the first ready subtitle and keeps every unchecked alternative selectable',async()=>{
   const network=vi.fn(async()=>new Response(srt(times)));mockNetwork(network);
   const selected:unknown[]=[];

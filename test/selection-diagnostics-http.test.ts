@@ -93,7 +93,7 @@ it('defers unused provider files until a real selection, including local provide
  const base=loadConfig({PUBLIC_MODE:'true',PUBLIC_URL:'https://subs.example'}),providers=new ProviderHub();
  vi.spyOn(providers,'search').mockResolvedValue({subtitles:[],errors:[]});
  const local='x'.repeat(32);
- vi.mocked(fetchForRequest).mockResolvedValue({subtitles:[{id:'0',lang:'ar',url:'https://cdn.example/ready.srt'},{id:'1',lang:'ar',url:'https://cdn.example/lazy.srt'},{id:'2',lang:'ar',url:`https://subs.example/file/${local}.srt`}],ok:[],failed:[],resolvedPath:null});
+ vi.mocked(fetchForRequest).mockResolvedValue({subtitles:[{id:'0',lang:'ar',url:'https://cdn.example/ready.srt'},{id:'1',lang:'ar',url:'https://cdn.example/lazy.srt',downloadLimited:true},{id:'2',lang:'ar',url:`https://subs.example/file/${local}.srt`,downloadLimited:true}],ok:[],failed:[],resolvedPath:null});
  let t=10,seed=314159;const timeline=Array.from({length:90},()=>{seed=seed*16807%2147483647;t+=2+seed%500/100;return t;});
  const clock=(t:number)=>{const ms=Math.round(t*1000);return [Math.floor(ms/3600000),Math.floor(ms/60000)%60,Math.floor(ms/1000)%60].map(n=>String(n).padStart(2,'0')).join(':')+','+String(ms%1000).padStart(3,'0');};
  const body=(offset:number)=>timeline.map((t,i)=>`${i+1}\n${clock(t+offset)} --> ${clock(t+offset+1)}\nحوار عربي ${i}`).join('\n\n');
@@ -128,7 +128,7 @@ it('ignores a saved synced-only choice: every result stays listed',async()=>{
  const settings=validateUserConfig({torboxApiKey:'private-test-key',resultLocale:'en',preferSynced:false});
  const token=users.save(settings),base=loadConfig({PUBLIC_MODE:'true',PUBLIC_URL:'https://subs.example'}),providers=new ProviderHub();
  vi.spyOn(providers,'search').mockResolvedValue({subtitles:[],errors:[]});
- vi.mocked(fetchForRequest).mockResolvedValue({subtitles:[{id:'good',lang:'ar',url:'https://cdn.example/good.srt'},{id:'unchecked',lang:'ar',url:'https://cdn.example/unchecked.srt'}],ok:[],failed:[],resolvedPath:null});
+ vi.mocked(fetchForRequest).mockResolvedValue({subtitles:[{id:'good',lang:'ar',url:'https://cdn.example/good.srt'},{id:'unchecked',lang:'ar',url:'https://cdn.example/unchecked.srt',downloadLimited:true}],ok:[],failed:[],resolvedPath:null});
  let t=10,seed=314159;const timeline=Array.from({length:90},()=>{seed=seed*16807%2147483647;t+=2+seed%500/100;return t;});
  const clock=(t:number)=>{const ms=Math.round(t*1000);return [Math.floor(ms/3600000),Math.floor(ms/60000)%60,Math.floor(ms/1000)%60].map(n=>String(n).padStart(2,'0')).join(':')+','+String(ms%1000).padStart(3,'0');};
  const original=timeline.map((t,i)=>`${i+1}\n${clock(t)} --> ${clock(t+1)}\nحوار عربي ${i}`).join('\n\n');

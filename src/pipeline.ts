@@ -298,15 +298,21 @@ async function verifyTop(
   const wanted=Math.max(1,Math.min(config.verifyLimit,config.playbackDeadlineAt?Math.max(inspectedContent?4:1,config.maxResults):hasAnchor?Math.max(24,config.maxResults):config.maxResults>0?Math.max(inspectedContent?4:1,config.maxResults):config.verifyLimit));
   const fetched:Array<{c:Candidate;result:Fetched}>=[];
   const readyLanguages=new Set<string>();
-  let playbackTimingChecks=0,waitedForTiming=false;
+  // Rows checked against the video during playback: 3 conclusive checks, and at most 6 in all. A row the video's voices
+  // could not judge yet (audio timing that needs more windows) does not use up a check: the next row may fit plainly
+  // (2026-12-14, Rainmaker S01E08 audio-only: 3 rows needing more audio stopped the scan before the row that was in sync).
+  let playbackTimingChecks=0,playbackTimingTries=0,waitedForTiming=false;
   const assessedTimings=new Map<string,Candidate>();
   // Rows a download was started for, and whether the deadline (not the scan ceiling or enough ready rows) ended the scan.
   const attempted=new Set<RawSubtitle>();let deadlineHit=false;
   for(let index=0;index<scanLimit;){
     if(Date.now()>=deadline){deadlineHit=true;break;}
-    // Deferred playback stops at the first ready file. Without a reference
-    // yet, take the top two so a late reference can still confirm a runner-up.
-    const batchSize=!deferTiming?4:videoReference||externalReference?1:2;
+    // Deferred playback stops at the first ready file. Without a reference yet, the top two are taken so a late reference
+    // can still confirm a runner-up. With one, the runner-up is taken too when its download is free (not a limited
+    // source), so a reopened video lists the same confirmed rows as its first open (2026-12-14, Loki S01E01: the first
+    // open confirmed rows 1 and 2; the second, with the timing cached, checked row 1 only and row 2 fell away).
+    const runnerUp=queue[index+1];
+    const batchSize=!deferTiming?4:videoReference||externalReference?(runnerUp&&!quotaLimited(runnerUp)?2:1):2;
     const nextBatch=queue.slice(index,Math.min(index+batchSize,scanLimit)).filter(c=>!deferTiming||!readyLanguages.has(canonicalLanguage(c.raw.lang)));
     index+=batchSize;
     if(!nextBatch.length)continue;
@@ -342,17 +348,18 @@ async function verifyTop(
       if(graceDeadline>Date.now())videoReference=await beforeDeadline(waitForTimingReference(graceDeadline),graceDeadline,()=>undefined);
       videoReference=refreshTimingReference?.()??videoReference;
     }
-    if(deferTiming&&(videoReference||externalReference)&&playbackTimingChecks<3){
+    if(deferTiming&&(videoReference||externalReference)&&playbackTimingChecks<3&&playbackTimingTries<6){
       const timingBatch=fetched.slice(-batch.length);
-      playbackTimingChecks+=timingBatch.length;
+      playbackTimingTries+=timingBatch.length;
       for(const c of assessTimings(timingBatch,extras,target,videoReference,externalReference,false,config.playbackDeadlineAt?config.playbackDeadlineAt-300:undefined,originalLanguage)){
         assessedTimings.set(c.raw.url,c);
+        if(c.verification?.speechNeedsMore!==true)playbackTimingChecks++;
         if(timingReady(c.verification,config.autoShift)&&!isForced(detectForced(c.releaseText,c.verification)))readyLanguages.add(canonicalLanguage(c.raw.lang));
       }
     }
     const ready=fetched.filter(f=>f.result.verification.ok && (!config.demoteForced || !isForced(detectForced(f.c.releaseText,f.result.verification))));
     if(deferTiming&&config.playbackDeadlineAt&&ready.length>0&&!videoReference&&!externalReference)break;
-    if(deferTiming&&playbackTimingChecks>=3)break;
+    if(deferTiming&&(playbackTimingChecks>=3||playbackTimingTries>=6))break;
     if(deferTiming&&readyLanguages.size>0&&queue.every(c=>readyLanguages.has(canonicalLanguage(c.raw.lang))))break;
     if(new Set(ready.map(f=>canonicalLanguage(f.c.raw.lang)+'|'+f.result.verification.contentHash)).size>=wanted)break;
   }

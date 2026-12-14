@@ -32,7 +32,8 @@ let seed=314159,t=10;
 const timeline=Array.from({length:90},()=>{seed=seed*16807%2147483647;t+=2+seed%500/100;return t;});
 const clock=(s:number)=>{const ms=Math.round(s*1000);return [Math.floor(ms/3600000),Math.floor(ms/60000)%60,Math.floor(ms/1000)%60].map(n=>String(n).padStart(2,'0')).join(':')+','+String(ms%1000).padStart(3,'0');};
 const body=(delta:number,text:string)=>timeline.map((s,i)=>`${i+1}\n${clock(s+delta)} --> ${clock(s+delta+1)}\n${text} ${i}`).join('\n\n');
-const rows=[{id:'good',lang:'ar',url:'https://subs.example/good.srt',source:'subdl'},{id:'unknown',lang:'ar',url:'https://subs.example/unknown.srt',source:'subdl'}];
+// SubDL rows are download-limited (providers.ts): with the timing ready only the first is checked, the other waits for a pick.
+const rows=[{id:'good',lang:'ar',url:'https://subs.example/good.srt',source:'subdl',downloadLimited:true},{id:'unknown',lang:'ar',url:'https://subs.example/unknown.srt',source:'subdl',downloadLimited:true}];
 const config={...loadConfig({PUBLIC_MODE:'true',PUBLIC_URL:'https://subs.example'}),resultLocale:'en' as const,resultFormat:'{sync}'};
 const reference={timeline,source:'embedded' as const,method:'mkv-index' as const,bytesRead:100};
 for(const offset of [0,3])it(`shows only measured ${offset?'correctable':'in-sync'} subtitles before applying the result cap`,async()=>{

@@ -77,6 +77,12 @@ function sizeFits(size:number,hint:RequestExtras):boolean{
   return size===hint.videoSize||size>=hint.videoSize*NZB_FILE_RATIO.min&&size<=hint.videoSize*NZB_FILE_RATIO.max;
 }
 const folderUrl=(url:string)=>url.endsWith('/')?url:url+'/';
+/** AIOStreams adds `-<8 hex>` to a release folder when the same release was grabbed twice (two NZBs of one name). */
+const RELEASE_COPY=/-[0-9a-f]{8}$/i;
+/** A release folder named for the played file: its name, or that name with AIOStreams' copy suffix. */
+export function releaseNamed(folder:string,filename:string):boolean{
+  return sameName(folder,filename)||RELEASE_COPY.test(folder)&&sameName(folder.replace(RELEASE_COPY,''),filename);
+}
 
 /**
  * The played file in the library: `<share>/usenet/content/[category/]<release>/…/<file>`. Release folders are ranked by
@@ -106,7 +112,7 @@ export async function findWebdavFile(hint:RequestExtras,options:{fetch?:typeof f
     if(exact)return {url:exact.url,name:exact.name,size:exact.size,source:'aiostreams-webdav'};
     // Named by its release folder: the folder must carry the played name exactly, and hold one video only.
     // The played name stands in for the file's, so the timing checks downstream see the name the player gave.
-    if(sameName(release.name,filename)&&videos.length===1&&sizeFits(videos[0]!.size,hint))
+    if(releaseNamed(release.name,filename)&&videos.length===1&&sizeFits(videos[0]!.size,hint))
       return {url:videos[0]!.url,name:filename,size:videos[0]!.size,source:'aiostreams-webdav'};
   }
   return undefined;

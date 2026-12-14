@@ -155,6 +155,8 @@ describe('audio sync in the timing service',()=>{
   reader:()=>({read:async(from:number)=>({bytes:from===0?head:tail,size,url:'https://cdn.torbox.app/audio-video'}),close(){},bytesRead:131072}) as unknown as VideoReader,
   indexed:async()=>[],sample:async()=>null,speech:speech as never});
  const speech={windows:[[100,130],[400,430],[700,730]] as Array<[number,number]>,onsets:Array.from({length:30},(_,i)=>[100,400,700][i%3]!+1+Math.floor(i/3)*2.5).sort((a,b)=>a-b),duration:900};
+ // A first pass that heard plenty of voices (AUDIO_EAGER_DENSE_VOICES or more).
+ const many={windows:[[100,130],[400,430],[700,730]] as Array<[number,number]>,onsets:Array.from({length:180},(_,i)=>[100,400,700][i%3]!+1+Math.floor(i/3)*.45).sort((a,b)=>a-b),duration:900};
 
  it('is off unless the environment or the admin turns it on',()=>{
   expect(audioSync()).toBe(false);
@@ -164,19 +166,21 @@ describe('audio sync in the timing service',()=>{
  });
  it('listens in the background when the video has no subtitle track, then serves the voices',async()=>{
   process.env.AUDIO_SYNC='true';
-  const listen=vi.fn(async()=>speech),s=service(listen,join(state,'cache'));
+  const listen=vi.fn(async()=>many),s=service(listen,join(state,'cache'));
   expect(await s.reference(config(),hint,'series','tt1:1:1')).toBeNull();
   await vi.waitFor(()=>expect(listen).toHaveBeenCalledTimes(1));
-  await vi.waitFor(async()=>expect(await s.reference(config(),hint,'series','tt1:1:1')).toMatchObject({method:'audio',trusted:false,speech:{onsets:speech.onsets}}));
+  await vi.waitFor(async()=>expect(await s.reference(config(),hint,'series','tt1:1:1')).toMatchObject({method:'audio',trusted:false,speech:{onsets:many.onsets}}));
+  // Enough voices: no extra windows are read.
+  await new Promise(r=>setTimeout(r,50));
   expect(listen).toHaveBeenCalledTimes(1);
+  expect((await s.reference(config(),hint,'series','tt1:1:1'))!.speech).not.toHaveProperty('dense');
  });
  it('reads the extra windows once when asked, from the same file, and adds them to the audio timing',async()=>{
   process.env.AUDIO_SYNC='true';
   const extra={windows:[[250,270],[550,570]] as Array<[number,number]>,onsets:[251,255,260,551,556,562],duration:900};
   const listen=vi.fn(async(_r:unknown,_u:string,_s:number,_d:number,options:{points?:number[]})=>options.points?extra:speech),s=service(listen,join(state,'cache-dense'));
   expect(await s.reference(config(),hint,'series','tt1:1:3')).toBeNull();
-  await vi.waitFor(async()=>expect(await s.reference(config(),hint,'series','tt1:1:3')).toMatchObject({method:'audio'}));
-  expect(s.densifyAudio(config(),hint,'series','tt1:1:3')).toBe(true);
+  // 30 voices (fewer than AUDIO_EAGER_DENSE_VOICES): the extra windows follow the first pass without being asked.
   await vi.waitFor(async()=>expect((await s.reference(config(),hint,'series','tt1:1:3'))?.speech).toMatchObject({dense:true}));
   const ref=(await s.reference(config(),hint,'series','tt1:1:3'))!;
   expect(listen).toHaveBeenCalledTimes(2);
@@ -188,14 +192,15 @@ describe('audio sync in the timing service',()=>{
  it('after a restart, finds the file again for the extra windows',async()=>{
   process.env.AUDIO_SYNC='true';
   const extra={windows:[[250,270]] as Array<[number,number]>,onsets:[251,255,260],duration:900};
-  const listen=vi.fn(async(_r:unknown,_u:string,_s:number,_d:number,options:{points?:number[]})=>options.points?extra:speech),dir=join(state,'cache-restart');
+  // Enough voices in the first pass (no extra windows yet); a later list asks for them after a restart.
+  const listen=vi.fn(async(_r:unknown,_u:string,_s:number,_d:number,options:{points?:number[]})=>options.points?extra:many),dir=join(state,'cache-restart');
   const first=service(listen,dir);
   expect(await first.reference(config(),hint,'series','tt1:1:4')).toBeNull();
   await vi.waitFor(async()=>expect(await first.reference(config(),hint,'series','tt1:1:4')).toMatchObject({method:'audio'}));
   const restarted=service(listen,dir);
   expect(restarted.densifyAudio(config(),hint,'series','tt1:1:4')).toBe(true);
   await vi.waitFor(async()=>expect((await restarted.reference(config(),hint,'series','tt1:1:4'))?.speech).toMatchObject({dense:true}));
-  expect((await restarted.reference(config(),hint,'series','tt1:1:4'))!.speech!.onsets).toHaveLength(33);
+  expect((await restarted.reference(config(),hint,'series','tt1:1:4'))!.speech!.onsets).toHaveLength(many.onsets.length+3);
  });
  it('does not listen when audio sync is off',async()=>{
   const listen=vi.fn(async()=>speech),s=service(listen,join(state,'cache-off'));
@@ -264,7 +269,8 @@ describe('audio-only test switch',()=>{
   const s=make(cacheDir,vi.fn(async()=>[track]),listen);
   expect(s.peek(config(),hint,'movie','tt7')).toBeNull();
   expect(await s.reference(config(),hint,'movie','tt7')).toBeNull();
-  await vi.waitFor(()=>expect(listen).toHaveBeenCalledTimes(1));
+  // 30 voices: the first pass, then the extra windows right after it.
+  await vi.waitFor(()=>expect(listen).toHaveBeenCalled());
   await vi.waitFor(async()=>expect(await s.reference(config(),hint,'movie','tt7')).toMatchObject({method:'audio'}));
   saveRuntimeSettings({audioOnly:false});
   expect(s.peek(config(),hint,'movie','tt7')).toMatchObject({method:'mkv-index'});

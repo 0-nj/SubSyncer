@@ -50,6 +50,8 @@ export const BACKGROUND_SAMPLING={
   dailyBytes:envBytes('VIDEO_BACKGROUND_SAMPLE_DAILY_BYTES',20*1024**3),
   deadlineMs:6*60000,probeTimeoutMs:120000,chunkBytes:4*1024*1024,queue:8,retryAfterMs:24*3600000,
 };
+/** A first audio pass that heard fewer voices than this is followed at once by the extra windows (densifyAudio). */
+export const AUDIO_EAGER_DENSE_VOICES=160;
 /** Audio sync (runtime-settings audioSync): reads a few audio windows of a video with no subtitle track, after the
  *  playback response; the next list or the download uses the stored result. Audio is interleaved with the video, so a
  *  30-second window costs about 30 seconds of the file's bitrate. */
@@ -425,7 +427,7 @@ export class VideoTimingService {
           failure={code:'hash_mismatch',retryable:false};this.report({event:'video_timing_failure',stage:'fingerprint',mediaId:id,source:file.source,...failure});continue;
         }
         // Audio-only test: no subtitle track is read; the voices are heard instead.
-        if(audioOnly()){if(this.scheduleAudio(config,file,origins,hint,id)){failure={code:'audio_pending',retryable:true,retryAfterMs:AUDIO_SYNC.deadlineMs};}continue;}
+        if(audioOnly()){if(this.scheduleAudio(config,file,origins,hint,type,id)){failure={code:'audio_pending',retryable:true,retryAfterMs:AUDIO_SYNC.deadlineMs};}continue;}
         stage='index';
         const tracks=await (this.options.indexed??readIndexedSubtitles)(head.url,reader).catch(error=>{failure=timingFailure(error);this.report({event:'video_timing_failure',stage:'index',mediaId:id,source:file.source,...failure});return null;});
         const usable=(tracks??[]).filter(t=>!t.forced&&!/signs|songs|karaoke|forced/i.test(t.name||'')&&t.cues.length>=50);
@@ -462,7 +464,7 @@ export class VideoTimingService {
         const sampledTracks=(sampled??[]).filter(t=>t.length>=SAMPLE_MIN_ONSETS);
         if(sampledTracks.length){this.report({event:'video_timing_ready',stage:'sample',mediaId:id,source:file.source,cues:sampledTracks.reduce((n,t)=>n+t.length,0),bytes:reader.bytesRead,elapsedMs:Date.now()-started});return {reference:{timeline:sampledTracks[0]!,...(sampledTracks.length>1?{alternatives:sampledTracks.slice(1).map(timeline=>({timeline}))}:{}),source:'embedded',method:'sampled',bytesRead:reader.bytesRead,...provenance}};}
         // No subtitle track to time by: listen to the voices instead, after this response (audio sync, if on).
-        if(this.scheduleAudio(config,file,origins,hint,id)){failure={code:'audio_pending',retryable:true,retryAfterMs:AUDIO_SYNC.deadlineMs};continue;}
+        if(this.scheduleAudio(config,file,origins,hint,type,id)){failure={code:'audio_pending',retryable:true,retryAfterMs:AUDIO_SYNC.deadlineMs};continue;}
       }catch(error){failure=timingFailure(error);this.report({event:'video_timing_failure',stage,mediaId:id,source:file.source,elapsedMs:Date.now()-started,bytes:reader.bytesRead,...failure});}
       finally{reader.close();if(!trusted)this.chargeUntrusted(config,reader.bytesRead);}
     }
@@ -547,7 +549,7 @@ export class VideoTimingService {
   }
   /** Any source: a background read of audio windows (audio.ts) times subtitles by the voices (verify/speech-timing.ts).
    *  Kept for this installation's connections only (trusted: false), never shared. True while one is queued or running. */
-  private scheduleAudio(config:Config,file:VideoFile,origins:string[],hint:RequestExtras,id:string):boolean{
+  private scheduleAudio(config:Config,file:VideoFile,origins:string[],hint:RequestExtras,type:string,id:string):boolean{
     if(!audioSync()||!hint.videoHash)return false;
     const key=this.scopedKey(config,hint),now=Date.now(),skip=(code:TimingFailure['code'],bytes?:number)=>this.report({event:'video_timing_failure',stage:'audio',mediaId:id,source:file.source,code,retryable:false,background:true,...(bytes!==undefined?{bytes}:{})});
     if(this.audioKeys.has(key))return true;
@@ -561,7 +563,7 @@ export class VideoTimingService {
       const started=Date.now(),deadline=started+AUDIO_SYNC.deadlineMs;
       const left=Math.max(1,Math.min(AUDIO_SYNC.maxBytes(),AUDIO_SYNC.dailyBytes()-this.audioDay.bytes));
       const reader=this.reader(file,origins,id,()=>'audio',deadline,left,AUDIO_SYNC.deadlineMs);
-      let estimate:number|undefined,windows:{tried:number;heard:number;voices:number}|undefined;
+      let estimate:number|undefined,windows:{tried:number;heard:number;voices:number}|undefined,denser=false;
       try{
         const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
         if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase())throw Object.assign(new Error('hash mismatch'),{code:'hash_mismatch'});
@@ -570,12 +572,17 @@ export class VideoTimingService {
         if(!speech)throw Object.assign(new Error('no speech'),{code:'no_usable_tracks'});
         this.shared.set(this.audioKey(config,hint),{timeline:speech.onsets,speech,source:'embedded',method:'audio',bytesRead:reader.bytesRead,trusted:false,fingerprint:videoFingerprint(head.size,head.bytes,tail.bytes),videoSize:head.size});
         this.report({event:'video_timing_ready',stage:'audio',mediaId:id,source:file.source,cues:speech.onsets.length,bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true,...windows});
+        denser=!speech.dense&&speech.onsets.length<AUDIO_EAGER_DENSE_VOICES;
       }catch(error){
         this.audioFailures.set(key,Date.now()+AUDIO_SYNC.retryAfterMs);
         while(this.audioFailures.size>1000)this.audioFailures.delete(this.audioFailures.keys().next().value!);
         const code=(error as {code?:string}).code;
         this.report({event:'video_timing_failure',stage:'audio',mediaId:id,source:file.source,...(code==='hash_mismatch'||code==='no_usable_tracks'||code==='read_budget'?{code,retryable:false}:timingFailure(error)),bytes:estimate??reader.bytesRead,elapsedMs:Date.now()-started,background:true,...windows});
       }finally{reader.close();this.audioDay.bytes+=reader.bytesRead;this.audioKeys.delete(key);}
+      // Few voices: the extra windows are read right away rather than when a later list asks for them, so the step fit a
+      // drifting subtitle needs is there by the next open (Rainmaker S01E08: 93 voices could not prove the 6-stretch retime
+      // of two rows; with the extra windows, 159, it fits and 23% → 70% of lines land within 0.3 s).
+      if(denser)this.densifyAudio(config,hint,type,id);
     });
     void this.drainAudio();
     return true;

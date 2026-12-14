@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {findVideoFiles,isAioStreamsAddon,isAioBuiltinUsenet} from '../src/video-sync/sources.js';
+import {findVideoFiles,isAioStreamsAddon,isAioBuiltinUsenet,publicAioInstance} from '../src/video-sync/sources.js';
 import {loadConfig} from '../src/config.js';
 
 // Shaped like a real AIOStreams answer (2026-12-02): rows link to /api/v1/debrid/playback/…, which redirects (307) to
@@ -127,4 +127,30 @@ it('uses the AIOStreams answer already asked in a TorBox-only round, and asks no
  // The library row named without .mkv is the played file.
  expect(files).toEqual([expect.objectContaining({url:link(12),source:'aiostreams-usenet'})]);
  expect(seen.some(x=>x.startsWith('other.example/stream/'))).toBe(false);
+});
+
+it('never reads video through a public AIOStreams instance: its Usenet rows, its proxy or a picked Usenet link',async()=>{
+ const opts={skipImmediateRefresh:true};
+ const pub='https://aiostreams.elfhosted.com/stremio/a/b/manifest.json',pubLink=(n:number)=>link(n).replace('https://aio.example','https://aiostreams.elfhosted.com');
+ const pubRow=(n:number)=>({...row(n),url:pubLink(n)});
+ // The same rows on a self-hosted instance are read.
+ expect(sources(await findVideoFiles(config(),hint,'series','tt1:9:1',{...opts,fetch:addon([row(2)])}))).toContain('aiostreams-usenet');
+ expect(await findVideoFiles(config(pub),hint,'series','tt1:9:2',{...opts,fetch:addon([pubRow(2)])})).toEqual([]);
+ expect(sources(await findVideoFiles(config(pub,pubLink(2)),hint,'series','tt1:9:3',{...opts,fetch:addon([pubRow(2)])}))).not.toContain('aiostreams-usenet');
+ // A cached RD row on the public instance's own proxy is not opened either.
+ const proxied={name:'RD',url:'https://aiostreams.elfhosted.com/api/v1/proxy/e.tok1abcdefgh/'+name,behaviorHints:{filename:name,videoSize:5_000_000},streamData:{type:'debrid',proxied:true,service:{id:'realdebrid',cached:true}}};
+ expect(await findVideoFiles(config(pub),hint,'series','tt1:9:4',{...opts,fetch:addon([proxied])})).toEqual([]);
+ expect(await findVideoFiles(config(pub),hint,'series','tt1:9:6',{...opts,fetch:addon([{...proxied,url:'https://aiostreams.elfhosted.com/api/v1/proxy/x/'+name}])})).toEqual([]);
+ expect(sources(await findVideoFiles(config(),hint,'series','tt1:9:5',{...opts,fetch:addon([{...proxied,url:'https://aio.example/api/v1/proxy/e.tok1abcdefgh/'+name}])}))).toContain('aiostreams-debrid');
+});
+
+it('knows the public AIOStreams instances, and more from AIOSTREAMS_PUBLIC_HOSTS',()=>{
+ for(const host of ['aiostreams.viren070.me','aiostreams.elfhosted.com','aiostreams.stremio.ru','aio.atbphosting.com','aiostreams-stable.forthewizards.uk'])
+  expect(publicAioInstance(`https://${host}/stremio/x/manifest.json`)).toBe(true);
+ expect(publicAioInstance('https://aio.home.example/stremio/x/manifest.json')).toBe(false);
+ expect(publicAioInstance('not a link')).toBe(false);
+ process.env.AIOSTREAMS_PUBLIC_HOSTS='https://aio.shared.example/, other.example';
+ try{expect(publicAioInstance('https://aio.shared.example/x')).toBe(true);expect(publicAioInstance('https://other.example/x')).toBe(true);}
+ finally{delete process.env.AIOSTREAMS_PUBLIC_HOSTS;}
+ expect(publicAioInstance('https://aio.shared.example/x')).toBe(false);
 });

@@ -1,7 +1,7 @@
 import {afterAll,afterEach,beforeAll,describe,expect,it} from 'vitest';
 import {createServer,type Server} from 'node:http';
 import type {AddressInfo} from 'node:net';
-import {findWebdavFile,parseListing,webdavConfig,nameScore} from '../src/video-sync/webdav.js';
+import {findWebdavFile,parseListing,webdavConfig,nameScore,releaseNamed} from '../src/video-sync/webdav.js';
 import {findVideoFiles} from '../src/video-sync/sources.js';
 import {VideoReader} from '../src/video-sync/range.js';
 import {hasVideoConnection} from '../src/video-sync/service.js';
@@ -75,6 +75,20 @@ describe('the library lookup',()=>{
   }) as typeof fetch;
   expect(await findWebdavFile({filename:release},{fetch:renamed,config})).toMatchObject({name:release,size:70_000_000_000,source:'aiostreams-webdav'});
   expect(await findWebdavFile({filename:'Dune.Part.One.2021.2160p.UHD.BluRay.REMUX-OTHER'},{fetch:renamed,config})).toBeUndefined();
+ });
+ it('takes an obfuscated file in a release folder AIOStreams marked as a second copy (-<8 hex>)',async()=>{
+  // Live library 2026-12-14: Oppenheimer…REMUX-FraMeSToR-80024db6/6abIrz….mkv, played as …REMUX-FraMeSToR.mkv.
+  const copy=enc(`/webdav/usenet/content/${release}-80024db6`)+'/';
+  const copies=(async(url:string|URL|Request,init?:RequestInit)=>{
+   const path=new URL(String(url)).pathname;
+   if(path==='/webdav/usenet/content/')return new Response(ms(entry(path,true),entry(copy,true)),{status:207});
+   if(path===copy)return new Response(ms(entry(copy,true),entry(copy+'6abIrzNOw5rxaREwW7c8mR1Rlk3DlTHK.mkv',false,70_000_000_000)),{status:207});
+   return dav(url,init);
+  }) as typeof fetch;
+  expect(await findWebdavFile({filename:name,videoSize:70_000_000_000},{fetch:copies,config})).toMatchObject({name,size:70_000_000_000,source:'aiostreams-webdav'});
+  expect(releaseNamed(`${release}-80024db6`,name)).toBe(true);
+  expect(releaseNamed(`${release}-8002`,name)).toBe(false);
+  expect(releaseNamed(`${release}-zzzzzzzz`,name)).toBe(false);
  });
  it('finds nothing for another title',async()=>{
   expect(await findWebdavFile({filename:'Blade.Runner.2049.2017.2160p.REMUX.mkv'},{fetch:dav,config})).toBeUndefined();
