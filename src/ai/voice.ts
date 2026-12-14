@@ -79,7 +79,7 @@ export function cueVoices(cues: AICue[], track: VoiceTrack): Map<number, 'low' |
 const SPEAKER_SHOWS = /\b(?:I'?m|I am|I was|I wasn'?t|am I|was I|I'?ve been|I have been|I'?ll be|I will be|I'?d be|I would be|I feel|I felt|I get|I got|I became|I become|I seem|I look|I sound|I ain'?t|I'?m not)\b/i;
 export const speakerShows = (text: string) => SPEAKER_SHOWS.test(text.replace(/<[^<>]*>/g, ' '));
 const YOU = /\b(?:you|your|yours|yourself|ya)\b/i;
-const YOU_MANY = /\b(?:you guys|you two|you three|you all|all of you|y'?all|yourselves|both of you|you lot|you people|everyone|everybody)\b/i;
+const YOU_MANY = /\b(?:you guys|you two|you three|you all|all of you|y'?all|yourselves|both of you|(?:two|three|four|rest|each|any|some|none) of you|you lot|you people|everyone|everybody|ladies and gentlemen|passengers)\b/i;
 /** The neighbour's voice is taken as the person addressed when the two lines are this close and the voices differ. */
 const ANSWER_GAP_MS = 2000;
 

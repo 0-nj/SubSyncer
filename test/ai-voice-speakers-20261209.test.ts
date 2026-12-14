@@ -160,8 +160,8 @@ describe('voice hints 2026-12-14', () => {
     expect(voiceHints(lines, cueVoices(lines, track), 'es').voices.size).toBe(0);
   });
   it('does not guess the addressee of a line to many people or of the same voice', () => {
-    const two = [at(1, 10, 'Hello.'), at(2, 13, 'Are you two ready?'), at(3, 53, 'Hi.'), at(4, 55.5, 'Did you eat?')];
-    const calls = new Map<number, 'low' | 'high'>([[1, 'low'], [2, 'high'], [3, 'low'], [4, 'low']]);
+    const two = [at(1, 10, 'Hello.'), at(2, 13, 'Are you two ready?'), at(3, 53, 'Hi.'), at(4, 55.5, 'Did you eat?'), at(5, 70, 'So?'), at(6, 72.5, 'the two of you do five years.')];
+    const calls = new Map<number, 'low' | 'high'>([[1, 'low'], [2, 'high'], [3, 'low'], [4, 'low'], [5, 'low'], [6, 'high']]);
     expect(voiceHints(two, calls, 'en').to.size).toBe(0);
   });
   it('knows first-person lines and surround layouts', () => {
