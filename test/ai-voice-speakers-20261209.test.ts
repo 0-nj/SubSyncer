@@ -1,8 +1,8 @@
 // 2026-12-09 follow-up: voice pitch (self-hosted), speaker map, conversation flips, second hint file, title check.
 import { describe, expect, it } from 'vitest';
 import { conversationFlips, titleProblems, voiceProblems, arabicProblems } from '../src/ai/arabic-qa.js';
-import { cueVoices, voiceAlignment, type VoiceTrack } from '../src/ai/voice.js';
-import { framePitch, pitchTracker, VOICE_RATE } from '../src/video-sync/voice-pitch.js';
+import { cueVoices, speakerShows, voiceAlignment, voiceHints, type VoiceTrack } from '../src/ai/voice.js';
+import { centre, framePitch, pitchTracker, VOICE_RATE } from '../src/video-sync/voice-pitch.js';
 import { cardSpeakers, parseShowCard } from '../src/ai/show-card.js';
 import { translateBatch } from '../src/ai/provider.js';
 import { pickOracle } from '../src/ai/oracle.js';
@@ -135,3 +135,50 @@ describe('second hint file', () => {
     expect(picked.hints.get(2)).toBe('Jesi li spremna?');
   });
 });
+
+// 2026-12-14 Jackal S01E03/E05 retest: centre channel, no call on shouts/songs/wide spread, speaker voice only where Arabic
+// shows it, the answering voice as the likely addressee.
+describe('voice hints 2026-12-14', () => {
+  const f0 = new Uint16Array(4000), set = (from: number, to: number, hz: (i: number) => number) => { for (let i = from / 0.02; i < to / 0.02; i++) f0[Math.round(i)] = hz(Math.round(i)); };
+  const at = (id: number, s: number, text: string) => cue(id, s, text, 2);
+  // a calm man (120 Hz), a woman (210 Hz), a woman with a low voice (145 Hz), a man shouting (170–290 Hz), a song at 220 Hz
+  set(10, 12, () => 120); set(13, 15, () => 210); set(20, 22, () => 145); set(30, 32, i => i % 2 ? 170 : 290); set(40, 42, () => 220); set(50, 52, () => 220); set(53, 55, () => 115);
+  for (let s = 60; s < 79; s += 3) set(s, s + 2, () => (s / 3) % 2 ? 118 : 215);
+  const lines = [at(1, 10, "I'm sure he left."), at(2, 13, 'Did you see him?'), at(3, 20, 'Hello.'), at(4, 30, 'What have you done'), at(5, 40, '<i>♪ Trust in me ♪</i>'), at(6, 50, 'Stop that now!'), at(7, 53, 'Are you coming?'),
+    ...Array.from({ length: 7 }, (_, k) => at(8 + k, 60 + k * 3, k % 2 ? 'Fine.' : 'Right.'))];
+  const track: VoiceTrack = { step: 0.02, f0 };
+  it('calls calm voices, leaves a low woman, a shout, a song and an exclamation uncalled', () => {
+    const calls = cueVoices(lines, track);
+    expect(calls.get(1)).toBe('low'); expect(calls.get(2)).toBe('high'); expect(calls.get(7)).toBe('low');
+    for (const id of [3, 4, 5, 6]) expect(calls.has(id)).toBe(false);
+  });
+  it('gives the speaker voice only where Arabic shows it, and the answering voice as addressee', () => {
+    const { voices, to } = voiceHints(lines, cueVoices(lines, track), 'en');
+    expect([...voices.keys()]).toEqual([1]);
+    expect(to.get(2)).toBe('low');                // a woman asks right after the man spoke
+    expect(to.has(7)).toBe(false);                // the line before is 1 s away but uncalled (the "!" line)
+    expect(voiceHints(lines, cueVoices(lines, track), 'es').voices.size).toBe(0);
+  });
+  it('does not guess the addressee of a line to many people or of the same voice', () => {
+    const two = [at(1, 10, 'Hello.'), at(2, 13, 'Are you two ready?'), at(3, 53, 'Hi.'), at(4, 55.5, 'Did you eat?')];
+    const calls = new Map<number, 'low' | 'high'>([[1, 'low'], [2, 'high'], [3, 'low'], [4, 'low']]);
+    expect(voiceHints(two, calls, 'en').to.size).toBe(0);
+  });
+  it('knows first-person lines and surround layouts', () => {
+    expect(speakerShows("I'm so sorry.")).toBe(true); expect(speakerShows('<i>I was scared</i>')).toBe(true); expect(speakerShows('Tell me.')).toBe(false);
+    expect(centre({ channels: 6, channel_layout: '5.1(side)' })).toBe(true); expect(centre({ channels: 2, channel_layout: 'stereo' })).toBe(false);
+    expect(centre({ channels: 6 })).toBe(true); expect(centre({ channels: 3, channel_layout: '2.1' })).toBe(false);
+  });
+  it('asks for a second look when "you" goes against the answering voice', () => {
+    expect(voiceProblems(undefined, 'f>m', 'high')).toHaveLength(1);
+    expect(voiceProblems(undefined, 'm>f', 'low')).toHaveLength(1);
+    expect(voiceProblems(undefined, 'm>f', 'high')).toEqual([]);
+  });
+  it('sends voice and to on the cues the model sees', async () => {
+    let body = '';
+    const fetch = async (_url: string | URL | Request, init?: RequestInit) => { body = String(init?.body); return orText(JSON.stringify({ cues: [{ id: 1, text: 'هل أنتَ قادم؟', g: 'f>m' }] })); };
+    await translateBatch([{ ...cue(1, 1, 'Are you coming?'), to: 'low' }], config, { fetch: fetch as typeof globalThis.fetch }).catch(() => undefined);
+    expect(body).toContain('\\"to\\":\\"low\\"');
+  });
+});
+

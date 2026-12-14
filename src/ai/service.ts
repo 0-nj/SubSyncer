@@ -13,13 +13,14 @@ import { balanceLines, persianLetters } from './arabic-qa.js';
 import { learnNames, nameWords, namesIn, showOf, ShowNames } from './names.js';
 import { pickOracle } from './oracle.js';
 import { cardSpeakers, cardText, mergeCharacters, mergeNames, showCard, SHOW_CARD_TIMEOUT_MS } from './show-card.js';
-import { cueVoices } from './voice.js';
+import { cueVoices, voiceHints } from './voice.js';
 import { shiftedRanges } from './alignment.js';
 import { termHint, termPacksFor, termsFor, termsInCues, type Term } from './terms/genre-terms.js';
 
 /** What a job adds to each batch's prompt besides the title and cast: film terms, name spellings, oracle hints. */
 type JobContext = { title?: string; characters?: string; terms?: Term[]; names?: Record<string, string>; hints?: Map<number, string>; show?: string;
-  /** voice per cue (self-hosted servers, voice.ts) and who speaks to whom (show card) */ voices?: Map<number, 'low' | 'high'>; who?: Map<number, string> };
+  /** voice per cue (self-hosted servers, voice.ts) and who speaks to whom (show card) */ voices?: Map<number, 'low' | 'high'>;
+  /** the voice of the line answered, probably the person addressed (voice.ts voiceHints) */ to?: Map<number, 'low' | 'high'>; who?: Map<number, string> };
 /** AI Arabic lines: Persian letters fixed and long lines split in two (arabic-qa.ts); other languages unchanged. */
 const finishLine = (config: AIConfig, text: string) => /^ar(?:-|$)/i.test(config.targetLanguage) && text ? balanceLines(persianLetters(text)) : text;
 /** A cue that is only a sound description is dropped even when the model translated it (Haiku kept all 72, 2026-12-08). */
@@ -130,9 +131,9 @@ export class AITranslationService {
     const start = batch[0]!.id - 1, before = cues.slice(Math.max(0, start - 6), start), after = cues.slice(start + batch.length, start + batch.length + 6);
     const found = termsInCues(title.terms ?? [], batch, [...before, ...after]), names = title.names ? namesIn(title.names, batch) : [];
     const context = { title: title.title, characters: title.characters, ...(title.show ? { show: title.show } : {}), before, after, ...(found.length ? { terms: found.map(f => termHint(f.term)) } : {}), ...(names.length ? { names } : {}) };
-    const sent = title.hints?.size || title.voices?.size || title.who?.size ? batch.map(cue => {
-      const hint = title.hints?.get(cue.id), voice = title.voices?.get(cue.id), who = title.who?.get(cue.id);
-      return hint || voice || who ? { ...cue, ...(hint ? { hint } : {}), ...(voice ? { voice } : {}), ...(who ? { who } : {}) } : cue;
+    const sent = title.hints?.size || title.voices?.size || title.to?.size || title.who?.size ? batch.map(cue => {
+      const hint = title.hints?.get(cue.id), voice = title.voices?.get(cue.id), to = title.to?.get(cue.id), who = title.who?.get(cue.id);
+      return hint || voice || to || who ? { ...cue, ...(hint ? { hint } : {}), ...(voice ? { voice } : {}), ...(to ? { to } : {}), ...(who ? { who } : {}) } : cue;
     }) : batch;
     // A batch that would not be split on an omission accepts a few unusable cues instead of failing the job.
     const splits = (length: number) => length >= 8 && depth < 2;
@@ -195,9 +196,12 @@ export class AITranslationService {
     if (picked?.hints.size) hints = picked.hints;
     if (picked) console.log(JSON.stringify({ event: 'ai_oracle_hints', mediaId: meta.mediaId, language: picked.language || null, used: picked.used ?? [], tried: picked.tried, cues: hints?.size ?? 0 }));
     // Self-hosted servers: the voice heard on each line, low or high (voice.ts).
-    const voices = arabicTarget && request.voice ? cueVoices(cues, request.voice) : undefined;
-    if (request.voice) console.log(JSON.stringify({ event: 'ai_voice_hints', mediaId: meta.mediaId, cues: voices?.size ?? 0, high: [...(voices?.values() ?? [])].filter(v => v === 'high').length }));
-    const jobContext: JobContext = { title: request.metadata?.title, characters: request.characters, ...(voices?.size ? { voices } : {}),
+    // Every line's call feeds the show card; the translator gets the speaker's voice only where Arabic shows it, and the
+    // voice answered as the likely addressee (voiceHints).
+    const calls = arabicTarget && request.voice ? cueVoices(cues, request.voice) : undefined;
+    const { voices, to } = calls ? voiceHints(cues, calls, config.sourceLanguage) : { voices: undefined, to: undefined };
+    if (request.voice) console.log(JSON.stringify({ event: 'ai_voice_hints', mediaId: meta.mediaId, calls: calls?.size ?? 0, high: [...(calls?.values() ?? [])].filter(v => v === 'high').length, speaker: voices?.size ?? 0, addressee: to?.size ?? 0 }));
+    const jobContext: JobContext = { title: request.metadata?.title, characters: request.characters, ...(voices?.size ? { voices } : {}), ...(to?.size ? { to } : {}),
       ...(arabicTarget ? { terms: termsFor(termPacksFor(request.titleFacts), request.titleFacts) } : {}),
       ...(show ? { names: this.names.get(show, config.targetLanguage) } : {}), ...(hints?.size ? { hints } : {}) };
     const privateKey = artifactKey({ subtitle: request.subtitle, scopeHash: privateScope, config, metadata: meta });
@@ -235,7 +239,7 @@ export class AITranslationService {
       // every batch after the first. Batch 0 starts at the same time without it (2026-12-09: waiting added 8–39 s a job);
       // a job of one batch makes no card.
       const cardFor = chunks.length > 1 && arabicTarget && config.showCard === true && this.options.showCard !== false && chunks.some((_, index) => index > 0 && !checkpoint.completed[String(index)]);
-      const cardReady = cardFor ? showCard(cues, config, { title: request.metadata?.title, characters: request.characters, hints, voices: jobContext.voices }, { fetch: this.options.fetch, deadlineAt: Math.min(deadline, Date.now() + SHOW_CARD_TIMEOUT_MS) }).catch(() => undefined) : undefined;
+      const cardReady = cardFor ? showCard(cues, config, { title: request.metadata?.title, characters: request.characters, hints, voices: calls?.size ? calls : undefined }, { fetch: this.options.fetch, deadlineAt: Math.min(deadline, Date.now() + SHOW_CARD_TIMEOUT_MS) }).catch(() => undefined) : undefined;
       const useCard = async () => {
         const card = await cardReady;
         if (!card) return;

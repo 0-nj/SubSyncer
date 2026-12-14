@@ -519,7 +519,7 @@ export class VideoTimingService {
    */
   voiceTrack(config:Config,hint:RequestExtras,type:string,id:string):Promise<VoiceTrack|null>{
     if(!voiceGender()||!hint.videoHash)return Promise.resolve(null);
-    const key=timingKey(['voice-v1',this.scopedKey(config,hint)]),now=Date.now(),kept=this.voices.get(key);
+    const key=timingKey(['voice-v2',this.scopedKey(config,hint)]),now=Date.now(),kept=this.voices.get(key);
     if(kept&&kept.expires>now)return kept.track;
     // A translation job carries the config of the list that offered it, with that list's answer deadline long past: the
     // file search would end before it began (2026-12-14, From S04E10: no_candidates). This read has its own 10 minutes.

@@ -1,6 +1,7 @@
 /**
  * The pitch of the voices over a whole video (self-hosted servers only, VOICE_GENDER=true; see ai/voice.ts). ffmpeg
- * decodes the default audio track to 8 kHz mono through the loopback bridge, and each 20 ms frame loud enough to be
+ * decodes the default audio track to 8 kHz mono through the loopback bridge (only the centre channel of a surround track,
+ * where films keep the dialogue: music and effects pulled women's lines an octave low, 2026-12-14), and each 20 ms frame loud enough to be
  * speech gets a pitch by normalised autocorrelation (70–400 Hz). The earliest strong peak is taken, not the highest, so a
  * woman's voice is not read an octave low.
  */
@@ -50,12 +51,19 @@ export function pitchTracker(){
  };
 }
 
+/** A surround track with a centre channel (3.0 and up, not 3.0(back)/quad/2.1); six or more channels of unknown layout are 5.1. */
+export function centre(stream:{channels?:unknown;channel_layout?:unknown}):boolean{
+ const layout=typeof stream?.channel_layout==='string'?stream.channel_layout:'',channels=Number(stream?.channels)||0;
+ if(layout)return /^(?:3\.[01]|4\.[01]|5\.[01]|6\.[01]|7\.[01]|hexagonal|octagonal)(?:\((?:side|wide|wide-side|front|top)\))?$/.test(layout);
+ return channels>=6;
+}
+
 /** The whole video's voice pitch, or null (no audio, too short, timeout). */
 export async function sampleVoice(reader:Pick<VideoReader,'read'>,raw:string,size:number,deadline:number,options:{chunkBytes?:number;signal?:AbortSignal}={}):Promise<VoiceTrack|null>{
  const bridge=await videoBridge(reader,raw,size,options.chunkBytes??4*1024*1024);
  try{
   const left=()=>Math.max(0,deadline-Date.now());
-  const probed=await new Promise<string>(resolve=>execFile(process.env.FFPROBE_PATH||'ffprobe',['-v','error','-protocol_whitelist','http,tcp','-format_whitelist',FORMATS,'-select_streams','a','-show_entries','format=duration:stream=index:stream_disposition=default','-of','json',bridge.url],
+  const probed=await new Promise<string>(resolve=>execFile(process.env.FFPROBE_PATH||'ffprobe',['-v','error','-protocol_whitelist','http,tcp','-format_whitelist',FORMATS,'-select_streams','a','-show_entries','format=duration:stream=index,channels,channel_layout:stream_disposition=default','-of','json',bridge.url],
    {encoding:'utf8',timeout:Math.min(20000,left()),maxBuffer:1024*1024,windowsHide:true},(_e,stdout)=>resolve(String(stdout??''))));
   let data:any;try{data=JSON.parse(probed);}catch{return null;}
   const duration=Number(data?.format?.duration||0),streams=Array.isArray(data?.streams)?data.streams:[];
@@ -64,7 +72,7 @@ export async function sampleVoice(reader:Pick<VideoReader,'read'>,raw:string,siz
   if(!Number.isSafeInteger(stream?.index)||left()<=0)return null;
   const tracker=pitchTracker();
   const ok=await new Promise<boolean>(resolve=>{
-   const child=spawn(process.env.FFMPEG_PATH||'ffmpeg',['-v','error','-nostdin','-protocol_whitelist','http,tcp','-format_whitelist',FORMATS,'-i',bridge.url,'-map','0:'+stream.index,'-vn','-sn','-dn','-ac','1','-ar',String(VOICE_RATE),'-af','highpass=f=60,lowpass=f=1000','-f','s16le','pipe:1'],{stdio:['ignore','pipe','ignore'],windowsHide:true});
+   const child=spawn(process.env.FFMPEG_PATH||'ffmpeg',['-v','error','-nostdin','-protocol_whitelist','http,tcp','-format_whitelist',FORMATS,'-i',bridge.url,'-map','0:'+stream.index,'-vn','-sn','-dn',...(centre(stream)?[]:['-ac','1']),'-ar',String(VOICE_RATE),'-af',(centre(stream)?'pan=mono|c0=FC,':'')+'highpass=f=60,lowpass=f=1000','-f','s16le','pipe:1'],{stdio:['ignore','pipe','ignore'],windowsHide:true});
    const timer=setTimeout(()=>child.kill('SIGKILL'),left());
    const abort=()=>child.kill('SIGKILL');options.signal?.addEventListener('abort',abort,{once:true});
    let carry:Buffer=Buffer.alloc(0);

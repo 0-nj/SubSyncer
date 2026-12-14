@@ -9,8 +9,15 @@ import type { AICue } from './subtitles.js';
 /** f0 in Hz per frame of `step` seconds; 0 = no voice in that frame. */
 export interface VoiceTrack { step: number; f0: ArrayLike<number> }
 
-/** Below LOW_HZ a voice is low, above HIGH_HZ high; between, no call (adult ranges meet around 150–180 Hz). */
-export const LOW_HZ = 150, HIGH_HZ = 180;
+/** Below LOW_HZ a voice is low, above HIGH_HZ high; between, no call. Read from the centre channel (voice-pitch.ts), calm
+ *  men sat at 85–135 Hz and most women at 175–240 Hz in The Day of the Jackal S01E03/E05 (2026-12-14, 387 lines with a
+ *  known speaker); women with low voices (135–150 Hz) are the band left uncalled. */
+export const LOW_HZ = 135, HIGH_HZ = 165;
+/** A line whose pitch spreads wider than this (upper quartile over lower) is shouted, sung or two voices: no call. Men
+ *  shouting read 200–300 Hz (Paul S01E05 172–269 Hz), so a spread line is not trusted either way. */
+const MAX_SPREAD = 1.4;
+/** Shouted lines and song lyrics: the pitch is not the speaking voice. */
+const NO_CALL = /!|[♪#*]/;
 /** Voiced time a line needs before its voice is called. */
 const MIN_VOICED_SECONDS = 0.3;
 const RATIOS = [1, 25 / (24000 / 1001), (24000 / 1001) / 25];
@@ -50,14 +57,52 @@ export function cueVoices(cues: AICue[], track: VoiceTrack): Map<number, 'low' |
   if (!placed) return out;
   const n = track.f0.length, step = track.step;
   for (const cue of cues) {
-    if (twoSpeakers(cue.text)) continue;
+    if (twoSpeakers(cue.text) || NO_CALL.test(cue.text.replace(/<[^<>]*>/g, ''))) continue;
     const from = cue.start / 1000 * placed.ratio + placed.offset + 0.15, to = cue.end / 1000 * placed.ratio + placed.offset - 0.1;
     const values: number[] = [];
     for (let i = Math.max(0, Math.floor(from / step)); i < Math.min(n, Math.ceil(to / step)); i++) if (track.f0[i]! > 0) values.push(track.f0[i]!);
     if (values.length * step < MIN_VOICED_SECONDS) continue;
     values.sort((a, b) => a - b);
-    const median = values[values.length >> 1]!;
+    const median = values[values.length >> 1]!, low = values[values.length >> 2]!, high = values[(values.length * 3) >> 2]!;
+    if (low > 0 && high / low > MAX_SPREAD) continue;
     if (median < LOW_HZ) out.set(cue.id, 'low'); else if (median > HIGH_HZ) out.set(cue.id, 'high');
   }
   return out;
+}
+
+/**
+ * Arabic shows the speaker's own gender only in what the speaker says about themself (أنا متأكد / متأكدة, كنت خائفاً /
+ * خائفة): an English line in the first person with "am/was/feel/be…". Elsewhere a speaker's voice changes nothing in the
+ * Arabic, and sent anyway the model took it for the addressee's (2026-12-14, Jackal S01E05: a woman's voice made her
+ * husband عملكِ). English sources only.
+ */
+const SPEAKER_SHOWS = /\b(?:I'?m|I am|I was|I wasn'?t|am I|was I|I'?ve been|I have been|I'?ll be|I will be|I'?d be|I would be|I feel|I felt|I get|I got|I became|I become|I seem|I look|I sound|I ain'?t|I'?m not)\b/i;
+export const speakerShows = (text: string) => SPEAKER_SHOWS.test(text.replace(/<[^<>]*>/g, ' '));
+const YOU = /\b(?:you|your|yours|yourself|ya)\b/i;
+const YOU_MANY = /\b(?:you guys|you two|you three|you all|all of you|y'?all|yourselves|both of you|you lot|you people|everyone|everybody)\b/i;
+/** The neighbour's voice is taken as the person addressed when the two lines are this close and the voices differ. */
+const ANSWER_GAP_MS = 2000;
+
+/**
+ * What the model is told (English sources): the speaker's voice only on lines where Arabic shows the speaker's gender,
+ * and on a line that says "you" to one person, the voice of the line just before or after when the two voices differ (a
+ * man and a woman in a back-and-forth): probably the person addressed. Measured on Jackal S01E03/E05 against reviewers'
+ * speaker names: 13 of 14 right; a wider window (any other voice within 8 s) was right only 30 of 37, under what the
+ * model gets alone, so it is not used.
+ */
+export function voiceHints(cues: AICue[], calls: Map<number, 'low' | 'high'>, sourceLanguage?: string): { voices: Map<number, 'low' | 'high'>; to: Map<number, 'low' | 'high'> } {
+  const voices = new Map<number, 'low' | 'high'>(), to = new Map<number, 'low' | 'high'>();
+  if (!calls.size || (sourceLanguage && !/^en(?:-|$)/i.test(sourceLanguage))) return { voices, to };
+  cues.forEach((cue, index) => {
+    const own = calls.get(cue.id);
+    if (!own) return;
+    if (speakerShows(cue.text)) voices.set(cue.id, own);
+    if (!YOU.test(cue.text) || YOU_MANY.test(cue.text) || twoSpeakers(cue.text)) return;
+    for (const other of [cues[index - 1], cues[index + 1]]) {
+      if (!other) continue;
+      const gap = other.start < cue.start ? cue.start - other.end : other.start - cue.end, theirs = calls.get(other.id);
+      if (gap <= ANSWER_GAP_MS && theirs && theirs !== own) { to.set(cue.id, theirs); break; }
+    }
+  });
+  return { voices, to };
 }

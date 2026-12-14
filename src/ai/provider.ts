@@ -362,7 +362,8 @@ ${arabicInterjections}- context.terms, when present, explains film and TV terms 
 - context.names, when present, gives the spelling already used for these names in earlier episodes: write each name exactly that way.
 - A cue may carry "hint": the same moment in a Hebrew, Polish, Russian, Ukrainian, Croatian, Serbian or Czech subtitle made by someone who watched the video. These languages mark gender where English does not, so use the hint only to tell the gender and number of the speaker and of whoever is addressed: Hebrew "you" and present tense (את / אתה, יודעת / יודע, אתן / אתם), Slavic past tense (zrobiłaś / zrobiłeś, знала / знал, rekla / rekao, udělala / udělal). Take the meaning from text and never translate the hint. The polite "you" (Russian/Ukrainian Вы/Ви, Croatian/Serbian Vi, Czech Vy, Polish Pan/Pani) usually speaks to ONE person: it never makes a line plural. Take the number from the English (you two, you guys, all of you, a group present).
 - A cue may carry "who": who speaks it and to whom, from a reading of the whole episode before translation. It is a careful guess: prefer it to guessing yourself, but the line's own words, a hint or a voice win when they clearly disagree.
-- A cue may carry "voice": how the voice heard during the line sounds, measured from the video's audio: "low" (almost always a man) or "high" (a woman, or a child). It tells only who speaks, never who is addressed; music or someone talking over the line can mislead it, so clear words in the lines win over it.
+- A cue may carry "voice": how the voice of the person speaking this line sounds, measured from the video's audio: "low" (almost always a man) or "high" (a woman, or a child). It is given only on lines where the speaker talks about themself (I'm sure, I was scared), so use it for the speaker's own adjectives and nouns (متأكد / متأكدة). It never tells who is addressed: never let it decide "you".
+- A cue may carry "to": the voice of the person who spoke just before or just after this line, a man ("low") or a woman ("high"), in what sounds like a back-and-forth. It is probably the person addressed: use it for "you" (أنتَ / أنتِ, ـكَ / ـكِ) when the words do not show it. A name called in the line, a hint, or words showing someone else is addressed win over it.
 - When one sentence runs across two cues, keep its key word or reveal (a name, the surprise) in the later cue; do not move it earlier.
 ` : '';
   // Arabic: the model states whom each gendered line is between, which the quality pass checks against the cast (arabic-qa.ts).
@@ -403,7 +404,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
 - Do not include timestamps, explanations, notes, markdown, additional cues, or numbering within translated text.
 - Preserve line breaks inside JSON strings using escaped \\n.`;
   const context=boundedContext(options.context);
-  const cueInput = (list: AICue[]) => list.map(cue => ({ id: cue.id, text: cue.text, ...(cue.hint ? { hint: cue.hint.slice(0, 160) } : {}), ...(cue.who ? { who: cue.who.slice(0, 80) } : {}), ...(cue.voice ? { voice: cue.voice } : {}) }));
+  const cueInput = (list: AICue[]) => list.map(cue => ({ id: cue.id, text: cue.text, ...(cue.hint ? { hint: cue.hint.slice(0, 160) } : {}), ...(cue.who ? { who: cue.who.slice(0, 80) } : {}), ...(cue.voice ? { voice: cue.voice } : {}), ...(cue.to ? { to: cue.to } : {}) }));
   const input = JSON.stringify({ context, cues: cueInput(cues) });
   const gemini = config.provider === 'gemini';
   // `auto` walks this chain as a ring, moving on once a model's daily quota is used up on every key; a model skipped
@@ -458,7 +459,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
     return flag ? [flag] : [];
   };
   // Flips are only logged since 2026-12-09: their repairs fixed none of five in Breaking Bad 1x01 and cost a request.
-  const problemsOf = (cue: AICue, text: string, gender = acceptedGender.get(cue.id)) => qualityOptions ? arabicProblems(cue.text, text, { ...qualityOptions, gender, voice: cue.voice, hint: cue.hint }) : [];
+  const problemsOf = (cue: AICue, text: string, gender = acceptedGender.get(cue.id)) => qualityOptions ? arabicProblems(cue.text, text, { ...qualityOptions, gender, voice: cue.voice, to: cue.to, hint: cue.hint }) : [];
   let qualityCheck = !!qualityOptions, repairingQuality = false, qualityRetried = false;
   const qualityIssues = new Map<number, string[]>();
   const startQuality = (): boolean => {
