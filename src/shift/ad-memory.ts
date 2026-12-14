@@ -27,6 +27,10 @@ interface LineEntry {t:string[];at:number}
 /** A line the AI translator answered as an ad or credit: how many times, and when last. */
 interface AIAdEntry {n:number;at:number}
 export interface AdSuspect {text:string;score:number;reasons:string[];count:number;lastAt:number;removed:boolean}
+/** An admin's own call on a line: always remove it (block) or never remove it (allow). Beats every score. */
+export type AdDecision='block'|'allow';
+interface ManualEntry {a:AdDecision;at:number;text:string}
+const MAX_MANUAL=5_000;
 
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex').slice(0,12);
 /** A line as it is compared: no tags, no bidi marks or diacritics, lower case, digits kept. */
@@ -66,6 +70,7 @@ export class AdMemory {
   private sketch=new Uint16Array(SKETCH_ROWS*SKETCH_WIDTH);
   private suspects=new Map<string,AdSuspect>();
   private aiAds=new Map<string,AIAdEntry>();
+  private manual=new Map<string,ManualEntry>();
   private dirty=false;private timer?:NodeJS.Timeout;
   constructor(private dir?:string){if(dir)this.load();}
 
@@ -145,8 +150,30 @@ export class AdMemory {
     }
     this.touch();
   }
-  suspectList():AdSuspect[] {return [...this.suspects.values()].sort((a,b)=>b.count-a.count||b.lastAt-a.lastAt);}
-  stats() {return {titles:this.titles.size,lines:this.lines.size,learned:[...this.lines.keys()].filter(l=>this.learned(l)).length,aiFlagged:this.aiAds.size};}
+  suspectList():Array<AdSuspect&{decision?:AdDecision}> {
+    return [...this.suspects].sort((a,b)=>b[1].count-a[1].count||b[1].lastAt-a[1].lastAt).map(([key,s])=>{const d=this.manual.get(key)?.a;return d?{...s,decision:d}:s;});
+  }
+  /** The admin's decision for a line, if any (compared like every other line: no tags, marks or case). */
+  decision(line:string):AdDecision|undefined {return this.manual.size?this.manual.get(normaliseLine(line))?.a:undefined;}
+  /** Block, allow or forget (clear) a line. Saved at once. Returns false for an empty or over-long line. */
+  decide(text:string,decision:AdDecision|'clear'):boolean {
+    const key=normaliseLine(String(text)).slice(0,160);if(!key)return false;
+    if(decision==='clear')this.manual.delete(key);
+    else{
+      if(!this.manual.has(key)&&this.manual.size>=MAX_MANUAL)throw Error('Too many blocked and allowed lines (5,000)');
+      this.manual.set(key,{a:decision,at:Date.now(),text:String(text).replace(/\{[^{}]*\}|<[^<>]+>/g,'').trim().slice(0,160)});
+      // An allowed line also stops counting as an AI ad, so undoing the allow does not bring the AI flag back.
+      if(decision==='allow')this.aiAds.delete(key);
+    }
+    const s=this.suspects.get(key);if(s)s.removed=decision==='block'||decision!=='allow'&&s.score>=3;
+    this.dirty=true;this.save();return true;
+  }
+  /** Blocked and allowed lines, newest first (admin view). */
+  manualList():Array<{text:string;key:string;decision:AdDecision;at:number}> {
+    return [...this.manual].sort((a,b)=>b[1].at-a[1].at).map(([key,e])=>({text:e.text||key,key,decision:e.a,at:e.at}));
+  }
+  stats() {return {titles:this.titles.size,lines:this.lines.size,learned:[...this.lines.keys()].filter(l=>this.learned(l)).length,aiFlagged:this.aiAds.size,
+    blocked:[...this.manual.values()].filter(e=>e.a==='block').length,allowed:[...this.manual.values()].filter(e=>e.a==='allow').length};}
   /** Lines judged learned right now, most titles first (admin view). */
   learnedList(limit=200):Array<{text:string;titles:number}> {
     return [...this.lines].filter(([,e])=>e.t.length>=MIN_TITLES).sort((a,b)=>b[1].t.length-a[1].t.length)
@@ -162,7 +189,7 @@ export class AdMemory {
     try{
       mkdirSync(this.dir,{recursive:true});
       const file=join(this.dir,'state.json'),tmp=file+'.tmp';
-      writeFileSync(tmp,JSON.stringify({v:1,titles:[...this.titles],lines:[...this.lines],suspects:[...this.suspects],aiAds:[...this.aiAds],
+      writeFileSync(tmp,JSON.stringify({v:1,titles:[...this.titles],lines:[...this.lines],suspects:[...this.suspects],aiAds:[...this.aiAds],manual:[...this.manual],
         sketch:Buffer.from(this.sketch.buffer,this.sketch.byteOffset,this.sketch.byteLength).toString('base64')}));
       renameSync(tmp,file);this.dirty=false;
     }catch(error){console.warn(JSON.stringify({event:'ad_memory_save_failed',error:String(error).slice(0,200)}));}
@@ -172,6 +199,7 @@ export class AdMemory {
     try{
       const s=JSON.parse(readFileSync(file,'utf8'));if(s.v!==1)return;
       this.titles=new Map(s.titles);this.lines=new Map(s.lines);this.suspects=new Map(s.suspects);this.aiAds=new Map(Array.isArray(s.aiAds)?s.aiAds:[]);
+      this.manual=new Map(Array.isArray(s.manual)?s.manual.filter((e:unknown)=>Array.isArray(e)&&typeof e[0]==='string'&&(e[1]?.a==='block'||e[1]?.a==='allow')):[]);
       const b=Buffer.from(s.sketch,'base64');if(b.length===this.sketch.byteLength)this.sketch=new Uint16Array(b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength));
     }catch(error){console.warn(JSON.stringify({event:'ad_memory_load_failed',error:String(error).slice(0,200)}));}
   }

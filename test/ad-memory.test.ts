@@ -117,3 +117,37 @@ describe('sound descriptions and recaps are never learned', () => {
     expect(memory.learned('***MrKosVas***')).toBe(true);
   });
 });
+
+describe('admin block and allow', () => {
+  let memory: AdMemory;
+  beforeEach(() => { memory = resetAdMemory(); });
+  it('removes a blocked line anywhere in the film and keeps an allowed one', () => {
+    expect(stripAds(film('TheFmC')).content).toContain('TheFmC');
+    memory.decide('<i>TheFmC</i>', 'block');
+    expect(stripAds(film('TheFmC')).content).not.toContain('TheFmC');
+    expect(adScore('‫thefmc', { edge: false }).reasons).toEqual(['blocked']);
+    memory.decide('TheFmC', 'clear');
+    expect(stripAds(film('TheFmC')).content).toContain('TheFmC');
+  });
+  it('an allowed line beats learned, AI and edge signs, and drops the AI flag', () => {
+    memory.aiAd('HOSPITAL');
+    expect(adScore('HOSPITAL', { edge: true }).score).toBeGreaterThanOrEqual(3);
+    memory.decide('HOSPITAL', 'allow');
+    expect(adScore('HOSPITAL', { edge: true })).toMatchObject({ score: 0, reasons: ['allowed'] });
+    memory.decide('HOSPITAL', 'clear');
+    expect(memory.aiFlagged('HOSPITAL')).toBe(false);
+  });
+  it('keeps decisions across restarts and lists them for the admin', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ad-memory-'));
+    const first = new AdMemory(dir);
+    first.decide('Extracted By:', 'block'); first.decide('EPISODE 1', 'allow');
+    const again = new AdMemory(dir);
+    expect(again.decision('extracted by:')).toBe('block');
+    expect(again.decision('Episode 1')).toBe('allow');
+    expect(again.manualList().map(m => m.decision).sort()).toEqual(['allow', 'block']);
+    expect(again.stats()).toMatchObject({ blocked: 1, allowed: 1 });
+  });
+  it('refuses an empty line', () => {
+    expect(memory.decide('  <i></i> ', 'block')).toBe(false);
+  });
+});

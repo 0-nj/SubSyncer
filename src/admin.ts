@@ -62,7 +62,7 @@ export class AdminHTTP {
   return {version:JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version,settings,selfHostServices:SELF_HOST_SERVICES,
    // Active / new from the install-usage store (every install's last use); the recent-events list is only a fallback.
    summary:{registered:users.length,active24h:usage?.active24h??users.filter(u=>u.lastActiveAt>=Date.now()-86400000).length,active7d:usage?.active7d,active30d:usage?.active30d,new24h:usage?.new24h,new7d:usage?.new7d,aiSubtitles:artifacts.length,syncedSubtitles:shared.length,successfulSyncs:syncs.filter(s=>s.status==='completed').length,openReports:reports.filter(r=>r.status==='open').length,pendingUploads:artifacts.filter(a=>!a.public&&a.mediaId).length,runningJobs:jobs.filter(j=>j.status==='running'||j.status==='queued').length,cacheBytes:artifacts.reduce((n,a)=>n+a.bytes,0)+shared.reduce((n,a)=>n+a.bytes,0)},
-   ads:{...adMemory().stats(),suspects:adMemory().suspectList(),learned:adMemory().learnedList(),ai:adMemory().aiList()},
+   ads:{...adMemory().stats(),suspects:adMemory().suspectList(),learned:adMemory().learnedList(),ai:adMemory().aiList(),manual:adMemory().manualList()},
    users,artifacts,shared,reports,requests:this.deps.requests?.adminList()??[],activity:[...jobs,...syncs].sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)),events};
  }
  private deleteSharedSync(id:string){
@@ -122,6 +122,11 @@ export class AdminHTTP {
    if(path==='/admin/api/report'){
     if(!/^[a-f0-9]{64}$/.test(body.id)||!['resolved','dismissed','open'].includes(body.status))throw Error('Choose a report and status');
     const root=this.stateRoot();if(!root)throw Error('Reports are unavailable');const records=new PrivateRecords<any>(join(root,'feedback')),record=records.get(body.id);if(!record)throw Error('Report not found');records.put(body.id,{...record,status:body.status});this.deps.telemetry.record({kind:'admin_report_'+body.status});this.send(res,200,{ok:true});return true;
+   }
+   if(path==='/admin/api/ad-line'){
+    if(typeof body.text!=='string'||!['block','allow','clear'].includes(body.action))throw Error('Choose a line and block, allow or clear');
+    if(!adMemory().decide(body.text,body.action))throw Error('This line is empty');
+    this.deps.telemetry.record({kind:'admin_ad_line_'+body.action});this.send(res,200,{ok:true});return true;
    }
    if(path==='/admin/api/request'){
     if(body.action!=='delete'||typeof body.id!=='string')throw Error('Choose a subtitle request');

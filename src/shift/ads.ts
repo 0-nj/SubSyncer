@@ -774,6 +774,10 @@ interface ScoreContext {edge:boolean;script?:string}
 export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:string[];learned:boolean} {
   const plain=plainText(line),reasons:string[]=[];let score=0;
   if(!plain)return {score:0,reasons,learned:false};
+  // The admin's own call (Ads tab) beats every sign below.
+  const decision=adMemory().decision(line);
+  if(decision==='allow')return {score:0,reasons:['allowed'],learned:false};
+  if(decision==='block')return {score:SCORE_REMOVE,reasons:['blocked'],learned:false};
   const add=(n:number,why:string)=>{score+=n;reasons.push(why);};
   const words=plain.split(/\s+/).length,spoken=words>=3&&/[.!?؟…]\s*["'”»]?\s*$/.test(plain)&&!/^[\s\S]*[|]{2}/.test(plain);
   // "Yeah, it's x@hotmail.com." and "Our website: x.com." are said; an address in a sentence is a weaker sign.
