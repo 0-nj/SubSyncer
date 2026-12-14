@@ -18,6 +18,15 @@ import {adminPage} from './admin-page.js';
 import {adMemory} from './shift/ad-memory.js';
 import type {SubtitleRequests} from './subtitle-requests.js';
 
+/** Every install's saved keys, passwords and addon links, hidden from the admin snapshot. A replaceAll per value on every
+ *  string took 25 s+ with ~1000 installs (the dashboard sat on Overview until it loaded), so values are grouped by their
+ *  first characters and each string is scanned once. */
+const SECRET_PREFIX=4;
+type Secrets=Map<string,string[]>;
+function secretMatcher(values:string[]):Secrets{const byPrefix:Secrets=new Map();
+ for(const value of [...new Set(values)].filter(v=>v.length>=SECRET_PREFIX).sort((a,b)=>b.length-a.length)){const key=value.slice(0,SECRET_PREFIX),list=byPrefix.get(key);if(list)list.push(value);else byPrefix.set(key,[value]);}
+ return byPrefix;}
+
 interface AdminDependencies {support?:{lookup(code:string):unknown;listInstall(install:string):Array<Record<string,any>>};websiteSyncs?:()=>Array<{id:string;value:any}>;removeWebsiteSync?:(id:string)=>boolean;invalidateSyncBody?:(body:string)=>void;invalidateSync?:(key:string)=>void;users?:UserConfigStore;ai:AISubtitleHTTP;syncLibrary?:SharedSyncLibrary;requests?:SubtitleRequests;telemetry:AdminTelemetry;auth?:AdminAuth}
 export class AdminHTTP {
  private auth:AdminAuth;
@@ -29,12 +38,15 @@ export class AdminHTTP {
  private sameOrigin(req:IncomingMessage){return !req.headers.origin||[this.base.publicUrl,'https://'+req.headers.host,'http://'+req.headers.host].includes(req.headers.origin);}
  private rows(path:string):Array<{id:string;value:any}>{if(!existsSync(path))return [];return new PrivateRecords<any>(path).list();}
  private stateRoot(){return process.env.CONFIG_DIR?join(process.env.CONFIG_DIR,'..'):adminStateDir()?join(adminStateDir()!,'..'):undefined;}
- private redact(value:unknown,secrets:string[]){let text=String(value??'').replace(/https?:\/\/\S+/gi,'[link hidden]');for(const secret of secrets)text=text.replaceAll(secret,'[redacted]');return text.slice(0,1000);}
- private artifacts(secrets:string[]){const dir=process.env.AI_CACHE_DIR??(this.stateRoot()?join(this.stateRoot()!,'ai-subtitles'):undefined);if(!dir||!existsSync(dir))return [];
+ private redact(value:unknown,secrets:Secrets){const text=String(value??'').replace(/https?:\/\/\S+/gi,'[link hidden]');if(!secrets.size)return text.slice(0,1000);
+  // One pass over the text: at each position only the saved values starting with these 4 characters are tried, longest first.
+  let out='',last=0;for(let i=0;i+SECRET_PREFIX<=text.length;){const hit=secrets.get(text.slice(i,i+SECRET_PREFIX))?.find(secret=>text.startsWith(secret,i));if(hit){out+=text.slice(last,i)+'[redacted]';i+=hit.length;last=i;}else i++;}
+  return (out+text.slice(last)).slice(0,1000);}
+ private artifacts(secrets:Secrets){const dir=process.env.AI_CACHE_DIR??(this.stateRoot()?join(this.stateRoot()!,'ai-subtitles'):undefined);if(!dir||!existsSync(dir))return [];
   return readdirSync(dir).filter(f=>/^[a-f0-9]{64}\.json$/.test(f)).flatMap(file=>{try{const a=JSON.parse(readFileSync(join(dir,file),'utf8'));if(!/^[\w-]{32}$/.test(a.id))return [];return[{id:a.id,title:this.redact(a.metadata?.title||a.metadata?.mediaId,secrets),mediaId:a.metadata?.mediaId?this.redact(a.metadata.mediaId,secrets):undefined,type:a.metadata?.mediaType,release:this.redact(a.metadata?.release,secrets),provider:a.provider,model:this.redact(a.model,secrets),public:!!a.public,upload:a.metadata?.source==='upload',...(a.public?(({reports,hidden})=>({reports,hidden}))(this.deps.ai.adminReportStatus(a.id)):{}),createdAt:a.createdAt,cues:a.cueCount,bytes:statSync(join(dir,file)).size}];}catch{return [];}}).sort((a,b)=>b.createdAt-a.createdAt);
  }
  async snapshot(){
-  const root=this.stateRoot(),secrets=this.deps.users?.adminCredentials()??[],settings=runtimeSettings(),events=this.deps.telemetry.list().map(e=>({...e,kind:this.redact(e.kind,secrets),mediaId:e.mediaId?this.redact(e.mediaId,secrets):undefined,provider:e.provider?this.redact(e.provider,secrets):undefined,code:e.code?this.redact(e.code,secrets):undefined}));
+  const root=this.stateRoot(),secrets=secretMatcher(this.deps.users?.adminCredentials()??[]),settings=runtimeSettings(),events=this.deps.telemetry.list().map(e=>({...e,kind:this.redact(e.kind,secrets),mediaId:e.mediaId?this.redact(e.mediaId,secrets):undefined,provider:e.provider?this.redact(e.provider,secrets):undefined,code:e.code?this.redact(e.code,secrets):undefined}));
   const translations=root?this.rows(join(root,'activity','jobs')):[],syncRows=this.websiteSyncs(),feedback=root?this.rows(join(root,'feedback')):[];
   const jobs=translations.map(({id,value:j})=>({id,kind:'translation',userId:adminUserId(j.owner||''),title:this.redact(j.metadata?.title||j.metadata?.mediaId,secrets),mediaId:j.metadata?.mediaId?this.redact(j.metadata.mediaId,secrets):undefined,status:j.status||'offered',createdAt:j.createdAt,updatedAt:j.updatedAt,progress:j.progress?{completed:j.progress.completed,total:j.progress.total}:undefined,error:this.redact(j.error,secrets)}));
   const syncs=syncRows.map(({id,value:j})=>({id,kind:'sync',userId:adminUserId(j.owner||''),mediaId:j.mediaId,status:j.status,createdAt:j.createdAt,corrected:j.result?.corrected,cacheHit:j.result?.cacheHit,offset:j.result?.offset,rate:j.result?.rate,error:this.redact(j.error,secrets)}));
