@@ -20,7 +20,10 @@ const twoSpeakers = (text: string) => text.split('\n').filter(line => /^\s*(?:<[
 /**
  * The subtitle may be timed for another release: the offset (±60 s) and frame-rate ratio that put the most cue time on
  * voiced audio; undefined when no placement stands out from the rest (music video, wrong file).
+ * MIN_PLACED_VOICED is low on purpose: in a 5.1 mix with music and effects the tracker hears a voice in only 10–20% of
+ * the cue time (From S04E10 AMZN, 2026-12-14: 0.147 at the right offset, median 0.102); standing out is what counts.
  */
+const MIN_PLACED_VOICED = 0.1, MIN_STAND_OUT = 1.3;
 export function voiceAlignment(cues: Array<Pick<AICue, 'start' | 'end'>>, track: VoiceTrack): { ratio: number; offset: number } | undefined {
   const n = track.f0.length, step = track.step;
   if (n < 100 || !cues.length || !(step > 0)) return undefined;
@@ -37,7 +40,7 @@ export function voiceAlignment(cues: Array<Pick<AICue, 'start' | 'end'>>, track:
   }
   scores.sort((a, b) => a - b);
   const median = scores[scores.length >> 1]!;
-  return best && best.score >= 0.25 && best.score >= median * 1.3 ? { ratio: best.ratio, offset: best.offset } : undefined;
+  return best && best.score >= MIN_PLACED_VOICED && best.score >= median * MIN_STAND_OUT ? { ratio: best.ratio, offset: best.offset } : undefined;
 }
 
 /** cue id → low/high for single-speaker lines with enough voiced audio and a clear pitch. */

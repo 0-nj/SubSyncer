@@ -41,6 +41,14 @@ describe('voice pitch', () => {
     // between the ranges: no call; two speakers: no call
     expect(voices.has(5)).toBe(false); expect(voices.has(6)).toBe(false);
   });
+  it('lines up a busy mix where only part of each line is heard as voice', () => {
+    // 5.1 mix: 15% of each line voiced, and scattered voicing elsewhere (music, effects)
+    const sparse = new Uint16Array(6000);
+    for (let i = 0; i < sparse.length; i += 97) sparse[i] = 140;
+    const lines = Array.from({ length: 30 }, (_, k) => cue(k + 1, 5 + k * 3.7, 'Line.'));
+    for (const line of lines) for (let i = (line.start / 1000 + 2) / 0.02; i < (line.end / 1000 + 2) / 0.02; i += 7) sparse[Math.round(i)] = 120;
+    expect(voiceAlignment(lines, { step: 0.02, f0: sparse })).toEqual({ ratio: 1, offset: 2 });
+  });
   it('gives nothing when the audio does not fit the subtitle', () => {
     expect(cueVoices(cues, { step: 0.02, f0: new Uint16Array(3000) }).size).toBe(0);
   });
