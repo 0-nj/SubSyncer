@@ -15,9 +15,9 @@ import { recentImports } from './aio-logs.js';
 export interface WebdavConfig {origin:string;basePath:string;auth:string}
 
 let cached:{key:string;value:WebdavConfig|undefined}|undefined;
-export function webdavConfig():WebdavConfig|undefined{
+export function webdavConfig(server=aioServer()):WebdavConfig|undefined{
   if(selfHostLocked())return undefined;
-  const {webdavUrl:raw,webdavUser:user,webdavPass:pass}=aioServer();
+  const {webdavUrl:raw,webdavUser:user,webdavPass:pass}=server;
   const key=raw+'\n'+user+'\n'+pass;
   if(cached?.key===key)return cached.value;
   let value:WebdavConfig|undefined;

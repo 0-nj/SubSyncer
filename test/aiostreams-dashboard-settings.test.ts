@@ -1,8 +1,8 @@
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
-import {mkdtempSync,readFileSync,rmSync,statSync} from 'node:fs';
+import {existsSync,mkdtempSync,readFileSync,rmSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {aioServer,lockedSelfHostSettings,runtimeSettings,saveRuntimeSettings} from '../src/runtime-settings.js';
+import {aioServer,aioServerDraft,lockedSelfHostSettings,runtimeSettings,saveRuntimeSettings} from '../src/runtime-settings.js';
 import {checkWebdav,webdavConfig} from '../src/video-sync/webdav.js';
 import {aioLogsConfig,checkAioLogs} from '../src/video-sync/aio-logs.js';
 
@@ -55,6 +55,14 @@ describe('AIOStreams logins in the Self-host tab',()=>{
   saveRuntimeSettings({aiostreams:{url:'',webdavUser:'',logsUser:''}});
   expect(JSON.parse(readFileSync(join(dir,'settings.json'),'utf8'))).not.toHaveProperty('aiostreams');
   expect(webdavConfig()).toMatchObject({origin:'http://env:3000',basePath:'/webdav'});
+ });
+ it('Test connection can check typed boxes before they are saved',()=>{
+  Object.assign(process.env,{AIOSTREAMS_WEBDAV_URL:'http://env:3000/webdav',AIOSTREAMS_WEBDAV_USER:'envdav',AIOSTREAMS_WEBDAV_PASS:'env-dav'});
+  const draft=aioServerDraft({url:'http://aiostreams:3000',webdavUser:'envdav',logsUser:'hov',logsPass:'typed'});
+  expect(aioLogsConfig(draft)).toEqual({origin:'http://aiostreams:3000',user:'hov',pass:'typed'});
+  expect(webdavConfig(draft)).toMatchObject({origin:'http://aiostreams:3000',auth:'Basic '+Buffer.from('envdav:env-dav').toString('base64')});
+  expect(aioLogsConfig()).toBeUndefined();
+  expect(existsSync(join(dir,'settings.json'))).toBe(false);
  });
  it('tests the connection with plain answers',async()=>{
   expect(await checkWebdav(undefined)).toBe('not set');

@@ -21,9 +21,9 @@ import type { RequestExtras } from '../types.js';
  * last few minutes: on a server shared by many people, two of them clicking the same file at once could be mixed up.
  */
 export interface AioLogsConfig { origin: string; user: string; pass: string }
-export function aioLogsConfig(): AioLogsConfig | undefined {
+export function aioLogsConfig(server = aioServer()): AioLogsConfig | undefined {
   if (selfHostLocked()) return undefined;
-  const { logsUrl: raw, logsUser: user, logsPass: pass } = aioServer();
+  const { logsUrl: raw, logsUser: user, logsPass: pass } = server;
   if (!raw || !user || !pass) return undefined;
   try {
     const url = new URL(raw);

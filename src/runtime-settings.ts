@@ -70,6 +70,12 @@ export function aioServer():AioServer{
  const env=(name:string)=>process.env[name]?.trim()??'';
  return {webdavUrl:env('AIOSTREAMS_WEBDAV_URL'),webdavUser:env('AIOSTREAMS_WEBDAV_USER'),webdavPass:process.env.AIOSTREAMS_WEBDAV_PASS??'',logsUrl:env('AIOSTREAMS_LOGS_URL'),logsUser:env('AIOSTREAMS_LOGS_USER'),logsPass:process.env.AIOSTREAMS_LOGS_PASS??'',fromEnv:true};
 }
+/** What the Self-host tab's boxes would give, without saving them: its "Test connection" tests the typed values, so a login
+ *  typed but not yet saved is not reported as "not set". Empty boxes test what is in use now. Same checks as saving. */
+export function aioServerDraft(value:unknown):AioServer{
+ const parsed=parseAio(value);if(!parsed)return aioServer();
+ const url=parsed.url;return {webdavUrl:url+'/webdav',webdavUser:parsed.webdavUser,webdavPass:parsed.webdavPass,logsUrl:url,logsUser:parsed.logsUser,logsPass:parsed.logsPass,fromEnv:false};
+}
 function aioServerView():AioServerView{
  const a=aioServer();
  return {url:a.logsUrl||a.webdavUrl.replace(/\/webdav\/*$/,''),webdavUser:a.webdavUser,webdavPassSet:!!a.webdavPass,logsUser:a.logsUser,logsPassSet:!!a.logsPass,fromEnv:a.fromEnv&&!!(a.webdavUrl||a.logsUrl)};
