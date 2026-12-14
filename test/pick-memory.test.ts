@@ -12,7 +12,7 @@ const stamp=(t:number)=>{const ms=Math.round(t*1000);return [Math.floor(ms/36000
 const srt=(offset=0,word='حوار')=>timeline.map((t,i)=>`${i+1}\n${stamp(t+offset)} --> ${stamp(t+offset+1)}\n${word} عربي ${i}`).join('\n\n');
 const incompatible=()=>timeline.map((t,i)=>`${i+1}\n${stamp(t+(i<60?3:-7))} --> ${stamp(t+(i<60?3:-7)+1)}\nحوار مختلف ${i}`).join('\n\n');
 const config={...loadConfig({PUBLIC_MODE:'true'}),torboxApiKey:'private-key'};
-const owner='b'.repeat(32),extras={filename:'Show.S15E01.1080p.DSNP.WEB-DL.mkv',videoSize:'2840000000'};
+const owner='b'.repeat(32),extras={filename:'Show.S15E01.1080p.DSNP.WEB-DL.mkv',videoSize:2840000000};
 const input:SelectionInput={owner,mediaId:'tt1:15:1',type:'series',extras,original:'',sourceUrl:'https://provider.example/one.srt',fallback:{offset:0,rate:1,flags:'a'},filename:'Show.S15E01.srt',language:'ar'};
 const reference={timeline,source:'embedded' as const,method:'mkv-index' as const,bytesRead:100};
 const id=(path:string)=>path.split('/')[2]!.replace('.srt','');
