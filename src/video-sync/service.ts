@@ -521,7 +521,10 @@ export class VideoTimingService {
     if(!voiceGender()||!hint.videoHash)return Promise.resolve(null);
     const key=timingKey(['voice-v1',this.scopedKey(config,hint)]),now=Date.now(),kept=this.voices.get(key);
     if(kept&&kept.expires>now)return kept.track;
-    const track=this.readVoice(config,hint,type,id).catch(()=>null);
+    // A translation job carries the config of the list that offered it, with that list's answer deadline long past: the
+    // file search would end before it began (2026-12-14, From S04E10: no_candidates). This read has its own 10 minutes.
+    const {playbackDeadlineAt:_listDeadline,...background}=config;
+    const track=this.readVoice(background,hint,type,id).catch(()=>null);
     this.voices.set(key,{track,expires:now+24*3600_000});
     while(this.voices.size>100)this.voices.delete(this.voices.keys().next().value!);
     // a failed read may be tried again after ten minutes
