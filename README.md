@@ -6,7 +6,7 @@
 
 <p align="center"><b>Subtitles that fit the video you play.</b></p>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="#env">.env</a></p>
 
 <p align="center">
   <img src="docs/images/setup.jpg" alt="Setup page: connect your subtitle sources" width="49%">
@@ -76,6 +76,44 @@ The image is `ghcr.io/0-nj/subsyncer` for `linux/amd64` and `linux/arm64`:
 | `1.2.3`, `1.2`, `1` | Fixed versions, from release tags. |
 
 To switch, change the tag in `docker-compose.yml` (for example `ghcr.io/0-nj/subsyncer:beta`) and run `docker compose pull && docker compose up -d`. See [docs/docker-image.md](docs/docker-image.md).
+
+## .env
+
+All settings live in one file, `.env`, next to `docker-compose.yml`. Start from **[.env.example](.env.example)**: every group in it says what it is for. Only the first group is required; leave the rest empty to keep it off. Every variable with its default is in [docs/settings.md](docs/settings.md).
+
+| Group | What it is for |
+|---|---|
+| Required: `PUBLIC_URL`, `PUBLIC_MODE`, `CONFIG_DIR` | The website and install links. |
+| Admin: `ADMIN_USERNAME`, `ADMIN_PASSWORD` | Sign-in to the dashboard. |
+| TMDB: `TMDB_API_KEY` or `TMDB_ACCESS_TOKEN` | Titles and posters, checking a stream's file name is the right title, anime season numbers, cast names and genders for AI translation. Recommended. |
+| TVDB: `TVDB_API_KEY`, `TVDB_PIN` | Episode order and names when TMDB's differ (anime). |
+| Subtitle sources: `OPENSUBTITLES_API_KEY`, `SUBDL_API_KEY`, `THESUBTITLEDB_API_KEY`, … | Server-wide keys. People can also add their own in Setup. |
+| WebDAV: `AIOSTREAMS_WEBDAV_URL`, `_USER`, `_PASS` | Timing from the file you play in your own AIOStreams' Usenet library. Self-host only. |
+| AIOStreams log: `AIOSTREAMS_LOGS_URL`, `_USER`, `_PASS` | Timing to the file AIOStreams really played after a failover. Self-host only, beta image. |
+| `AUDIO_SYNC` | Timing by the voices, for videos with no subtitle track. Self-host only. |
+| `VOICE_GENDER` | Man or woman voice per line, for AI Arabic translation. Self-host only. |
+| `HOME_SERVER` | Real-Debrid and AllDebrid with the viewer's own key, and local AI links. Only on a server at home. |
+| `SELF_HOST_FEATURES=false` | Locks every self-host feature off on a public server. Beta image. |
+| Server, AI, site links | Ports, proxies, limits, the server's own AI key, your Ko-fi and X links. |
+
+Keys and passwords are secrets: keep `.env` readable by you only (`chmod 600 .env`). After a change, run `docker compose up -d`.
+
+**WebDAV in two steps.** In AIOStreams' own `.env`, add a user that may only use WebDAV, after your own login, and restart AIOStreams:
+
+```env
+AIOSTREAMS_AUTH=you:<your password>,subsyncer:<password 1>
+AIOSTREAMS_AUTH_PERMISSIONS=subsyncer=webdav
+```
+
+Then in SubSyncer's `.env`:
+
+```env
+AIOSTREAMS_WEBDAV_URL=http://aiostreams:3000/webdav
+AIOSTREAMS_WEBDAV_USER=subsyncer
+AIOSTREAMS_WEBDAV_PASS=<password 1>
+```
+
+Use `http://aiostreams:3000` when both run in the same Docker network, otherwise your AIOStreams' `https://` address. Never give SubSyncer your admin login for this: it is used on every play.
 
 ## Admin dashboard
 

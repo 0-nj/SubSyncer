@@ -6,7 +6,7 @@
 
 <p align="center"><b>ترجمات تناسب الفيديو الذي تشغّله.</b></p>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="#env">.env</a></p>
 
 <p align="center">
   <img src="docs/images/setup.jpg" alt="صفحة الإعداد: اربط مصادر الترجمة" width="49%">
@@ -86,6 +86,52 @@ docker compose pull && docker compose up -d
 | ‎`1.2.3`‎ و‎`1.2`‎ و‎`1`‎ | نسخ ثابتة، من وسوم الإصدارات. |
 
 للتبديل، غيّر الوسم في ‎`docker-compose.yml`‎ (مثلًا ‎`ghcr.io/0-nj/subsyncer:beta`‎) ثم شغّل ‎`docker compose pull && docker compose up -d`‎. راجع [docs/docker-image.md](docs/docker-image.md).
+
+## .env
+
+كل الإعدادات في ملف واحد، ‎`.env`‎، بجانب ‎`docker-compose.yml`‎. ابدأ من **[.env.example](.env.example)**: كل مجموعة فيه تقول ما فائدتها. المجموعة الأولى فقط مطلوبة، واترك الباقي فارغًا ليبقى مطفأً. كل متغير مع قيمته الافتراضية في [docs/settings.md](docs/settings.md).
+
+| المجموعة | فائدتها |
+|---|---|
+| المطلوب: ‎`PUBLIC_URL`‎ و‎`PUBLIC_MODE`‎ و‎`CONFIG_DIR`‎ | الموقع وروابط التثبيت. |
+| الإدارة: ‎`ADMIN_USERNAME`‎ و‎`ADMIN_PASSWORD`‎ | الدخول إلى لوحة الإدارة. |
+| TMDB: ‎`TMDB_API_KEY`‎ أو ‎`TMDB_ACCESS_TOKEN`‎ | العناوين والملصقات، والتأكد أن اسم ملف البث هو العنوان الصحيح، وأرقام مواسم الأنمي، وأسماء الممثلين وجنسهم لترجمة الذكاء الاصطناعي. موصى به. |
+| TVDB: ‎`TVDB_API_KEY`‎ و‎`TVDB_PIN`‎ | ترتيب الحلقات وأسماؤها حين يختلف TMDB (الأنمي). |
+| مصادر الترجمة: ‎`OPENSUBTITLES_API_KEY`‎ و‎`SUBDL_API_KEY`‎ و‎`THESUBTITLEDB_API_KEY`‎… | مفاتيح للخادم كله. يستطيع كل شخص إضافة مفاتيحه في صفحة الإعداد. |
+| WebDAV: ‎`AIOSTREAMS_WEBDAV_URL`‎ و‎`_USER`‎ و‎`_PASS`‎ | التوقيت من الملف الذي تشغّله في مكتبة Usenet في AIOStreams الخاص بك. للاستضافة الذاتية فقط. |
+| سجل AIOStreams: ‎`AIOSTREAMS_LOGS_URL`‎ و‎`_USER`‎ و‎`_PASS`‎ | التوقيت على الملف الذي شغّله AIOStreams فعلًا بعد فشل الملف الأول. للاستضافة الذاتية فقط، صورة beta. |
+| ‎`AUDIO_SYNC`‎ | التوقيت من الأصوات، للفيديو الذي لا يحوي ملف ترجمة. للاستضافة الذاتية فقط. |
+| ‎`VOICE_GENDER`‎ | صوت رجل أو امرأة لكل سطر، لترجمة الذكاء الاصطناعي العربية. للاستضافة الذاتية فقط. |
+| ‎`HOME_SERVER`‎ | Real-Debrid وAllDebrid بمفتاح المشاهد نفسه، وروابط الذكاء الاصطناعي المحلية. فقط على خادم في البيت. |
+| ‎`SELF_HOST_FEATURES=false`‎ | يطفئ كل مزايا الاستضافة الذاتية على خادم عام. صورة beta. |
+| الخادم والذكاء الاصطناعي والروابط | المنافذ والوكلاء والحدود ومفتاح الذكاء الاصطناعي للخادم وروابط Ko-fi وX. |
+
+المفاتيح وكلمات المرور سرّية: اجعل ‎`.env`‎ مقروءًا لك وحدك (‎`chmod 600 .env`‎). بعد أي تعديل شغّل ‎`docker compose up -d`‎.
+
+**WebDAV في خطوتين.** في ملف ‎`.env`‎ الخاص بـ AIOStreams، أضف بعد حسابك مستخدمًا لا يُسمح له إلا بـ WebDAV، ثم أعد تشغيل AIOStreams:
+
+</div>
+
+```env
+AIOSTREAMS_AUTH=you:<your password>,subsyncer:<password 1>
+AIOSTREAMS_AUTH_PERMISSIONS=subsyncer=webdav
+```
+
+<div dir="rtl">
+
+ثم في ملف ‎`.env`‎ الخاص بـ SubSyncer:
+
+</div>
+
+```env
+AIOSTREAMS_WEBDAV_URL=http://aiostreams:3000/webdav
+AIOSTREAMS_WEBDAV_USER=subsyncer
+AIOSTREAMS_WEBDAV_PASS=<password 1>
+```
+
+<div dir="rtl">
+
+استخدم ‎`http://aiostreams:3000`‎ إذا كانا على شبكة Docker نفسها، وإلا فعنوان AIOStreams الذي يبدأ بـ https. لا تعطِ SubSyncer حساب المدير لهذا، فهو يُستخدم مع كل تشغيل.
 
 ## لوحة الإدارة
 
