@@ -29,9 +29,16 @@ describe('SELF_HOST_FEATURES=false',()=>{
   expect(runtimeSettings()).toMatchObject({selfHostLocked:true,homeServer:false,audioSync:false,audioOnly:false});
   expect(lockedSelfHostSettings()).toEqual(['homeServer','audioSync','audioOnly','HOME_SERVER','AUDIO_SYNC','AUDIO_ONLY','VOICE_GENDER','AIOSTREAMS_WEBDAV_URL','AIOSTREAMS_LOGS_URL']);
  });
+ it('voice gender: VOICE_GENDER is the default, the Self-host tick wins (2026-12-14)',()=>{
+  expect(voiceGender()).toBe(false);
+  process.env.VOICE_GENDER='true';expect(voiceGender()).toBe(true);
+  expect(saveRuntimeSettings({voiceGender:false})).toMatchObject({voiceGender:false});expect(voiceGender()).toBe(false);
+  delete process.env.VOICE_GENDER;saveRuntimeSettings({voiceGender:true});expect(voiceGender()).toBe(true);
+  expect(()=>saveRuntimeSettings({voiceGender:'yes'})).toThrow(/voice gender/);
+ });
  it('refuses to save the locked switches, but keeps the AIOStreams proxy services and other settings',()=>{
   process.env.SELF_HOST_FEATURES='false';
-  for(const name of ['homeServer','audioSync','audioOnly'])expect(()=>saveRuntimeSettings({[name]:true})).toThrow(/locked/);
+  for(const name of ['homeServer','audioSync','audioOnly','voiceGender'])expect(()=>saveRuntimeSettings({[name]:true})).toThrow(/locked/);
   expect(saveRuntimeSettings({selfHostOff:['realdebrid'],queueLimit:10})).toMatchObject({selfHostOff:['realdebrid'],queueLimit:10,homeServer:false});
  });
 });

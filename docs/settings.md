@@ -70,7 +70,7 @@ Every variable SubSyncer reads, with its default. Most are tuning knobs with sen
 | `AUDIO_SYNC` | `false` | Time subtitles by the voices in videos with no subtitle track. The admin dashboard's Settings switch overrides it. See the README. |
 | `AUDIO_SYNC_MAX_BYTES` / `AUDIO_SYNC_DAILY_BYTES` | 768 MiB / 20 GiB | Audio sync reads per video and per day. |
 | `SELF_HOST_FEATURES` | unset | Set `false` on a public server. Home server, sync by audio, audio-only, voice gender and the WebDAV library then stay off, whatever the other variables or the dashboard's Self-host tab say. The dashboard refuses to turn them on, and the startup log names any that are set and ignored. The AIOStreams proxy services in the Self-host tab still work. |
-| `VOICE_GENDER` | `false` | Self-hosted servers: AI Arabic translation hears the whole audio of the played video once and marks each line's voice low or high for the model (speaker gender). Reads the whole file. See the README. |
+| `VOICE_GENDER` | `false` | Self-hosted servers: AI Arabic translation hears the whole audio of the played video once and marks each line's voice low or high for the model (speaker gender). Reads the whole file. The admin dashboard's Self-host tab overrides it. See the README. |
 | `VOICE_GENDER_MAX_GB` / `VOICE_GENDER_WAIT_MS` | 8 / 240000 | Largest file read for voice gender, and how long a translation waits for it. |
 | `AUDIO_ONLY` | `false` | Test switch: time every video by audio only (ignores subtitle tracks inside videos, timings read from them, English reference subtitles and shared corrections). Turns audio sync on. The admin **Self-host** tab overrides it. |
 | `VAD_MODEL_PATH` | `assets/vad/silero_vad.onnx` | The speech model audio sync uses. |

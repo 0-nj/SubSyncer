@@ -220,7 +220,7 @@ Audio is stored with the video, so a 30-second window costs about 30 seconds of 
 
 ### Voice gender for AI Arabic (self-hosted only)
 
-Arabic changes its words for the gender of who speaks and who is addressed, and English often does not say. With `VOICE_GENDER=true` in `.env`, an AI Arabic translation of a video you play first hears the video's whole audio once, measures the pitch of the voice on each line and tells the model "low" (almost always a man) or "high" (a woman or a child). The model and the quality check use it for the speaker only, never for who is addressed.
+Arabic changes its words for the gender of who speaks and who is addressed, and English often does not say. With `VOICE_GENDER=true` in `.env` (or the **Self-host** tab's voice gender tick), an AI Arabic translation of a video you play first hears the video's whole audio once, measures the pitch of the voice on each line and tells the model "low" (almost always a man) or "high" (a woman or a child). The model and the quality check use it for the speaker only, never for who is addressed.
 
 It reads the **whole** file (up to `VOICE_GENDER_MAX_GB`, 8 GB) through your own debrid or AIOStreams connection, and decodes the audio on this server (a minute or two of CPU for an episode). The translation waits for it up to `VOICE_GENDER_WAIT_MS` (4 minutes) and then goes on without it. The result stays in memory for 24 hours for that video and installation. Off by default; the public addon leaves it off.
 
