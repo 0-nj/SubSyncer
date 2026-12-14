@@ -14,12 +14,12 @@ const MAX_TOTAL_FAILURES=40;
  * so a few attacker addresses cannot lock the operator out (brute force stays ~60 tries per WINDOW). */
 const SLOW_GAP=15000;
 const DUMMY_SALT=randomBytes(16),sha=(v:string)=>createHash('sha256').update(v).digest();
-/** ADMIN_USERNAME and ADMIN_PASSWORD (12+ characters): a sign-in for self-hosted servers without a hand-made auth.json.
+/** ADMIN_USERNAME and ADMIN_PASSWORD (6+ characters; the owner's choice since 2026-12-14, sign-ins stay rate limited): a sign-in for self-hosted servers without a hand-made auth.json.
  *  The password is hashed at start and never stored; the session key is derived from it, so sign-ins survive restarts
  *  and end when the password changes. An auth.json in the admin state directory takes precedence. */
 export function envAdminAuth(env:NodeJS.ProcessEnv=process.env):AuthConfig|undefined{
  const username=env.ADMIN_USERNAME?.trim(),password=env.ADMIN_PASSWORD;
- if(!username||!password||password.length<12||username.length>100)return;
+ if(!username||!password||password.length<6||username.length>100)return;
  const salt=randomBytes(16);
  return {username,passwordHash:salt.toString('hex')+':'+scryptSync(password,salt,64).toString('hex'),sessionSecret:scryptSync(password,'subsyncer-admin-session:'+username,32).toString('hex')};
 }

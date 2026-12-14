@@ -18,7 +18,7 @@ Every variable SubSyncer reads, with its default. Most are tuning knobs with sen
 | `AUTH_PROXY_HOSTS` | — | With `TRUST_AUTH_PROXY`: the only socket peers (host names or IPs) whose `Remote-User` is believed. Empty keeps the old rule: loopback or any `REQUEST_TRUSTED_PROXIES` host. Set it when those proxies pass headers through without authenticating. Admin sign-in always keeps the per-address limit and the global slow-down, Remote-User or not. |
 | `TRUSTED_UPSTREAM_HOSTS` | — | Your own subtitle hosts that may sit on private addresses (ports 80/443 only). |
 | `SHIFT_SIGNING_KEY` | generated, saved | Signs repaired-subtitle links. |
-| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | — | Sign-in for `/admin` (password 12+ characters). An `auth.json` in the admin state directory takes precedence. |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | — | Sign-in for `/admin` (password 6+ characters; longer is safer on a public server). An `auth.json` in the admin state directory takes precedence. |
 | `KOFI_URL` / `SOCIAL_X_URL` | — | Optional `https://ko-fi.com/…` link in the header and `https://x.com/…` link in the footer. |
 | `HEADER_ADMIN_LINK` | on when `KOFI_URL` is unset | A person icon in the header that opens the admin login (`/admin/login`). `true` always shows it, `false` hides it. |
 | `OWNER_NAME` / `OWNER_AVATAR_FILE` | — | Optional name and picture (`.webp`, `.png`, `.jpg` path) on the footer's admin link. |

@@ -79,7 +79,7 @@ To switch, change the tag in `docker-compose.yml` (for example `ghcr.io/0-nj/sub
 
 ## Admin dashboard
 
-Open `PUBLIC_URL/admin/login`, or use the icon at the bottom of any page, and sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` from `.env`. The password needs 12 or more characters. The dashboard shows installations, jobs, caches and reports, its **Settings** tab holds daily limits, and its **Self-host** tab holds a tick box for each debrid and Usenet service read through the AIOStreams proxy, and audio sync.
+Open `PUBLIC_URL/admin/login`, or use the icon at the bottom of any page, and sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` from `.env`. The password needs 6 or more characters; a longer one is safer on a server anyone can reach. The dashboard shows installations, jobs, caches and reports, its **Settings** tab holds daily limits, and its **Self-host** tab holds a tick box for each debrid and Usenet service read through the AIOStreams proxy, and audio sync.
 
 ## AIOStreams
 

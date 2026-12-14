@@ -89,6 +89,7 @@ it('tells users that debrid files are read only through the AIOStreams proxy',()
 it('signs in self-hosters from ADMIN_USERNAME and ADMIN_PASSWORD',async()=>{
  const {envAdminAuth,AdminAuth}=await import('../src/admin-auth.js');
  expect(envAdminAuth({ADMIN_USERNAME:'admin',ADMIN_PASSWORD:'short'})).toBeUndefined();
+ expect(envAdminAuth({ADMIN_USERNAME:'admin',ADMIN_PASSWORD:'sixsix'})).toBeDefined();
  expect(envAdminAuth({ADMIN_PASSWORD:'long enough password'})).toBeUndefined();
  const a=envAdminAuth({ADMIN_USERNAME:'admin',ADMIN_PASSWORD:'long enough password'})!,b=envAdminAuth({ADMIN_USERNAME:'admin',ADMIN_PASSWORD:'long enough password'})!;
  expect(new AdminAuth(false,a).enabled).toBe(true);
