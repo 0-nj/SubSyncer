@@ -531,13 +531,14 @@ export class VideoTimingService {
   private async readVoice(config:Config,hint:RequestExtras,type:string,id:string):Promise<VoiceTrack|null>{
     const started=Date.now(),deadline=started+10*60_000,maxBytes=Math.max(1,Number(process.env.VOICE_GENDER_MAX_GB)||8)*1024**3;
     const files=await this.files(config,hint,type,id,15000);
+    if(!files.length)console.log(JSON.stringify({event:'video_voice_failure',mediaId:id,code:'no_candidates'}));
     const origins=(config.streamAddons??[]).map(url=>new URL(url).origin);
     for(const file of files){
       if(Date.now()>=deadline)break;
       const reader=this.reader(file,origins,id,()=>'audio',deadline,maxBytes,10*60_000);
       try{
         const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
-        if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase())continue;
+        if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase()){console.log(JSON.stringify({event:'video_voice_failure',mediaId:id,source:file.source,code:'hash_mismatch'}));continue;}
         if(head.size>maxBytes){console.log(JSON.stringify({event:'video_voice_failure',mediaId:id,source:file.source,code:'read_budget',bytes:head.size}));return null;}
         const track=await sampleVoice(reader,head.url,head.size,deadline);
         console.log(JSON.stringify({event:track?'video_voice_ready':'video_voice_failure',mediaId:id,source:file.source,bytes:reader.bytesRead,elapsedMs:Date.now()-started,...(track?{frames:track.f0.length}:{code:'no_usable_tracks'})}));
