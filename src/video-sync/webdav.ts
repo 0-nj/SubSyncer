@@ -1,9 +1,10 @@
 import { sameName, NZB_FILE_RATIO, type VideoFile } from './sources.js';
 import type { RequestExtras } from '../types.js';
 import { TimingError } from './diagnostics.js';
+import { selfHostLocked } from '../runtime-settings.js';
 
 /**
- * AIOStreams' WebDAV share of its built-in Usenet library, for a server that runs next to its own AIOStreams.
+ * AIOStreams' WebDAV share of its built-in Usenet and torrent libraries, for a server that runs next to its own AIOStreams.
  * Set by the server owner only (AIOSTREAMS_WEBDAV_URL / _USER / _PASS), never by an install: the login reads the
  * whole library. Use an AIOStreams user with only the `webdav` permission
  * (AIOSTREAMS_AUTH_PERMISSIONS=subsyncer=webdav); an unlisted AIOStreams user is an admin.
@@ -14,6 +15,7 @@ export interface WebdavConfig {origin:string;basePath:string;auth:string}
 
 let cached:{key:string;value:WebdavConfig|undefined}|undefined;
 export function webdavConfig():WebdavConfig|undefined{
+  if(selfHostLocked())return undefined;
   const raw=process.env.AIOSTREAMS_WEBDAV_URL?.trim()??'',user=process.env.AIOSTREAMS_WEBDAV_USER?.trim()??'',pass=process.env.AIOSTREAMS_WEBDAV_PASS??'';
   const key=raw+'\n'+user+'\n'+pass;
   if(cached?.key===key)return cached.value;
@@ -84,22 +86,25 @@ export function releaseNamed(folder:string,filename:string):boolean{
   return sameName(folder,filename)||RELEASE_COPY.test(folder)&&sameName(folder.replace(RELEASE_COPY,''),filename);
 }
 
+/** AIOStreams' libraries on the share: its Usenet downloads and its own torrent engine's (not a debrid service's). */
+export const WEBDAV_LIBRARIES=['usenet','torrents'] as const;
 /**
- * The played file in the library: `<share>/usenet/content/[category/]<release>/…/<file>`. Release folders are ranked by
- * the played name; at most 3 are opened, two levels deep. A file of exactly the played name wins; otherwise a release
+ * The played file in the libraries: `<share>/{usenet,torrents}/content/[category/]<release>/…/<file>`. Release folders are
+ * ranked by the played name; at most 3 are opened, two levels deep. A file of exactly the played name wins; otherwise a release
  * folder of the played name with one video in it (the player can name the NZB rather than the file).
  */
 export async function findWebdavFile(hint:RequestExtras,options:{fetch?:typeof fetch;signal?:AbortSignal;config?:WebdavConfig}={}):Promise<VideoFile|undefined>{
   const config=options.config??webdavConfig(),filename=hint.filename;
   if(!config||!filename)return undefined;
   const fetcher=options.fetch??fetch,ls=(folder:string)=>list(folderUrl(folder),config,fetcher,options.signal);
-  const root=`${config.origin}${config.basePath}/usenet/content/`;
-  const top=await ls(root);
+  // Usenet first, as before; a torrents library that is missing or refused leaves the Usenet answer as it was.
+  const [usenet,...rest]=await Promise.all(WEBDAV_LIBRARIES.map((library,i)=>{const listing=ls(`${config.origin}${config.basePath}/${library}/content/`);return i?listing.catch(()=>[] as Entry[]):listing;}));
+  const top=[...usenet!,...rest.flat()];
   const direct=top.find(e=>!e.dir&&sameName(e.name,filename)&&sizeFits(e.size,hint));
   if(direct)return {url:direct.url,name:direct.name,size:direct.size,source:'aiostreams-webdav'};
   // Folders that do not look like the release are categories (AIOStreams' own, or the owner's): one level more.
   const releases=top.filter(e=>e.dir&&nameScore(e.name,filename)>=.5);
-  const categories=top.filter(e=>e.dir&&nameScore(e.name,filename)<.5).slice(0,8);
+  const categories=top.filter(e=>e.dir&&nameScore(e.name,filename)<.5).slice(0,8*WEBDAV_LIBRARIES.length);
   for(const listing of await Promise.all(categories.map(c=>ls(c.url).catch(()=>[] as Entry[]))))
     releases.push(...listing.filter(e=>e.dir&&nameScore(e.name,filename)>=.5));
   releases.sort((a,b)=>nameScore(b.name,filename)-nameScore(a.name,filename));

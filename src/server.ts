@@ -64,7 +64,7 @@ import { closeStorageIndexes } from './storage-index.js';
 import { loadConfig, type Config } from './config.js';
 import { applyUrlConfig, parseRoute } from './config-url.js';
 import { configureAssets } from './configure.js';
-import { audioOnly, homeServer } from './runtime-settings.js';
+import { audioOnly, homeServer, lockedSelfHostSettings, selfHostLocked } from './runtime-settings.js';
 import { ownerAvatarFile } from './site-shell.js';
 import { landingPage } from './landing.js';
 import { buildManifest } from './manifest.js';
@@ -1480,6 +1480,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   server.maxConnections=512;
   server.listen(config.port, config.host, () => {
     console.log(`SubSyncer listening on ${config.host}:${config.port}`);
+    const ignored=lockedSelfHostSettings();
+    if(selfHostLocked())console.log(JSON.stringify({event:'self_host_locked',...(ignored.length?{ignored}:{})}));
+    if(ignored.length)console.warn(`SELF_HOST_FEATURES=false: ignoring ${ignored.join(', ')}`);
   });
 }
 

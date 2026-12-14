@@ -20,6 +20,8 @@ export interface RuntimeSettings {
  selfHostOff:string[];
  /** Audio sync reads per video (MB) and per day (GB). */
  audioMaxMb:number;audioDailyGb:number;
+ /** SELF_HOST_FEATURES=false: home server, audio sync, audio-only, voice gender and WebDAV are off whatever else says (see selfHostLocked()). */
+ selfHostLocked:boolean;
 }
 const ranges={audioMaxMb:[50,4096],audioDailyGb:[1,1000],aiDailyLimit:[0,10000],syncDailyLimit:[0,10000],queueLimit:[1,200],searchTimeoutMs:[1000,30000],verifyTimeoutMs:[1000,30000]} as const;
 let saved:{path:string;at:number;value:Partial<RuntimeSettings>}|undefined;
@@ -46,8 +48,19 @@ export function dailyLimitDefault(name:keyof typeof DAILY_ENV):number{
 /** The one place daily allowances resolve: admin override, else environment default. 0 means unlimited. */
 export function effectiveDailyLimit(name:keyof typeof DAILY_ENV):number{return runtimeLimit(name,dailyLimitDefault(name));}
 export function runtimeSettings():RuntimeSettings{
- return {aiDailyLimit:effectiveDailyLimit('aiDailyLimit'),syncDailyLimit:effectiveDailyLimit('syncDailyLimit'),queueLimit:queueLimit(),searchTimeoutMs:runtimeLimit('searchTimeoutMs',20000),verifyTimeoutMs:runtimeLimit('verifyTimeoutMs',Number(process.env.VERIFY_TIMEOUT_MS)||2500),testingBypassEnabled:runtimeOverrides().testingBypassEnabled!==false,disabledUsers:runtimeOverrides().disabledUsers??[],audioSync:audioSync(),audioOnly:audioOnly(),homeServer:homeServer(),selfHostOff:selfHostOff(),audioMaxMb:audioMaxMb(),audioDailyGb:audioDailyGb()};
+ return {aiDailyLimit:effectiveDailyLimit('aiDailyLimit'),syncDailyLimit:effectiveDailyLimit('syncDailyLimit'),queueLimit:queueLimit(),searchTimeoutMs:runtimeLimit('searchTimeoutMs',20000),verifyTimeoutMs:runtimeLimit('verifyTimeoutMs',Number(process.env.VERIFY_TIMEOUT_MS)||2500),testingBypassEnabled:runtimeOverrides().testingBypassEnabled!==false,disabledUsers:runtimeOverrides().disabledUsers??[],audioSync:audioSync(),audioOnly:audioOnly(),homeServer:homeServer(),selfHostOff:selfHostOff(),audioMaxMb:audioMaxMb(),audioDailyGb:audioDailyGb(),selfHostLocked:selfHostLocked()};
 }
+/** The public addon sets SELF_HOST_FEATURES=false (2026-12-14). Self-host features are then off however the environment or
+ *  the admin's Self-host tab is set: one wrong tick must not have a public server read viewers' Real-Debrid/AllDebrid
+ *  files from its own address, or whole videos. Unset (the default) changes nothing. */
+export function selfHostLocked():boolean{return process.env.SELF_HOST_FEATURES?.trim().toLowerCase()==='false';}
+/** Self-host settings and environment variables that are set while selfHostLocked() makes them do nothing (for the startup log). */
+export function lockedSelfHostSettings():string[]{
+ if(!selfHostLocked())return [];
+ const saved=runtimeOverrides(),on=(name:string)=>process.env[name]?.trim().toLowerCase()==='true';
+ return [...(['homeServer','audioSync','audioOnly'] as const).filter(name=>saved[name]===true),...['HOME_SERVER','AUDIO_SYNC','AUDIO_ONLY','VOICE_GENDER'].filter(on),...(process.env.AIOSTREAMS_WEBDAV_URL?.trim()?['AIOSTREAMS_WEBDAV_URL']:[])];
+}
+const LOCKED_SETTINGS=new Set(['homeServer','audioSync','audioOnly']);
 /** Audio sync reads tens to hundreds of MB of a video with no subtitle track and runs a speech model on it, so it is
  *  for a self-hosted server with room for that. Off unless AUDIO_SYNC=true or the admin turns it on. */
 /** Test switch (AUDIO_ONLY or the admin Self-host tab): every video is timed by its audio, even one with a subtitle track;
@@ -56,18 +69,21 @@ export function runtimeSettings():RuntimeSettings{
  *  Real-Debrid or AllDebrid files with their own key keeps the account on one IP address. A VPS or the public addon
  *  must leave this off: there the AIOStreams proxy is the only way. Off unless HOME_SERVER=true or the admin turns it on. */
 export function homeServer():boolean{
+ if(selfHostLocked())return false;
  const saved=runtimeOverrides().homeServer;
  return typeof saved==='boolean'?saved:process.env.HOME_SERVER?.trim().toLowerCase()==='true';
 }
 export function audioOnly():boolean{
+ if(selfHostLocked())return false;
  const saved=runtimeOverrides().audioOnly;
  return typeof saved==='boolean'?saved:process.env.AUDIO_ONLY?.trim().toLowerCase()==='true';
 }
 /** Self-hosted servers only (2026-12-09): AI Arabic translation hears the video's whole audio once and tells the model
  *  whether each line's voice is low or high (video-sync/voice.ts). Reads the whole file, so off unless VOICE_GENDER=true;
  *  the public addon leaves it off. */
-export function voiceGender():boolean{return process.env.VOICE_GENDER?.trim().toLowerCase()==='true';}
+export function voiceGender():boolean{return !selfHostLocked()&&process.env.VOICE_GENDER?.trim().toLowerCase()==='true';}
 export function audioSync():boolean{
+ if(selfHostLocked())return false;
  const saved=runtimeOverrides().audioSync;
  return audioOnly()||(typeof saved==='boolean'?saved:process.env.AUDIO_SYNC?.trim().toLowerCase()==='true');
 }
@@ -100,6 +116,7 @@ export function saveRuntimeSettings(input:unknown):RuntimeSettings{
  // Removed 2026-12-03 (SubSyncer never opens a debrid file from its own address): dropped from saved settings.
  delete next.selfHostDebrid;
  for(const [name,value]of Object.entries(values)){
+  if(LOCKED_SETTINGS.has(name)&&selfHostLocked())throw Error('Self-host features are locked on this server (SELF_HOST_FEATURES=false)');
   if(name in ranges){const range=ranges[name as keyof typeof ranges];if(!Number.isInteger(value)||Number(value)<range[0]||Number(value)>range[1])throw Error(name+' must be between '+range[0]+' and '+range[1]);next[name]=value;}
   else if(name==='homeServer'){if(typeof value!=='boolean')throw Error('Choose whether this is a home server');next[name]=value;}
   else if(name==='audioSync'){if(typeof value!=='boolean')throw Error('Choose whether audio sync is enabled');next[name]=value;}

@@ -48,10 +48,12 @@
    const st=snapshot.settings,services=snapshot.selfHostServices||[],off=new Set(st.selfHostOff||[]);
    const form=el('form',undefined,'admin-settings admin-self-host');
    const box=(name,label,checked)=>{const row=el('label',undefined,'admin-checkbox'),input=el('input');input.type='checkbox';input.name=name;input.checked=checked;row.append(input,el('span',t(label)));return {row,input};};
-   form.append(el('p',t('Features for a server you run yourself, on the same internet connection (same IP address) as the people who watch.'),'hint'));
-   form.append(el('h3',t('Home server')));
+   const locked=st.selfHostLocked===true;
+   if(locked)form.append(el('p',t('Self-host features are locked on this server (SELF_HOST_FEATURES=false): home server, sync by audio, voice gender and the AIOStreams WebDAV library stay off. Only the AIOStreams proxy services below can be changed.'),'hint'));
+   else form.append(el('p',t('Features for a server you run yourself, on the same internet connection (same IP address) as the people who watch.'),'hint'));
    const home=box('homeServer','This server runs at home, on the same internet connection as the people who watch',st.homeServer===true);
-   form.append(home.row,el('p',t('Setup then offers VPS or Home for Real-Debrid and AllDebrid. Home reads the video with the viewer\'s own key: the account stays on one IP address only because this server shares their connection. Leave this off on a VPS or a public server.'),'hint'));
+   if(!locked){form.append(el('h3',t('Home server')));
+   form.append(home.row,el('p',t('Setup then offers VPS or Home for Real-Debrid and AllDebrid. Home reads the video with the viewer\'s own key: the account stays on one IP address only because this server shares their connection. Leave this off on a VPS or a public server.'),'hint'));}
    form.append(el('h3',t('Debrid and Usenet through the AIOStreams proxy')));
    form.append(el('p',t('When an install\'s AIOStreams proxies its streams, SubSyncer reads the cached file you play through that proxy, so each service sees one IP address: AIOStreams\'. Links that are not proxied are never opened. Untick a service to never read it.'),'hint'));
    const picks=[];
@@ -62,19 +64,20 @@
    const all=el('div',undefined,'admin-row-actions admin-services-actions');
    const tick=(value)=>{const n=el('button',t(value?'Tick all':'Untick all'));n.type='button';n.onclick=()=>{for(const p of picks)p.checked=value;};return n;};
    all.append(tick(true),tick(false));form.append(all);
-   form.append(el('h3',t('Sync by audio')));
    const audio=box('audioSync','Time subtitles by the voices in videos with no subtitle track',st.audioSync===true);
-   form.append(audio.row,el('p',t('Reads short audio windows of the video (often 100–500 MB) and runs a speech model on this server. The subtitle list answers first; the timing is ready a minute or two later.'),'hint'));
+   const audioPart=el('div');if(!locked)form.append(audioPart);
+   audioPart.append(el('h3',t('Sync by audio')));
+   audioPart.append(audio.row,el('p',t('Reads short audio windows of the video (often 100–500 MB) and runs a speech model on this server. The subtitle list answers first; the timing is ready a minute or two later.'),'hint'));
    const only=box('audioOnly','Test: time every video by audio only',st.audioOnly===true);
-   form.append(only.row,el('p',t('Ignores the subtitle tracks inside videos, timings already read from them, English reference subtitles and shared corrections, so every result comes from the audio. Turns audio sync on. For testing only.'),'hint'));
+   audioPart.append(only.row,el('p',t('Ignores the subtitle tracks inside videos, timings already read from them, English reference subtitles and shared corrections, so every result comes from the audio. Turns audio sync on. For testing only.'),'hint'));
    const onlySync=()=>{audio.input.disabled=only.input.checked;if(only.input.checked)audio.input.checked=true;};only.input.addEventListener('change',onlySync);onlySync();
    const limits=[['audioMaxMb','Most audio read per video (MB)',50,4096],['audioDailyGb','Most audio read per day, all videos (GB)',1,1000]];
-   for(const [name,label,min,max]of limits){const row=el('label',t(label)),input=el('input');input.name=name;input.type='number';input.required=true;input.min=min;input.max=max;input.value=st[name];row.append(input,el('small',min+'–'+max));form.append(row);}
+   for(const [name,label,min,max]of limits){const row=el('label',t(label)),input=el('input');input.name=name;input.type='number';input.required=true;input.min=min;input.max=max;input.value=st[name];row.append(input,el('small',min+'–'+max));audioPart.append(row);}
    const save=el('button',t(settingsSaved?'Saved':'Save'),'primary');save.type='submit';save.disabled=settingsSaving;form.append(save);
    form.onsubmit=async event=>{event.preventDefault();if(settingsSaving)return;settingsSaving=true;clearTimeout(settingsSavedTimer);settingsSaved=false;save.textContent=t('Save');save.disabled=true;
-    try{const data={};if(home.input.checked!==(st.homeServer===true))data.homeServer=home.input.checked;if(audio.input.checked!==(st.audioSync===true))data.audioSync=audio.input.checked;if(only.input.checked!==(st.audioOnly===true))data.audioOnly=only.input.checked;
+    try{const data={};if(!locked){if(home.input.checked!==(st.homeServer===true))data.homeServer=home.input.checked;if(audio.input.checked!==(st.audioSync===true))data.audioSync=audio.input.checked;if(only.input.checked!==(st.audioOnly===true))data.audioOnly=only.input.checked;}
      const nextOff=picks.filter(p=>!p.checked).map(p=>p.value);if(JSON.stringify(nextOff)!==JSON.stringify([...off]))data.selfHostOff=nextOff;
-     for(const [name]of limits){const value=Number(form.elements[name].value);if(value!==st[name])data[name]=value;}
+     if(!locked)for(const [name]of limits){const value=Number(form.elements[name].value);if(value!==st[name])data[name]=value;}
      await action('settings',data);showSettingsSaved();}
     catch(e){clearTimeout(settingsSavedTimer);settingsSaved=false;status(e.message,true);}
     finally{settingsSaving=false;const currentSave=settingsSaveButton();if(currentSave){currentSave.disabled=false;currentSave.textContent=t(settingsSaved?'Saved':'Save');}save.disabled=false;}};

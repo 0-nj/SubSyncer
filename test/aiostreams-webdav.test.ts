@@ -90,6 +90,24 @@ describe('the library lookup',()=>{
   expect(releaseNamed(`${release}-8002`,name)).toBe(false);
   expect(releaseNamed(`${release}-zzzzzzzz`,name)).toBe(false);
  });
+ it('finds a file in the torrents library (AIOStreams\' own torrent engine) the same way',async()=>{
+  const tname='Arrival.2016.1080p.BluRay.x264-SPARKS.mkv',tfolder=enc('/webdav/torrents/content/'+tname.replace(/\.mkv$/,''))+'/';
+  const seen:string[]=[];
+  const torrents=(async(url:string|URL|Request,init?:RequestInit)=>{
+   const path=new URL(String(url)).pathname;seen.push(path);
+   if(path==='/webdav/torrents/content/')return new Response(ms(entry(path,true),entry(tfolder,true)),{status:207});
+   if(path===tfolder)return new Response(ms(entry(tfolder,true),entry(tfolder+enc(tname),false,9_000_000_000)),{status:207});
+   return dav(url,init);
+  }) as typeof fetch;
+  const file=await findWebdavFile({filename:tname,videoSize:9_000_000_000},{fetch:torrents,config});
+  expect(file).toMatchObject({name:tname,size:9_000_000_000,source:'aiostreams-webdav'});
+  expect(file!.url).toBe(BASE+tfolder.replace('/webdav','')+enc(tname));
+  expect(seen).toContain('/webdav/usenet/content/');
+ });
+ it('still finds a Usenet file when the torrents library is refused',async()=>{
+  const half=(async(url:string|URL|Request,init?:RequestInit)=>new URL(String(url)).pathname.startsWith('/webdav/torrents/')?new Response('',{status:500}):dav(url,init)) as typeof fetch;
+  expect(await findWebdavFile({filename:name,videoSize:75_000_000_000},{fetch:half,config})).toMatchObject({name,source:'aiostreams-webdav'});
+ });
  it('finds nothing for another title',async()=>{
   expect(await findWebdavFile({filename:'Blade.Runner.2049.2017.2160p.REMUX.mkv'},{fetch:dav,config})).toBeUndefined();
   expect(nameScore('movies',name)).toBe(0);
