@@ -6,7 +6,7 @@
 
 <p align="center"><b>ترجمات تناسب الفيديو الذي تشغّله.</b></p>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="#env">.env</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="https://subsyncer.wixct.cc">النسخة العامة</a></p>
 
 <p align="center">
   <img src="docs/images/setup.jpg" alt="صفحة الإعداد: اربط مصادر الترجمة" width="49%">

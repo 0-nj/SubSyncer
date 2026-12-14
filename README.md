@@ -6,7 +6,7 @@
 
 <p align="center"><b>Subtitles that fit the video you play.</b></p>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="#env">.env</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ar.md">العربية</a> · <a href="https://subsyncer.wixct.cc">Public instance</a></p>
 
 <p align="center">
   <img src="docs/images/setup.jpg" alt="Setup page: connect your subtitle sources" width="49%">
