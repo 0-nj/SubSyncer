@@ -108,25 +108,30 @@ docker compose pull && docker compose up -d
 
 المفاتيح وكلمات المرور سرّية: اجعل ‎`.env`‎ مقروءًا لك وحدك (‎`chmod 600 .env`‎). بعد أي تعديل شغّل ‎`docker compose up -d`‎.
 
-**WebDAV في خطوتين.** في ملف ‎`.env`‎ الخاص بـ AIOStreams، أضف بعد حسابك مستخدمًا لا يُسمح له إلا بـ WebDAV، ثم أعد تشغيل AIOStreams:
+**WebDAV في خطوتين.** اصنع أولًا كلمة مرور طويلة، مثلًا بالأمر ‎`openssl rand -hex 24`‎.
+
+1. في ملف ‎`.env`‎ الخاص بـ AIOStreams، أبقِ حساب المدير أولًا وأضف بعده مستخدمًا ثانيًا، ‎`subsyncer`‎، لا يُسمح له إلا بـ WebDAV. ثم أعد تشغيل AIOStreams.
 
 </div>
 
 ```env
-AIOSTREAMS_AUTH=you:<your password>,subsyncer:<password 1>
+# AIOStreams .env
+BASE_URL=https://aiostreams.example.com
+AIOSTREAMS_AUTH=admin:MyAdminPassword,subsyncer:3f9c1e7a5b2d8f4e6a0c9b1d7e3f5a2c8b4d6e0f1a3c5e7b
 AIOSTREAMS_AUTH_PERMISSIONS=subsyncer=webdav
 ```
 
 <div dir="rtl">
 
-ثم في ملف ‎`.env`‎ الخاص بـ SubSyncer:
+2. في ملف ‎`.env`‎ الخاص بـ SubSyncer ضع المستخدم نفسه وكلمة المرور نفسها، ثم أعد تشغيل SubSyncer (‎`docker compose up -d`‎).
 
 </div>
 
 ```env
+# SubSyncer .env
 AIOSTREAMS_WEBDAV_URL=http://aiostreams:3000/webdav
 AIOSTREAMS_WEBDAV_USER=subsyncer
-AIOSTREAMS_WEBDAV_PASS=<password 1>
+AIOSTREAMS_WEBDAV_PASS=3f9c1e7a5b2d8f4e6a0c9b1d7e3f5a2c8b4d6e0f1a3c5e7b
 ```
 
 <div dir="rtl">
