@@ -51,3 +51,23 @@ it('an AI-flagged line scores 2 and needs one more sign to be removed; sound tag
   expect(adScore('Zorblax Team', { edge: true }).score).toBe(3);
   expect(adMemory().aiFlagged('[door slams]')).toBe(false);
 });
+
+it('a "skip:sdh" or "PLACEHOLDER" written as text never reaches the file; dialogue answered so is repaired', async () => {
+  const cacheDir = await mkdtemp(join(tmpdir(), 'subsyncer-ai-ad-')); dirs.push(cacheDir);
+  let calls = 0;
+  const fetcher = vi.fn<typeof fetch>(async () => (++calls === 1
+    ? answer([{ id: 1, text: 'skip:sdh' }, { id: 2, text: 'skip' }, { id: 3, text: 'PLACEHOLDER' }, { id: 4, text: 'وداعا\nskip: sdh' }])
+    : answer([{ id: 3, text: 'أين هو الآن يا صديقي؟' }])));
+  const request: AITranslateRequest = { subtitle: srt('[door slams]', 'Subtitles by Zorblax', 'where is he now, my friend?', 'Goodbye'), config, scope: 'a', metadata: { title: 'X', mediaId: 'tt1', mediaType: 'movie', release: 'WEB', source: 'subdl' } };
+  const artifact = await new AITranslationService({ cacheDir, fetch: fetcher }).translate(request);
+  expect(parseAISubtitles(artifact.srt).map(c => c.text)).toEqual(['أين هو الآن يا صديقي؟', 'وداعا']);
+  expect(calls).toBe(2);
+  expect(adMemory().aiFlagged('Subtitles by Zorblax')).toBe(true);
+});
+
+it('marker lines left in older files are removed; said "Skip." / "Skip!" stays', async () => {
+  const { aiMarkerLine } = await import('../src/shift/ai-markers.js');
+  for (const line of ['skip', 'skip:sdh', 'skip: sdh', 'SKIP: AD', '{"skip":"sdh"}', '[skip]', 'PLACEHOLDER', '‫skip:sdh', '<i>skip</i>']) expect(aiMarkerLine(line), line).toBe(true);
+  for (const line of ['Skip.', 'Skip!', 'Skip', 'skip it', 'Skip: the dog', 'advertisement']) expect(aiMarkerLine(line), line).toBe(false);
+  expect(adScore('skip:sdh', { edge: false })).toMatchObject({ score: 3, reasons: ['ai-marker'] });
+});

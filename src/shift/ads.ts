@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import { isAssContent } from './timestamps.js';
 import { adMemory } from './ad-memory.js';
+import { aiMarkerLine } from './ai-markers.js';
 
 /** First words after "by" / "ترجمة" that make a sentence, not a name ("Synced by tomorrow", "Ripped by a bear",
  *  "Subtitles by default", "ترجمة هذه الرسالة صعبة"). Text after plainText() (no diacritics, أإآ → ا). */
@@ -774,6 +775,8 @@ interface ScoreContext {edge:boolean;script?:string}
 export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:string[];learned:boolean} {
   const plain=plainText(line),reasons:string[]=[];let score=0;
   if(!plain)return {score:0,reasons,learned:false};
+  // An AI translator's "skip:sdh" or "PLACEHOLDER" left in a file (older shared translations): never dialogue.
+  if(aiMarkerLine(line))return {score:SCORE_REMOVE,reasons:['ai-marker'],learned:false};
   // The admin's own call (Ads tab) beats every sign below.
   const decision=adMemory().decision(line);
   if(decision==='allow')return {score:0,reasons:['allowed'],learned:false};

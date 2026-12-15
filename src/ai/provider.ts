@@ -5,6 +5,7 @@ import { geminiKeys, geminiModelChain, markGeminiModelGone } from '../ai-models.
 import type { AIConfig } from './types.js';
 import type { AICue } from './subtitles.js';
 import { adMemory } from '../shift/ad-memory.js';
+import { aiMarkerKind, aiMarkerLine } from '../shift/ai-markers.js';
 import { compatibleFetch, compatibleParamFix, localAIAllowed, normalizeCompatibleBaseUrl, openAIReasoningModel, type CompatibleFix } from '../ai-compatible.js';
 
 export const AI_PROMPT_VERSION = 'subsyncer-dialogue-only-json-v9-polite-you';
@@ -265,10 +266,19 @@ function validateOutput(text: string, cues: AICue[], notes: OutputNotes = {}, al
     if (typeof row.g === 'string' && row.g.length <= 8) notes.genders?.set(row.id, row.g);
     // A model may keep an arrow from the source line ("Go left --> right"); '-->' would break the cue timing line,
     // and refusing it made every retry of that batch fail the same way (and bill again). Swap it for a plain arrow.
-    const translated = dropCopiedSpeakers(cues.find(cue => cue.id === row.id)!.text, row.text.replace(/\r\n?/g, '\n').replace(/-->/g, '→').trim()).trim();
-    const ad = row.skip === 'ad' && aiAdCandidate(cues.find(cue => cue.id === row.id)!.text);
-    const skipped = (row.skip === 'sdh' && !plainSentenceCue(cues.find(cue => cue.id === row.id)!.text)) || ad;
-    if ((row.skip !== undefined && !skipped) || (skipped && translated !== '') || (!translated && !skipped)) {
+    const source = cues.find(cue => cue.id === row.id)!.text;
+    const raw = row.text.replace(/\r\n?/g, '\n').replace(/-->/g, '→').trim();
+    // The marker written as text ("skip:sdh", "skip", "PLACEHOLDER") instead of the skip field: the lines go, and an
+    // answer left empty counts as the skip it names; an unnamed one as SDH for a sound-only cue, else as an ad.
+    // Whatever the skip, the checks below still apply, so dialogue answered this way goes back for repair.
+    const lines = raw.split('\n'), kept = lines.filter((line: string) => !aiMarkerLine(line));
+    let skip: unknown = row.skip;
+    if (kept.length < lines.length && !kept.join('').trim() && skip === undefined)
+      skip = aiMarkerKind(raw) ?? (sdhOnlyCue(source) ? 'sdh' : aiAdCandidate(source) && !plainSentenceCue(source) ? 'ad' : 'invalid');
+    const translated = dropCopiedSpeakers(source, kept.join('\n').trim()).trim();
+    const ad = skip === 'ad' && aiAdCandidate(source);
+    const skipped = (skip === 'sdh' && !plainSentenceCue(source)) || ad;
+    if ((skip !== undefined && !skipped) || (skipped && translated !== '') || (!translated && !skipped)) {
       invalidOmissions.push(row.id);
       if (!translated) blank.push(row.id);
       continue;
@@ -571,11 +581,12 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
         if (misplaced.length) console.log(JSON.stringify({ event: 'ai_misplaced_cues', provider: config.provider, model, cues: misplaced.length, repair: repairingOmissions || repairingLeftovers || repairingQuality }));
         // a quality repair's own "g" is judged with its answer below; other answers' "g" is kept for the quality pass
         if (!repairingQuality) for (const [id, g] of genders) acceptedGender.set(id, g);
-      }
-      // Lines the model called ads teach the shared ad memory (shift/ad-memory.ts); quality repairs never blank a line.
-      if (ads.size && !repairingQuality) {
-        for (const cue of activeCues) if (ads.has(cue.id)) adMemory().aiAd(cue.text);
-        console.log(JSON.stringify({ event: 'ai_ad_lines', target: config.targetLanguage, cues: ads.size }));
+        // Lines the model called ads teach the shared ad memory (shift/ad-memory.ts); quality repairs never blank a line.
+        // Also when other cues of this answer go back for repair: the ad answers themselves were accepted.
+        if (ads.size && !repairingQuality) {
+          for (const cue of activeCues) if (ads.has(cue.id)) adMemory().aiAd(cue.text);
+          console.log(JSON.stringify({ event: 'ai_ad_lines', target: config.targetLanguage, cues: ads.size }));
+        }
       }
       // A leftover repair may improve a line but never blank it: a spoken line kept in the source language beats a lost one.
       let improved = 0;

@@ -19,12 +19,39 @@ describe('publicRejection', () => {
   });
   it.each([
     ['تابعونا على تيليجرام', 'promotion'],
-    ['زوروا www.example.com', 'url'],
-    ['راسلنا على name@example.com', 'email'],
-    ['حساب @subsmaker للمزيد', 'handle'],
-    ['اتصل ٠٥٥١٢٣٤٥٦٧', 'phone'],
-  ] as const)('rejects "%s" (%s)', (line, reason) => {
+    ['اشتركوا في قناتنا: www.example.com', 'promotion'],
+    ['للتواصل واتساب ٠٥٥١٢٣٤٥٦٧', 'promotion'],
+    ['زوروا www.example.com', 'promotion'],
+    ['تابعونا على name@example.com', 'promotion'],
+    ['الترجمة والمراجعة بواسطة n١٧t٠١ / www.addic7ed.com', 'credit'],
+    ['ترجمة: نزار عز الدين', 'credit'],
+    ['انضموا إلينا للحصول على ترجمات مجانية لأنمي صيني', 'credit'],
+    ['Subtitles by someone', 'credit'],
+  ] as const)('rejects the ad "%s" (%s)', (line, reason) => {
     expect(check(['مرحبًا.', line, 'إلى البيت.'])).toBe(reason);
+  });
+  it('rejects a bare @handle at either end of the file (a credit)', () => {
+    expect(check(['laxoro / @soullandsh27', 'إلى أين أنت ذاهب؟', 'إلى البيت.'])).toBe('handle');
+  });
+  // Lines from real files the old filter kept private (2026-12-15): story, not ads.
+  const many = (line: string) => Array.from({ length: 9 }, (_, i) => i === 4 ? line : 'مرحبا بك في البيت يا صديقي');
+  const longSource = (n: number) => parseAISubtitles(srt(Array.from({ length: n }, () => 'Hello there.')));
+  it.each([
+    'نحن لا نغزو أفغانستان.',
+    'الحلقة القادمة: "سنابل القمح".',
+    'أرأيت صفحتها على إنستغرام؟',
+    'تبا، ألا يمكننا استخدام واتساب إذن؟',
+    'تابعونا الأسبوع القادم أيضا!',
+    'حسنا، إنه ٠٧٠٠-٩٠٠-٩١٧.',
+    'على BlackVoices@gmail.com.',
+    'حسابي على تويتر هو @LA...',
+    'لقد نفدت نسخه على موقع Amazon.com.',
+    'لا، لا. انضم إلينا.',
+    'هذه كيم يو جين من شركة "كوريا للتأمين".إليك الترجمة:',
+    'بابو، هل يمكنك جعله يترجمها؟',
+    'نحن نجمع التبرعات حاليا. نشكركم على دعمكم\nللتواصل: مستشار فريق الكرة الطائرة للفتيان، تاكيدا',
+  ])('keeps the story line "%s" public', line => {
+    expect(publicRejection(srt(many(line)), longSource(9), 'ar')).toBeUndefined();
   });
   it('rejects a result that is mostly not Arabic', () => {
     expect(check(['Hello there.', 'Where are you going?', 'إلى البيت.'])).toBe('not_arabic');
