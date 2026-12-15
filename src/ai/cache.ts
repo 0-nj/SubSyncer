@@ -155,6 +155,14 @@ export class AIArtifactCache {
  publicOwnerCount(ownerHash:string,mediaId:string):number{
   return Number(this.db.prepare('SELECT COUNT(*) AS n FROM public_owners p JOIN artifacts a ON a.key=p.key WHERE p.ownerHash=? AND p.mediaId=? AND a.public=1 AND a.createdAt>?').get(ownerHash,mediaId,this.cutoff())!.n);
  }
+ /** Whether this exact subtitle text is already kept for the movie or episode (any owner, public or not). */
+ hasContent(contentHash:string,mediaId:string):boolean{
+  return !!this.db.prepare('SELECT 1 FROM artifacts WHERE contentHash=? AND mediaId=? AND createdAt>?').get(contentHash,mediaId,this.cutoff());
+ }
+ /** Private files one owner (scope) keeps for one movie or episode: files shared by another server waiting for review. */
+ privateOwnerCount(scopeHash:string,mediaId:string):number{
+  return Number(this.db.prepare('SELECT COUNT(*) AS n FROM artifacts WHERE scopeHash=? AND mediaId=? AND public=0 AND createdAt>?').get(scopeHash,mediaId,this.cutoff())!.n);
+ }
  report(id:string,reporterHash:string):{reports:number;hidden:boolean}{
   if(!/^[\w-]{32}$/.test(id)||!/^[a-f0-9]{64}$/.test(reporterHash))throw Error('Invalid report');
   const before=this.reportStatus(id);

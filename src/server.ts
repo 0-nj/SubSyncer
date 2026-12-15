@@ -64,7 +64,7 @@ import { closeStorageIndexes } from './storage-index.js';
 import { loadConfig, type Config } from './config.js';
 import { applyUrlConfig, parseRoute } from './config-url.js';
 import { configureAssets } from './configure.js';
-import { audioOnly, homeServer, lockedSelfHostSettings, selfHostLocked } from './runtime-settings.js';
+import { adminStateDir, audioOnly, homeServer, lockedSelfHostSettings, selfHostLocked } from './runtime-settings.js';
 import { aioPlayedFile } from './video-sync/aio-logs.js';
 import { ownerAvatarFile } from './site-shell.js';
 import { landingPage } from './landing.js';
@@ -90,6 +90,7 @@ import { downloadSubdl, searchSubdl } from './upstream/subdl.js';
 import type { RequestExtras } from './types.js';
 import { adMemory, openAdMemory } from './shift/ad-memory.js';
 import { parseRelease } from './parse/release.js';
+import { AIShareReceiver, AIShareSender } from './ai/share.js';
 
 /** Parse Stremio's extras segment (videoHash, videoSize, filename); every field is optional. */
 export function parseExtras(segment: string | undefined): RequestExtras {
@@ -246,7 +247,14 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
   const requests=new SubtitleRequests(join(process.env.CONFIG_DIR??'./data/configs','..','subtitle-requests'));
   const workflow=new MediaWorkflow(base,providers,ai,workflowResolve,{syncLibrary,recent,readLocal,wyzieFallback});
   const requestIdentity=new ClientRequestIdentity();
-  const admin=new AdminHTTP(base,{support:diagnostics,auth:new AdminAuth(base.publicUrl.startsWith('https:'),undefined,requestIdentity),users,ai,syncLibrary,telemetry,requests,invalidateSync:key=>workflow.adminInvalidateSync(key),invalidateSyncBody:body=>workflow.adminInvalidateSyncBody(body),websiteSyncs:()=>workflow.adminSyncRows(),removeWebsiteSync:id=>workflow.adminRemoveSync(id)});
+  // AI subtitle sharing (ai/share.ts): a self-hosted server sends its new public files to the hub and reads the hub's back;
+  // the hub (AI_SHARE_RECEIVE=true) takes them in. Both stay idle unless switched on.
+  const shareDir=adminStateDir()?join(adminStateDir()!,'ai-share'):undefined;
+  const shareTarget=typeof ai.shareTarget==='function'?ai.shareTarget():undefined;
+  const shareSender=shareTarget?new AIShareSender(shareTarget,{dir:shareDir,version:JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version}).start():undefined;
+  const shareReceiver=shareTarget?new AIShareReceiver(shareTarget,{dir:shareDir}):undefined;
+  if(shareSender){ai.setArtifactListener(a=>{shareSender.enqueue(a);});ai.setShareReadBack((mediaId,type,language)=>shareSender.readBack(mediaId,type,language));}
+  const admin=new AdminHTTP(base,{share:shareSender&&shareReceiver?{sender:shareSender,receiver:shareReceiver}:undefined,support:diagnostics,auth:new AdminAuth(base.publicUrl.startsWith('https:'),undefined,requestIdentity),users,ai,syncLibrary,telemetry,requests,invalidateSync:key=>workflow.adminInvalidateSync(key),invalidateSyncBody:body=>workflow.adminInvalidateSyncBody(body),websiteSyncs:()=>workflow.adminSyncRows(),removeWebsiteSync:id=>workflow.adminRemoveSync(id)});
   const touched=new Map<string,number>();
   const requestLimits=new RequestRateLimits();
   const validations = new Map<string, { fingerprint:string; expires:number }>();
@@ -367,6 +375,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
     if(await admin.handle(req,res,url))return;
     for(const [name,value] of Object.entries(SECURITY_HEADERS))res.setHeader(name,value);
     const ip=await requestIdentity.address(req);
+    if(shareReceiver&&await shareReceiver.handle(req,res,url,rateSubject(ip)))return;
     const internal=isLoopback(req.socket?.remoteAddress??'')&&req.headers[INTERNAL_LOOPBACK_HEADER]===INTERNAL_LOOPBACK_TOKEN;
     // A player opening a listed subtitle: counted per movie/episode as a pick (no-details-priors.ts).
     if(req.method==='GET'&&!internal)try{noDetails.opened(pathname);}catch{console.warn(JSON.stringify({event:'no_details_pick_failed'}));}

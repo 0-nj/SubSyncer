@@ -7,7 +7,7 @@ import { WorkLimiter } from '../work-limit.js';
 import { AIArtifactCache, type AICacheOptions } from './cache.js';
 import { AI_PROMPT_VERSION, AIOmissionError, AITimeoutError, AITruncatedError, estimateOutputTokens, soundOnlyCue, translateBatch, validateAIConfig, type AIProviderOptions } from './provider.js';
 import { publicRejection } from './public-filter.js';
-import { parseAISubtitles, renderAISrt, sha256, timingHash, type AICue } from './subtitles.js';
+import { MAX_SUBTITLE_BYTES, parseAISubtitles, renderAISrt, sha256, timingHash, type AICue } from './subtitles.js';
 import type { AIArtifact, AIConfig, AILatestPage, AILatestQuery, AIMetadata, AITranslateRequest } from './types.js';
 import { balanceLines, persianLetters } from './arabic-qa.js';
 import { learnNames, nameWords, namesIn, showOf, ShowNames } from './names.js';
@@ -27,6 +27,9 @@ const finishLine = (config: AIConfig, text: string) => /^ar(?:-|$)/i.test(config
 const finishCue = (config: AIConfig, source: AICue, text: string) => soundOnlyCue(source.text) ? '' : finishLine(config, text);
 export type { AIArtifact, AIConfig, AITranslateRequest, AILatestPage, AILatestQuery, AIMetadata, AIProvider } from './types.js';
 
+/** What another SubSyncer server sends for one AI subtitle (ai/share.ts): no keys, no installation, no address. */
+export interface SharedSubtitleInput { srt: string; provider: string; model: string; sourceLanguage: string; targetLanguage: string; metadata?: AIMetadata }
+export class SharedSubtitleRejected extends Error { constructor(readonly reason: string) { super('Shared subtitle rejected: ' + reason); this.name = 'SharedSubtitleRejected'; } }
 export interface AIServiceOptions extends AICacheOptions, AIProviderOptions {
   /** Pass 0 show card (show-card.ts): made only when the install turned it on (AIConfig.showCard, off by default);
    *  false here turns it off for every job. */
@@ -321,6 +324,36 @@ export class AITranslationService {
     const artifact = await this.cache.publish(id, sha256(PUBLIC_SCOPE));
     if (!artifact) throw Error('Cached subtitle not found');
     return artifact;
+  }
+  /**
+   * A finished AI subtitle another SubSyncer server sent (ai/share.ts). Checked like a local result: it must parse, pass the
+   * public content filter, and stay under the per-owner cap for the movie or episode. Kept private (waiting in the admin's
+   * Uploads tab) unless `publish`; marked metadata.source 'network'. `owner` names the sending server (or the hub, for a
+   * file read back from it), never an installation. Throws SharedSubtitleRejected with a short reason.
+   */
+  async importShared(input: SharedSubtitleInput, owner: string, publish: boolean): Promise<AIArtifact> {
+    const reject = (reason: string) => { throw new SharedSubtitleRejected(reason); };
+    if (typeof input?.srt !== 'string' || !input.srt || Buffer.byteLength(input.srt) > MAX_SUBTITLE_BYTES) reject('size');
+    if (input.provider !== 'gemini' && input.provider !== 'openrouter') reject('provider');
+    if (typeof input.model !== 'string' || !/^[\w.:/@+-]{1,120}$/.test(input.model)) reject('model');
+    const language = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(input.targetLanguage) ? input.targetLanguage : reject('language');
+    const sourceLanguage = input.sourceLanguage === 'auto' || /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(input.sourceLanguage) ? input.sourceLanguage : 'auto';
+    const meta = metadata({ ...input.metadata, source: 'network' }, []);
+    const mediaId = meta.mediaId ?? '', type = meta.mediaType;
+    if (!type || !(type === 'series' ? /^tt\d+:\d+:\d+$/ : /^tt\d+$/).test(mediaId)) reject('media');
+    let cues: AICue[] = [];
+    try { cues = parseAISubtitles(normalizeSubtitle(input.srt)); } catch { reject('parse'); }
+    const srt = renderAISrt(cues);
+    const rejected = publicRejection(srt, cues, language as string);
+    if (rejected) reject(rejected);
+    const contentHash = sha256(srt), ownerHash = sha256('ai-share:' + owner);
+    if (this.cache.hasContent(contentHash, mediaId)) reject('duplicate');
+    if (this.cache.publicOwnerCount(ownerHash, mediaId) + this.cache.privateOwnerCount(ownerHash, mediaId) >= PUBLIC_ARTIFACTS_PER_OWNER_MEDIA) reject('owner_cap');
+    const artifact: AIArtifact = { id: randomBytes(24).toString('base64url'), key: sha256(JSON.stringify({ network: contentHash, mediaId, language })), srt, createdAt: (this.options.now ?? Date.now)(),
+      provider: input.provider as 'gemini' | 'openrouter', model: input.model, sourceLanguage: sourceLanguage as string, targetLanguage: language as string, public: false, metadata: meta,
+      cueCount: cues.length, contentHash, timingHash: timingHash(cues), scopeHash: ownerHash, cacheHit: false };
+    await this.cache.put(artifact);
+    return publish ? (await this.cache.publish(artifact.id, sha256(PUBLIC_SCOPE))) ?? artifact : artifact;
   }
   lookup(id: string): Promise<AIArtifact | null> { const kept = this.dialectGet(a => a.id === id); return kept ? Promise.resolve(kept) : this.cache.lookup(id); }
   publicRevision(): number { return this.cache.publicRevision(); }

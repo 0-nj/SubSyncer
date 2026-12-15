@@ -237,9 +237,15 @@ export class AISubtitleHTTP {
    *  round-robin), so one install's bulk queue cannot hold every slot; a viewer's pick goes before queued bulk loads. */
   private searchWork = new FairLimiter(2, 1, 400);
   private extractionWork = new FairLimiter(1, 1, 200);
-  private artifactListener?: (artifact:AIArtifact)=>void;
+  private artifactListeners: Array<(artifact:AIArtifact)=>void> = [];
+  /** Sharing servers: the hub's reviewed files for a title, read before its rows are listed (ai/share.ts). */
+  private shareReadBack?: (mediaId:string,mediaType:'movie'|'series',language:string)=>Promise<number>;
   /** Notified after a job publishes a shared artifact (request-board reconciliation). */
-  setArtifactListener(listener:(artifact:AIArtifact)=>void){this.artifactListener=listener;}
+  /** Called for each new public result (cache hits excluded); every listener added is called. */
+  setArtifactListener(listener:(artifact:AIArtifact)=>void){this.artifactListeners.push(listener);}
+  setShareReadBack(read:(mediaId:string,mediaType:'movie'|'series',language:string)=>Promise<number>){this.shareReadBack=read;}
+  /** The cache calls AI sharing needs (ai/share.ts). */
+  shareTarget(){const service=()=>this.service();return {lookup:(id:string)=>service().lookup(id),importShared:(...args:Parameters<AITranslationService['importShared']>)=>service().importShared(...args),publicForMedia:(mediaId:string,mediaType:'movie'|'series',language?:string)=>service().publicForMedia(mediaId,mediaType,language)};}
   private budget:DailyBudget;
   /** The server's built-in OpenRouter key: new translations a day per install and per address (see builtinDailyLimit). */
   private builtinBudget:DailyBudget;
@@ -388,6 +394,8 @@ export class AISubtitleHTTP {
         source: 'SubSyncer AI', origin: 'builtin', machineTranslated: true, sharedAi: true, aiProvider: item.provider });
       localSubtitles.set(url, item.srt);
     }
+    // A sharing server first asks the hub for this title (at most 1.5 s here; a slower answer shows on the next request).
+    if (this.shareReadBack) await Promise.race([this.shareReadBack(media.id, type, language).catch(() => 0), new Promise(resolve => setTimeout(resolve, 1500).unref?.())]);
     const items = (await this.service().publicForMedia(media.id, type, language)).filter(item => !own.some(o => o.contentHash === item.contentHash));
     const missingRelease = items.some(item => !item.metadata.release);
     const title = missingRelease ? (await this.metadata().resolve({ mediaId: baseMediaId(media.id), mediaType: media.type as 'movie' | 'series' }, config.resultLocale ?? 'en').catch(() => null))?.title : undefined;
@@ -711,7 +719,7 @@ export class AISubtitleHTTP {
       // Do not retain uploaded source text after a completed translation.
       const resultId=result.id;job.load=async()=>{const saved=await this.service().lookup(resultId);if(!saved)throw Error('Subtitle no longer available');return saved.srt;};
       this.completeRequest(job,result);
-      if(result.public&&!result.cacheHit)try{this.artifactListener?.(result);}catch{/* Listeners are best effort. */}
+      if(result.public&&!result.cacheHit)for(const listener of this.artifactListeners)try{listener(result);}catch{/* Listeners are best effort. */}
       return result;
     }),started+QUEUE_WAIT_MS);}).catch(err => {
       if(err instanceof KeyGateError){

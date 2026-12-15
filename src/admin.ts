@@ -17,6 +17,7 @@ import {aioLogsConfig,checkAioLogs} from './video-sync/aio-logs.js';
 import {adminPage} from './admin-page.js';
 import {adMemory} from './shift/ad-memory.js';
 import type {SubtitleRequests} from './subtitle-requests.js';
+import type {AIShareReceiver,AIShareSender} from './ai/share.js';
 
 /** Every install's saved keys, passwords and addon links, hidden from the admin snapshot. A replaceAll per value on every
  *  string took 25 s+ with ~1000 installs (the dashboard sat on Overview until it loaded), so values are grouped by their
@@ -27,7 +28,7 @@ function secretMatcher(values:string[]):Secrets{const byPrefix:Secrets=new Map()
  for(const value of [...new Set(values)].filter(v=>v.length>=SECRET_PREFIX).sort((a,b)=>b.length-a.length)){const key=value.slice(0,SECRET_PREFIX),list=byPrefix.get(key);if(list)list.push(value);else byPrefix.set(key,[value]);}
  return byPrefix;}
 
-interface AdminDependencies {support?:{lookup(code:string):unknown;listInstall(install:string):Array<Record<string,any>>};websiteSyncs?:()=>Array<{id:string;value:any}>;removeWebsiteSync?:(id:string)=>boolean;invalidateSyncBody?:(body:string)=>void;invalidateSync?:(key:string)=>void;users?:UserConfigStore;ai:AISubtitleHTTP;syncLibrary?:SharedSyncLibrary;requests?:SubtitleRequests;telemetry:AdminTelemetry;auth?:AdminAuth}
+interface AdminDependencies {share?:{sender:AIShareSender;receiver:AIShareReceiver};support?:{lookup(code:string):unknown;listInstall(install:string):Array<Record<string,any>>};websiteSyncs?:()=>Array<{id:string;value:any}>;removeWebsiteSync?:(id:string)=>boolean;invalidateSyncBody?:(body:string)=>void;invalidateSync?:(key:string)=>void;users?:UserConfigStore;ai:AISubtitleHTTP;syncLibrary?:SharedSyncLibrary;requests?:SubtitleRequests;telemetry:AdminTelemetry;auth?:AdminAuth}
 export class AdminHTTP {
  private auth:AdminAuth;
  constructor(private base:Config,private deps:AdminDependencies){this.auth=deps.auth??new AdminAuth(base.publicUrl.startsWith('https:'));}
@@ -43,7 +44,7 @@ export class AdminHTTP {
   let out='',last=0;for(let i=0;i+SECRET_PREFIX<=text.length;){const hit=secrets.get(text.slice(i,i+SECRET_PREFIX))?.find(secret=>text.startsWith(secret,i));if(hit){out+=text.slice(last,i)+'[redacted]';i+=hit.length;last=i;}else i++;}
   return (out+text.slice(last)).slice(0,1000);}
  private artifacts(secrets:Secrets){const dir=process.env.AI_CACHE_DIR??(this.stateRoot()?join(this.stateRoot()!,'ai-subtitles'):undefined);if(!dir||!existsSync(dir))return [];
-  return readdirSync(dir).filter(f=>/^[a-f0-9]{64}\.json$/.test(f)).flatMap(file=>{try{const a=JSON.parse(readFileSync(join(dir,file),'utf8'));if(!/^[\w-]{32}$/.test(a.id))return [];return[{id:a.id,title:this.redact(a.metadata?.title||a.metadata?.mediaId,secrets),mediaId:a.metadata?.mediaId?this.redact(a.metadata.mediaId,secrets):undefined,type:a.metadata?.mediaType,release:this.redact(a.metadata?.release,secrets),provider:a.provider,model:this.redact(a.model,secrets),public:!!a.public,upload:a.metadata?.source==='upload',...(a.public?(({reports,hidden})=>({reports,hidden}))(this.deps.ai.adminReportStatus(a.id)):{}),createdAt:a.createdAt,cues:a.cueCount,bytes:statSync(join(dir,file)).size}];}catch{return [];}}).sort((a,b)=>b.createdAt-a.createdAt);
+  return readdirSync(dir).filter(f=>/^[a-f0-9]{64}\.json$/.test(f)).flatMap(file=>{try{const a=JSON.parse(readFileSync(join(dir,file),'utf8'));if(!/^[\w-]{32}$/.test(a.id))return [];return[{id:a.id,title:this.redact(a.metadata?.title||a.metadata?.mediaId,secrets),mediaId:a.metadata?.mediaId?this.redact(a.metadata.mediaId,secrets):undefined,type:a.metadata?.mediaType,release:this.redact(a.metadata?.release,secrets),provider:a.provider,model:this.redact(a.model,secrets),public:!!a.public,upload:a.metadata?.source==='upload',...(a.metadata?.source==='network'?{network:true,sharedBy:this.deps.share?.receiver.serverOf(a.id)}:{}),...(a.public?(({reports,hidden})=>({reports,hidden}))(this.deps.ai.adminReportStatus(a.id)):{}),createdAt:a.createdAt,cues:a.cueCount,bytes:statSync(join(dir,file)).size}];}catch{return [];}}).sort((a,b)=>b.createdAt-a.createdAt);
  }
  async snapshot(){
   const root=this.stateRoot(),secrets=secretMatcher(this.deps.users?.adminCredentials()??[]),settings=runtimeSettings(),events=this.deps.telemetry.list().map(e=>({...e,kind:this.redact(e.kind,secrets),mediaId:e.mediaId?this.redact(e.mediaId,secrets):undefined,provider:e.provider?this.redact(e.provider,secrets):undefined,code:e.code?this.redact(e.code,secrets):undefined}));
@@ -62,6 +63,8 @@ export class AdminHTTP {
   return {version:JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version,settings,selfHostServices:SELF_HOST_SERVICES,
    // Active / new from the install-usage store (every install's last use); the recent-events list is only a fallback.
    summary:{registered:users.length,active24h:usage?.active24h??users.filter(u=>u.lastActiveAt>=Date.now()-86400000).length,active7d:usage?.active7d,active30d:usage?.active30d,new24h:usage?.new24h,new7d:usage?.new7d,aiSubtitles:artifacts.length,syncedSubtitles:shared.length,successfulSyncs:syncs.filter(s=>s.status==='completed').length,openReports:reports.filter(r=>r.status==='open').length,pendingUploads:artifacts.filter(a=>!a.public&&a.mediaId).length,runningJobs:jobs.filter(j=>j.status==='running'||j.status==='queued').length,cacheBytes:artifacts.reduce((n,a)=>n+a.bytes,0)+shared.reduce((n,a)=>n+a.bytes,0)},
+   // AI sharing: this server's sending status, and (on the hub) the servers that send here.
+   ...(this.deps.share?{aiShare:this.deps.share.sender.status(),...(process.env.AI_SHARE_RECEIVE?.trim().toLowerCase()==='true'?{shareServers:this.deps.share.receiver.list()}:{})}:{}),
    ads:{...adMemory().stats(),suspects:adMemory().suspectList(),learned:adMemory().learnedList(),ai:adMemory().aiList(),manual:adMemory().manualList()},
    users,artifacts,shared,reports,requests:this.deps.requests?.adminList()??[],activity:[...jobs,...syncs].sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)),events};
  }
@@ -133,6 +136,11 @@ export class AdminHTTP {
     if(!this.deps.requests?.adminDelete(body.id))throw Error('Subtitle request not found');
     this.deps.telemetry.record({kind:'admin_subtitle_request_deleted'});this.send(res,200,{ok:true});return true;
    }
+   if(path==='/admin/api/ai-share-server'){
+    if(typeof body.id!=='string'||!this.deps.share?.receiver.update(body.id,{autoApprove:body.autoApprove,blocked:body.blocked}))throw Error('Choose a sharing server');
+    this.deps.telemetry.record({kind:'admin_ai_share_server'});this.send(res,200,{ok:true});return true;
+   }
+   if(path==='/admin/api/ai-share-reset'){if(!this.deps.share)throw Error('Choose a sharing server');this.deps.share.sender.reset();this.send(res,200,{ok:true});return true;}
    if(path==='/admin/api/ai-publish'){if(typeof body.id!=='string')throw Error('Choose a cached subtitle');await this.deps.ai.adminPublishArtifact(body.id);this.deps.telemetry.record({kind:'admin_ai_published'});this.send(res,200,{ok:true});return true;}
    if(path==='/admin/api/ai-reports'){if(body.action!=='clear'||typeof body.id!=='string'||!this.deps.ai.adminClearReports(body.id))throw Error('Report not found');this.deps.telemetry.record({kind:'admin_ai_reports_cleared'});this.send(res,200,{ok:true});return true;}
    if(path==='/admin/api/job'){this.deps.ai.adminJobAction(String(body.id),String(body.action));this.deps.telemetry.record({kind:'admin_job_'+body.action});this.send(res,200,{ok:true});return true;}
