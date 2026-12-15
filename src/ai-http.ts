@@ -57,6 +57,9 @@ type EmbeddedMedia={id:string;type:string;title?:string;originalLanguage?:string
 type Job = { /** Translated SRT so far while the job runs; memory only. */partial?:string; /** Source text the resolver already aligned to the video; memory only. */alignedSource?:string; /** Why the install's AI key failed (quota, busy, credit, key), told to the viewer in the subtitle. */problem?:ProviderProblem; /** Set when the source or video file was another film (0 = timing, else the file's year); answered with a one-line explanation. */mismatchYear?:number; /** SHA-256 of the address that last selected this built-in key job; counts toward its daily allowance. */viewer?:string; /** SHA-256 of the client address (rateSubject) that queued or started the job: caps one address's share of the server queue. */client?:string;playbackVideo?:Config['playbackVideo']; externalTarget?:{hint:RequestExtras;media:EmbeddedMedia};sourceTiming?:{status:string;agreement?:number;offset:number;rate:number};startedAt?:number;completedAt?:number;sourceKind?:'embedded'|'external';request?:{id:string;allowClosest:boolean};id?:string;
   /** Server-fetched provider subtitle or TorBox extraction: eligible for the shared catalog. */
   sourceTrusted?:boolean;
+  /** Started on the website (Translate page, Queue): saved as an upload, private until an admin publishes it from the
+   *  Uploads tab. A job that answers a public request stays public. */
+  website?:boolean;
   /** Failed runs; drives exponential retry backoff and the restart cap. */
   failures?:number;failedAt?:number;createdAt?:number;updatedAt?:number;sourceText?:string;sourceUrl?:string;ticketKey?:string;embeddedTarget?:{hint:RequestExtras;media:EmbeddedMedia};queueTarget?:{mediaId:string;type:'movie'|'series'};configHash?:string;cancelled?:boolean;resultId?:string;retryAt?:number;progress?:{completed:number;total:number;provider:'gemini'|'openrouter'|'compatible';model:string};status?:'queued'|'running'|'completed'|'failed'|'cancelled';owner: string; config: Config; sourceLanguage?:string; expires: number; metadata: AIMetadata; load: () => Promise<string>; pending?: Promise<AIArtifact>; result?: AIArtifact; error?: string };
 export interface AIHTTPOptions {
@@ -289,7 +292,7 @@ export class AISubtitleHTTP {
     return text;
   }
   /** A bulk queue target. `ip` (the requester's address) counts the job toward that address's share of the server queue. */
-  enqueueTarget(owner:string,config:Config,metadata:AIMetadata,ip?:string){const target={mediaId:metadata.mediaId!,type:metadata.mediaType!};let id='';const load=()=>this.resolveQueued(this.jobs.get(id),config,target);id=this.ticket(owner,config,metadata,load,'queue:'+target.mediaId);const job=this.jobs.get(id)!;if(!job.resultId){job.queueTarget=target;if(ip)job.client=clientOf(ip);job.status='queued';this.persist(job);void this.run(job).catch(()=>{});}return{id,statusUrl:'/ai/job/'+id+'.json'};}
+  enqueueTarget(owner:string,config:Config,metadata:AIMetadata,ip?:string,website=false){const target={mediaId:metadata.mediaId!,type:metadata.mediaType!};let id='';const load=()=>this.resolveQueued(this.jobs.get(id),config,target);id=this.ticket(owner,config,metadata,load,'queue:'+target.mediaId);const job=this.jobs.get(id)!;if(!job.resultId){job.queueTarget=target;if(website)job.website=true;if(ip)job.client=clientOf(ip);job.status='queued';this.persist(job);void this.run(job).catch(()=>{});}return{id,statusUrl:'/ai/job/'+id+'.json'};}
   private records:PrivateRecords<Omit<Job,'load'|'config'|'pending'|'result'>>;
   constructor(private base: Config, private providers: ProviderHub, private options: AIHTTPOptions) {
     const dir=options.stateDir??(process.env.CONFIG_DIR?join(process.env.CONFIG_DIR,'..','activity'):options.cacheDir?join(options.cacheDir,'activity'):undefined);
@@ -344,7 +347,7 @@ export class AISubtitleHTTP {
   activity(owner:string){return [...this.jobs.values()].filter(j=>j.owner===owner&&j.status).sort((a,b)=>(b.createdAt??0)-(a.createdAt??0)).slice(0,ACTIVITY_PAGE_LIMIT).map(j=>({id:j.id,title:j.metadata.title,mediaId:j.metadata.mediaId,mediaType:j.metadata.mediaType,release:j.metadata.release,createdAt:j.createdAt,status:j.status,startedAt:j.startedAt,completedAt:j.completedAt,sourceKind:j.sourceKind,sourceTiming:j.sourceTiming,error:j.error,progress:j.progress,retryAt:j.retryAt,...(j.resultId||j.result?{downloadUrl:'/ai/download/'+(j.resultId||j.result!.id)+'.srt'}:{})}));}
   async localizedActivity(owner:string,locale:'en'|'ar'){return Promise.all(this.activity(owner).map(async job=>{const media=await this.browse().resolve(job.mediaId?{mediaId:baseMediaId(job.mediaId),mediaType:job.mediaType}:{mediaType:job.mediaType,title:job.title,release:job.release},locale).catch(()=>null);return {...job,title:media?.title??job.title};}));}
   /** User-supplied text (uploads, pasted-link extraction) always stays private. */
-  enqueue(owner:string,config:Config,subtitle:string,metadata:AIMetadata,sourceLanguage?:string,ip?:string){const text=normalizeSubtitle(subtitle);parseAISubtitles(text);const id=this.ticket(owner,config,metadata,async()=>text,digest(text),sourceLanguage,text);const job=this.jobs.get(id)!;job.sourceTrusted=false;if(ip)job.client=clientOf(ip);job.status='queued';this.persist(job);void this.run(job).catch(()=>{});return{status:'pending',id,statusUrl:'/ai/job/'+id+'.json'};}
+  enqueue(owner:string,config:Config,subtitle:string,metadata:AIMetadata,sourceLanguage?:string,ip?:string,website=false){const text=normalizeSubtitle(subtitle);parseAISubtitles(text);const id=this.ticket(owner,config,metadata,async()=>text,digest(text),sourceLanguage,text);const job=this.jobs.get(id)!;job.sourceTrusted=false;if(website)job.website=true;if(ip)job.client=clientOf(ip);job.status='queued';this.persist(job);void this.run(job).catch(()=>{});return{status:'pending',id,statusUrl:'/ai/job/'+id+'.json'};}
   reportArtifact(owner:string,id:string){return this.service().report(id,this.scope(owner));}
   /** Admin dismissal of reports restores a hidden public file. */
   adminClearReports(id:string){return this.service().clearReports(id);}
@@ -643,6 +646,8 @@ export class AISubtitleHTTP {
     }
     return accepted;
   }
+  /** An offered row the website's Translate page started (offer() makes the job; it runs when its link is opened). */
+  markWebsite(url:string){const token=/\/ai\/job\/([\w-]+)\.srt$/.exec(url)?.[1],job=token?this.jobs.get(token):undefined;if(job&&!job.resultId&&!job.request){job.website=true;this.persist(job);}}
   /** Start or join a job. Automatic starts respect the backoff and MAX_JOB_RESTARTS; explicit retries only the backoff. */
   private async run(job: Job, explicit = false): Promise<AIArtifact> {
     if (job.result) {this.completeRequest(job,job.result);return job.result;}
@@ -683,6 +688,7 @@ export class AISubtitleHTTP {
       const subtitle = job.config.removeCredits === false ? source : stripAds(source).content;
       // Only provider- or TorBox-sourced text may enter the shared catalog; uploads stay private.
       const sharePublic=job.config.ai!.sharePublic===true&&job.sourceTrusted===true;
+      const website=job.website===true&&!job.request;if(website)job.metadata={...job.metadata,source:'upload'};
       // The cast list with genders (TMDB), for names in the dialogue; a slow or missing list never holds the job up.
       // Arabic jobs also look up the genres (term packs) and a second-language subtitle for gender hints; both optional.
       const arabicJob=/^ar(?:-|$)/i.test(job.config.ai!.targetLanguage),mediaType=job.metadata.mediaType;
@@ -700,7 +706,7 @@ export class AISubtitleHTTP {
         arabicJob?beforeDeadline(titleFacts(job.metadata.mediaId,job.metadata.mediaType),Math.min(deadline,Date.now()+6000),()=>undefined):Promise.resolve(undefined),oracleTask,voiceTask]);
       console.log(JSON.stringify({event:'ai_cast_list',mediaId:job.metadata.mediaId,characters:characters?characters.split(', ').length:0}));
       if(voiceGender())console.log(JSON.stringify({event:'ai_voice',mediaId:job.metadata.mediaId,...(voice?{used:true,frames:voice.f0.length}:{used:false,reason:voiceSkip??'no_track'})}));
-      const result = await this.service().translate({deadlineAt:deadline, subtitle, characters, ...(facts?{titleFacts:facts}:{}), ...(oracle?{oracle}:{}), ...(voice?{voice}:{}), config: {...job.config.ai!,sourceLanguage:job.sourceLanguage??job.config.ai!.sourceLanguage}, scope: this.scope(job.owner), metadata: job.metadata, sharePublic, beforeProvider:keyGate, beforeGenerate: () => { if (!this.valid(job)) throw Error('Installation revoked or AI configuration changed'); this.spend(job.config,job.owner,job.viewer); },onProgress:progress=>{job.progress=progress;job.updatedAt=Date.now();this.persist(job);},onPartial:srt=>{job.partial=srt;},shouldCancel:()=>!this.valid(job) });
+      const result = await this.service().translate({deadlineAt:deadline, subtitle, characters, ...(facts?{titleFacts:facts}:{}), ...(oracle?{oracle}:{}), ...(voice?{voice}:{}), config: {...job.config.ai!,sourceLanguage:job.sourceLanguage??job.config.ai!.sourceLanguage}, scope: this.scope(job.owner), metadata: job.metadata, sharePublic, ...(website?{keepPrivate:true}:{}), beforeProvider:keyGate, beforeGenerate: () => { if (!this.valid(job)) throw Error('Installation revoked or AI configuration changed'); this.spend(job.config,job.owner,job.viewer); },onProgress:progress=>{job.progress=progress;job.updatedAt=Date.now();this.persist(job);},onPartial:srt=>{job.partial=srt;},shouldCancel:()=>!this.valid(job) });
       job.result=undefined;job.partial=undefined;if(gateKey){this.keyGates.delete(gateKey);this.keyStrikes.delete(gateKey);}job.resultId=result.id;job.status='completed';job.failures=0;job.completedAt=Date.now();job.updatedAt=job.completedAt;console.log(JSON.stringify({event:'ai_translation_completed',mediaId:job.metadata.mediaId,source:job.sourceKind??'external',elapsedMs:job.completedAt-started,cacheHit:result.cacheHit,public:result.public}));job.sourceText=undefined;job.sourceUrl=undefined;job.error = undefined;this.persist(job);
       // Do not retain uploaded source text after a completed translation.
       const resultId=result.id;job.load=async()=>{const saved=await this.service().lookup(resultId);if(!saved)throw Error('Subtitle no longer available');return saved.srt;};

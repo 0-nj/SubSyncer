@@ -44,6 +44,9 @@ export interface AITranslateRequest {
   voice?: import('./voice.js').VoiceTrack;
   /** Publish to the shared catalog (trusted sources only); the filter or per-owner cap can still keep it private. */
   sharePublic?: boolean;
+  /** Website translations (Translate page, Queue): an existing public file still answers, a new result stays private
+   *  until an admin publishes it from the Uploads tab. */
+  keepPrivate?: boolean;
   beforeGenerate?: () => void | Promise<void>;
   /** Called (and may throw) once no cached result can answer, before any provider call: a held-back key never blocks a cache hit. */
   beforeProvider?: () => void;

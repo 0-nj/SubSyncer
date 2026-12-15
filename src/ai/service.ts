@@ -216,7 +216,7 @@ export class AITranslationService {
     if (config.dialect) { const kept = this.dialectGet(a => a.key === privateKey); if (kept) return kept; }
     if (publicKey) { const hit = await this.cache.get(publicKey); if (hit && !(hidden = this.cache.reportStatus(hit.id).hidden)) return hit; }
     const underCap = () => this.cache.publicOwnerCount(ownerHash, meta.mediaId ?? '') < PUBLIC_ARTIFACTS_PER_OWNER_MEDIA;
-    const publish = !!publicKey && !hidden && underCap();
+    const publish = !!publicKey && !hidden && request.keepPrivate !== true && underCap();
     const own = config.dialect ? null : await this.cache.get(privateKey);
     if (own) return publish ? this.promote(own, publicKey!, publicScope, ownerHash) : own;
     const key = publish ? publicKey! : privateKey;
