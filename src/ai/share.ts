@@ -9,6 +9,11 @@
  * The hub (AI_SHARE_RECEIVE=true) gives each server its own key, checks every file like a local result (parse, public
  * content filter, per-owner cap, duplicates) and keeps it private in the admin's Uploads tab until approved, unless the
  * admin trusts that server (auto-approve). A blocked server can neither send nor read.
+ *
+ * Ads (shift/ad-memory.ts) go the same way, under the same tick: once a day a sharing server sends the lines its AI
+ * translator flagged, its learned lines and its own Block/Allow calls. The hub only lists them (Ads tab, by how many
+ * servers reported each line): nothing is removed anywhere until the hub's admin blocks it. Every few hours sharing
+ * servers read the hub's Block/Allow list, which their own decisions always beat.
  */
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
 import {mkdirSync,readFileSync,writeFileSync,renameSync,unlinkSync} from 'node:fs';
@@ -20,6 +25,7 @@ import {aiShare} from '../runtime-settings.js';
 import {MAX_SUBTITLE_BYTES} from './subtitles.js';
 import {SharedSubtitleRejected,type SharedSubtitleInput} from './service.js';
 import type {AIArtifact,AIMetadata} from './types.js';
+import {adMemory,AdMemory,isSoundOrRecap,normaliseLine,AD_SHARE_BATCH,type AdDecision,type AdShareBatch} from '../shift/ad-memory.js';
 
 export const AI_SHARE_DEFAULT_URL='https://subsyncer.wixct.cc';
 /** Uploads one server may send, and hub reads it may make, per day. */
@@ -32,6 +38,10 @@ export const SHARE_OUTBOX_MAX=1000,SHARE_MAX_ATTEMPTS=12;
 export const SHARE_READ_FRESH_MS=6*3600000;
 /** Files the hub hands back for one movie or episode. */
 export const SHARE_READ_LIMIT=3;
+/** Ad batches a server sends (once a day normally; a few retries allowed), and how often it reads the hub's list. */
+export const AD_SHARE_EVERY_MS=24*3600000,AD_SHARE_BATCHES_PER_DAY=4,AD_HUB_READ_EVERY_MS=6*3600000;
+/** Lines the hub keeps from sharing servers, and servers counted per line. */
+export const AD_INBOX_MAX=20000,AD_INBOX_SERVERS=50;
 
 const digest=(text:string)=>createHash('sha256').update(text).digest('hex');
 const SERVER_ID=/^[\w-]{32}$/,SECRET=/^[\w-]{43}$/;
@@ -57,16 +67,18 @@ function payload(a:AIArtifact):SharedSubtitleInput{
  return {srt:a.srt,provider:a.provider,model:a.model,sourceLanguage:a.sourceLanguage,targetLanguage:a.targetLanguage,metadata};
 }
 
-interface SenderState {url:string;server?:string;key?:string;sent:number;refused:number;lastSentAt?:number;lastError?:string;blocked?:boolean}
+interface SenderState {url:string;server?:string;key?:string;sent:number;refused:number;lastSentAt?:number;lastError?:string;blocked?:boolean;adSince?:number;adSentAt?:number;adLines?:number;adReadAt?:number}
 interface OutboxEntry {attempts:number;nextAt:number;addedAt:number}
-export interface ShareSenderStatus {enabled:boolean;url:string;registered:boolean;server?:string;queued:number;sent:number;refused:number;lastSentAt?:number;lastError?:string;blocked:boolean}
+export interface ShareSenderStatus {enabled:boolean;url:string;registered:boolean;server?:string;queued:number;sent:number;refused:number;lastSentAt?:number;lastError?:string;blocked:boolean;adSentAt?:number;adLines:number;adReadAt?:number;hubDecisions:number}
 
 /** The self-hosted side: a queue on disk, sent in the background with growing waits after a failure. */
 export class AIShareSender {
  private state:SenderState;private outbox:PrivateRecords<OutboxEntry>;private running?:Promise<void>;private timer?:ReturnType<typeof setInterval>;
  private registering?:Promise<string|undefined>;private checked=new Map<string,number>();
  private readonly fetch:typeof fetch;private readonly now:()=>number;private readonly enabled:()=>boolean;private readonly url:()=>string;
- constructor(private service:ShareService,private options:{dir?:string;fetch?:typeof fetch;now?:()=>number;enabled?:()=>boolean;url?:()=>string;version?:string}={}){
+ private readonly adStore:()=>AdMemory;
+ constructor(private service:ShareService,private options:{dir?:string;fetch?:typeof fetch;now?:()=>number;enabled?:()=>boolean;url?:()=>string;version?:string;adStore?:()=>AdMemory}={}){
+  this.adStore=options.adStore??adMemory;
   this.fetch=options.fetch??fetch;this.now=options.now??Date.now;this.enabled=options.enabled??aiShare;this.url=options.url??shareHubUrl;
   this.outbox=new PrivateRecords<OutboxEntry>(options.dir?join(options.dir,'outbox'):undefined);
   this.state=this.load();
@@ -92,7 +104,7 @@ export class AIShareSender {
   if(this.outbox.ids().length>=SHARE_OUTBOX_MAX)return false;
   const at=this.now();this.outbox.put(a.id,{attempts:0,nextAt:at,addedAt:at});this.kick();return true;
  }
- kick(){if(!this.running)this.running=this.flush().catch(error=>{this.note(error);}).finally(()=>{this.running=undefined;});return this.running;}
+ kick(){if(!this.running)this.running=this.flush().then(()=>this.syncAds()).catch(error=>{this.note(error);}).finally(()=>{this.running=undefined;});return this.running;}
  private note(error:unknown){this.current().lastError=String(error instanceof Error?error.message:error).slice(0,200);this.save();}
  private async request(path:string,init:RequestInit&{auth?:boolean}={}){
   const headers:Record<string,string>={Accept:'application/json',...(init.body?{'Content-Type':'application/json'}:{}),...(init.auth?{Authorization:'Bearer '+this.current().key}:{})};
@@ -135,6 +147,31 @@ export class AIShareSender {
    this.save();
   }
  }
+ /** Ads: send what changed here once a day, read the hub's Block/Allow list every few hours. */
+ async syncAds(){
+  if(!this.enabled()||this.current().blocked)return;
+  const s=this.current(),at=this.now();
+  if(at-(s.adSentAt??0)>=AD_SHARE_EVERY_MS){
+   const batch=this.adStore().shareExport(s.adSince??0);
+   if(batch.ai.length||batch.learned.length||batch.decisions.length){
+    if(!await this.key())return;
+    const r=await this.request('/api/ai-share/ads',{method:'POST',auth:true,body:JSON.stringify(batch)});
+    if(r.status===401){this.forget();return;}if(r.status===403){this.block();return;}
+    if(!r.ok){this.current().lastError=('Ad lines: HTTP '+r.status).slice(0,200);this.save();return;}
+    s.adLines=(s.adLines??0)+batch.ai.length+batch.learned.length+batch.decisions.length;
+   }
+   s.adSince=at;s.adSentAt=at;this.save();
+  }
+  if(at-(s.adReadAt??0)>=AD_HUB_READ_EVERY_MS){
+   if(!await this.key())return;
+   const r=await this.request('/api/ai-share/ad-decisions',{auth:true});
+   if(r.status===401){this.forget();return;}if(r.status===403){this.block();return;}
+   if(!r.ok)return;
+   const body=await r.json().catch(()=>null) as {decisions?:unknown}|null;
+   if(!Array.isArray(body?.decisions))return;
+   this.adStore().setHubDecisions(body.decisions as Array<{text:unknown;decision:unknown}>);s.adReadAt=at;this.save();
+  }
+ }
  /**
   * The hub's reviewed files for one movie or episode, kept here as public files from 'hub' (at most two per title).
   * Asked once per SHARE_READ_FRESH_MS; returns how many new files were kept.
@@ -164,13 +201,16 @@ export class AIShareSender {
  }
  status():ShareSenderStatus{
   const s=this.current();
-  return {enabled:this.enabled(),url:s.url,registered:!!s.key,...(s.server?{server:s.server}:{}),queued:this.outbox.ids().length,sent:s.sent,refused:s.refused,...(s.lastSentAt?{lastSentAt:s.lastSentAt}:{}),...(s.lastError?{lastError:s.lastError}:{}),blocked:!!s.blocked};
+  return {enabled:this.enabled(),url:s.url,registered:!!s.key,...(s.server?{server:s.server}:{}),queued:this.outbox.ids().length,sent:s.sent,refused:s.refused,...(s.lastSentAt?{lastSentAt:s.lastSentAt}:{}),...(s.lastError?{lastError:s.lastError}:{}),blocked:!!s.blocked,
+   ...(s.adSentAt?{adSentAt:s.adSentAt}:{}),adLines:s.adLines??0,...(s.adReadAt?{adReadAt:s.adReadAt}:{}),hubDecisions:this.adStore().hubList().length};
  }
  /** Admin: forget the block and the key, so the next send registers again (the hub may have unblocked this server). */
- reset(){this.state={url:this.url(),sent:this.state.sent,refused:this.state.refused};this.save();this.kick();}
+ reset(){this.state={url:this.url(),sent:this.state.sent,refused:this.state.refused,adSince:this.state.adSince,adLines:this.state.adLines};this.save();this.kick();}
 }
 
 interface ShareServer {secret:string;createdAt:number;lastSeenAt:number;sent:number;accepted:number;refused:number;reads:number;autoApprove:boolean;blocked:boolean;files:string[]}
+interface AdInboxEntry {ai:string[];learned:string[];block:string[];allow:string[];at:number}
+export interface SharedAdLine {text:string;servers:number;ai:number;learned:number;block:number;allow:number;lastAt:number}
 export interface ShareServerView {id:string;createdAt:number;lastSeenAt:number;sent:number;accepted:number;refused:number;reads:number;autoApprove:boolean;blocked:boolean}
 
 /** The hub's side: registration, uploads, read-back and the admin's per-server switches. */
@@ -180,9 +220,48 @@ export class AIShareReceiver {
  private daily=new Map<string,{day:string;count:number}>();
  private fileOwners?:Map<string,string>;
  private readonly now:()=>number;private readonly enabled:()=>boolean;
- constructor(private service:ShareService,options:{dir?:string;now?:()=>number;enabled?:()=>boolean}={}){
+ private readonly adStore:()=>AdMemory;
+ constructor(private service:ShareService,options:{dir?:string;now?:()=>number;enabled?:()=>boolean;adStore?:()=>AdMemory}={}){
+  this.adStore=options.adStore??adMemory;
   this.servers=new PrivateRecords<ShareServer>(options.dir?join(options.dir,'servers'):undefined);
   this.now=options.now??Date.now;this.enabled=options.enabled??(()=>process.env.AI_SHARE_RECEIVE?.trim().toLowerCase()==='true');
+  this.adFile=options.dir?join(options.dir,'ad-inbox.json'):undefined;
+  if(this.adFile)try{const saved=JSON.parse(readFileSync(this.adFile,'utf8'));if(Array.isArray(saved))this.ads=new Map(saved);}catch{/* None yet. */}
+ }
+ private ads=new Map<string,AdInboxEntry>();private adFile?:string;
+ private saveAds(){
+  if(!this.adFile)return;mkdirSync(join(this.adFile,'..'),{recursive:true,mode:0o700});
+  const temp=this.adFile+'.'+randomBytes(6).toString('hex')+'.tmp';
+  try{writeFileSync(temp,JSON.stringify([...this.ads]),{mode:0o600,flag:'wx'});renameSync(temp,this.adFile);}finally{try{unlinkSync(temp);}catch{}}
+ }
+ /** One server's batch: each line counts once per server and kind; a later call from the same server replaces its vote. */
+ private takeAds(server:string,body:unknown):number{
+  const b=(body&&typeof body==='object'?body:{}) as Partial<AdShareBatch>,at=this.now();let taken=0;
+  const add=(raw:unknown,kind:'ai'|'learned'|'block'|'allow')=>{
+   if(typeof raw!=='string')return;const text=normaliseLine(raw).slice(0,160);
+   if(text.length<3||!/\p{L}/u.test(text)||isSoundOrRecap(text))return;
+   let e=this.ads.get(text);
+   if(!e){if(this.ads.size>=AD_INBOX_MAX)this.pruneAds();e={ai:[],learned:[],block:[],allow:[],at};this.ads.set(text,e);}
+   if(kind==='block'||kind==='allow'){const other=kind==='block'?'allow':'block';e[other]=e[other].filter(s=>s!==server);}
+   if(!e[kind].includes(server)&&e[kind].length<AD_INBOX_SERVERS)e[kind].push(server);
+   e.at=at;taken++;
+  };
+  for(const row of (Array.isArray(b.ai)?b.ai:[]).slice(0,AD_SHARE_BATCH))add(row?.text,'ai');
+  for(const row of (Array.isArray(b.learned)?b.learned:[]).slice(0,AD_SHARE_BATCH))add(row?.text,'learned');
+  for(const row of (Array.isArray(b.decisions)?b.decisions:[]).slice(0,AD_SHARE_BATCH))if(row?.decision==='block'||row?.decision==='allow')add(row.text,row.decision as AdDecision);
+  this.saveAds();return taken;
+ }
+ /** Lines reported by one server only go first, oldest first. */
+ private pruneAds(){
+  const order=[...this.ads].sort((a,b)=>this.serverCount(a[1])-this.serverCount(b[1])||a[1].at-b[1].at);
+  for(const [text] of order.slice(0,Math.ceil(AD_INBOX_MAX*0.1)))this.ads.delete(text);
+ }
+ private serverCount(e:AdInboxEntry,skip?:Set<string>){const all=new Set([...e.ai,...e.learned,...e.block,...e.allow]);if(skip)for(const s of skip)all.delete(s);return all.size;}
+ /** Ads tab: lines sharing servers reported, most servers first; blocked servers do not count. */
+ adList(limit=500):SharedAdLine[]{
+  const blocked=new Set(this.list().filter(s=>s.blocked).map(s=>s.id)),count=(list:string[])=>list.filter(s=>!blocked.has(s)).length;
+  return [...this.ads].map(([text,e])=>({text,servers:this.serverCount(e,blocked),ai:count(e.ai),learned:count(e.learned),block:count(e.block),allow:count(e.allow),lastAt:e.at}))
+   .filter(r=>r.servers>0).sort((a,b)=>b.servers-a.servers||b.lastAt-a.lastAt).slice(0,limit);
  }
  private send(res:ServerResponse,status:number,value:unknown){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value));}
  /** Count one use of a daily allowance; false once it is spent. */
@@ -234,6 +313,19 @@ export class AIShareReceiver {
      console.log(JSON.stringify({event:'ai_share_refused',server:id,reason:error.reason}));
      this.send(res,error.reason==='duplicate'?409:422,{err:error.reason});return true;
     }
+   }
+   if(path==='/api/ai-share/ads'&&req.method==='POST'){
+    if(!this.spend('ads:'+id,AD_SHARE_BATCHES_PER_DAY)){this.send(res,429,{err:'Daily ad batch limit reached'});return true;}
+    let body:unknown;
+    try{body=await readJsonBody(req,1_500_000);}catch(error){if(error instanceof RequestBodyLimitError){this.send(res,413,{err:'Batch too large'});return true;}throw error;}
+    const taken=this.takeAds(id,body);this.servers.put(id,server);
+    console.log(JSON.stringify({event:'ai_share_ads_received',server:id,lines:taken}));
+    this.send(res,200,{lines:taken});return true;
+   }
+   if(path==='/api/ai-share/ad-decisions'&&req.method==='GET'){
+    if(!this.spend('adread:'+id,48)){this.send(res,429,{err:'Daily read limit reached'});return true;}
+    this.servers.put(id,server);
+    this.send(res,200,{decisions:this.adStore().manualList().map(m=>({text:m.key,decision:m.decision}))});return true;
    }
    if(path==='/api/ai-share/media'&&req.method==='GET'){
     const mediaId=url.searchParams.get('mediaId')??'',type=url.searchParams.get('type'),lang=url.searchParams.get('lang')??'ar';

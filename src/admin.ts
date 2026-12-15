@@ -65,7 +65,8 @@ export class AdminHTTP {
    summary:{registered:users.length,active24h:usage?.active24h??users.filter(u=>u.lastActiveAt>=Date.now()-86400000).length,active7d:usage?.active7d,active30d:usage?.active30d,new24h:usage?.new24h,new7d:usage?.new7d,aiSubtitles:artifacts.length,syncedSubtitles:shared.length,successfulSyncs:syncs.filter(s=>s.status==='completed').length,openReports:reports.filter(r=>r.status==='open').length,pendingUploads:artifacts.filter(a=>!a.public&&a.mediaId).length,runningJobs:jobs.filter(j=>j.status==='running'||j.status==='queued').length,cacheBytes:artifacts.reduce((n,a)=>n+a.bytes,0)+shared.reduce((n,a)=>n+a.bytes,0)},
    // AI sharing: this server's sending status, and (on the hub) the servers that send here.
    ...(this.deps.share?{aiShare:this.deps.share.sender.status(),...(process.env.AI_SHARE_RECEIVE?.trim().toLowerCase()==='true'?{shareServers:this.deps.share.receiver.list()}:{})}:{}),
-   ads:{...adMemory().stats(),suspects:adMemory().suspectList(),learned:adMemory().learnedList(),ai:adMemory().aiList(),manual:adMemory().manualList()},
+   ads:{...adMemory().stats(),suspects:adMemory().suspectList(),learned:adMemory().learnedList(),ai:adMemory().aiList(),manual:adMemory().manualList(),hub:adMemory().hubList(),
+    ...(this.deps.share&&process.env.AI_SHARE_RECEIVE?.trim().toLowerCase()==='true'?{shared:this.deps.share.receiver.adList()}:{})},
    users,artifacts,shared,reports,requests:this.deps.requests?.adminList()??[],activity:[...jobs,...syncs].sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)),events};
  }
  private deleteSharedSync(id:string){

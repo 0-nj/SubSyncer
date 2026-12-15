@@ -31,6 +31,9 @@ export interface AdSuspect {text:string;score:number;reasons:string[];count:numb
 export type AdDecision='block'|'allow';
 interface ManualEntry {a:AdDecision;at:number;text:string}
 const MAX_MANUAL=5_000;
+/** What a sharing server sends the hub at most per kind and batch (ai/share.ts). */
+export const AD_SHARE_BATCH=2_000;
+export interface AdShareBatch {ai:Array<{text:string;count:number}>;learned:Array<{text:string;titles:number}>;decisions:Array<{text:string;decision:AdDecision}>}
 
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex').slice(0,12);
 /** A line as it is compared: no tags, no bidi marks or diacritics, lower case, digits kept. */
@@ -71,6 +74,8 @@ export class AdMemory {
   private suspects=new Map<string,AdSuspect>();
   private aiAds=new Map<string,AIAdEntry>();
   private manual=new Map<string,ManualEntry>();
+  /** The hub's reviewed Block/Allow list (ai/share.ts), read by sharing servers. This server's own decisions beat it. */
+  private hub=new Map<string,AdDecision>();private hubAt=0;
   private dirty=false;private timer?:NodeJS.Timeout;
   constructor(private dir?:string){if(dir)this.load();}
 
@@ -154,7 +159,33 @@ export class AdMemory {
     return [...this.suspects].sort((a,b)=>b[1].count-a[1].count||b[1].lastAt-a[1].lastAt).map(([key,s])=>{const d=this.manual.get(key)?.a;return d?{...s,decision:d}:s;});
   }
   /** The admin's decision for a line, if any (compared like every other line: no tags, marks or case). */
-  decision(line:string):AdDecision|undefined {return this.manual.size?this.manual.get(normaliseLine(line))?.a:undefined;}
+  decision(line:string):AdDecision|undefined {
+    if(!this.manual.size&&!this.hub.size)return undefined;
+    const key=normaliseLine(line);return this.manual.get(key)?.a??this.hub.get(key);
+  }
+  /** Replace the hub's list (a sharing server reads it every few hours). */
+  setHubDecisions(list:ReadonlyArray<{text:unknown;decision:unknown}>):number {
+    const next=new Map<string,AdDecision>();
+    for(const row of list){if(next.size>=MAX_MANUAL)break;if(typeof row?.text!=='string'||(row.decision!=='block'&&row.decision!=='allow'))continue;
+      const key=normaliseLine(row.text).slice(0,160);if(key.length>=3&&!isSoundOrRecap(key))next.set(key,row.decision);}
+    this.hub=next;this.hubAt=Date.now();this.dirty=true;this.save();return next.size;
+  }
+  /** The hub's list as kept here, with this server's own decision when it differs (admin view). */
+  hubList():Array<{text:string;decision:AdDecision;local?:AdDecision}> {
+    return [...this.hub].map(([text,decision])=>{const local=this.manual.get(text)?.a;return local&&local!==decision?{text,decision,local}:{text,decision};});
+  }
+  hubUpdatedAt():number {return this.hubAt;}
+  /**
+   * What changed here after `since`, for the hub: lines the AI translator flagged, learned lines and this server's own
+   * Block/Allow calls (never the hub's, never titles). Compared forms only: lower case, no tags or marks.
+   */
+  shareExport(since:number):AdShareBatch {
+    const ai=[...this.aiAds].filter(([,e])=>e.at>since).sort((a,b)=>b[1].n-a[1].n).slice(0,AD_SHARE_BATCH).map(([text,e])=>({text,count:e.n}));
+    const learned=[...this.lines].filter(([,e])=>e.at>since&&e.t.length>=MIN_TITLES).sort((a,b)=>b[1].t.length-a[1].t.length)
+      .filter(([l])=>this.learned(l)).slice(0,AD_SHARE_BATCH).map(([text,e])=>({text,titles:e.t.length}));
+    const decisions=[...this.manual].filter(([,e])=>e.at>since).slice(0,AD_SHARE_BATCH).map(([text,e])=>({text,decision:e.a}));
+    return {ai,learned,decisions};
+  }
   /** Block, allow or forget (clear) a line. Saved at once. Returns false for an empty or over-long line. */
   decide(text:string,decision:AdDecision|'clear'):boolean {
     const key=normaliseLine(String(text)).slice(0,160);if(!key)return false;
@@ -173,7 +204,7 @@ export class AdMemory {
     return [...this.manual].sort((a,b)=>b[1].at-a[1].at).map(([key,e])=>({text:e.text||key,key,decision:e.a,at:e.at}));
   }
   stats() {return {titles:this.titles.size,lines:this.lines.size,learned:[...this.lines.keys()].filter(l=>this.learned(l)).length,aiFlagged:this.aiAds.size,
-    blocked:[...this.manual.values()].filter(e=>e.a==='block').length,allowed:[...this.manual.values()].filter(e=>e.a==='allow').length};}
+    blocked:[...this.manual.values()].filter(e=>e.a==='block').length,allowed:[...this.manual.values()].filter(e=>e.a==='allow').length,fromHub:this.hub.size};}
   /** Lines judged learned right now, most titles first (admin view). */
   learnedList(limit=200):Array<{text:string;titles:number}> {
     return [...this.lines].filter(([,e])=>e.t.length>=MIN_TITLES).sort((a,b)=>b[1].t.length-a[1].t.length)
@@ -189,7 +220,7 @@ export class AdMemory {
     try{
       mkdirSync(this.dir,{recursive:true});
       const file=join(this.dir,'state.json'),tmp=file+'.tmp';
-      writeFileSync(tmp,JSON.stringify({v:1,titles:[...this.titles],lines:[...this.lines],suspects:[...this.suspects],aiAds:[...this.aiAds],manual:[...this.manual],
+      writeFileSync(tmp,JSON.stringify({v:1,titles:[...this.titles],lines:[...this.lines],suspects:[...this.suspects],aiAds:[...this.aiAds],manual:[...this.manual],hub:[...this.hub],hubAt:this.hubAt,
         sketch:Buffer.from(this.sketch.buffer,this.sketch.byteOffset,this.sketch.byteLength).toString('base64')}));
       renameSync(tmp,file);this.dirty=false;
     }catch(error){console.warn(JSON.stringify({event:'ad_memory_save_failed',error:String(error).slice(0,200)}));}
@@ -200,6 +231,7 @@ export class AdMemory {
       const s=JSON.parse(readFileSync(file,'utf8'));if(s.v!==1)return;
       this.titles=new Map(s.titles);this.lines=new Map(s.lines);this.suspects=new Map(s.suspects);this.aiAds=new Map(Array.isArray(s.aiAds)?s.aiAds:[]);
       this.manual=new Map(Array.isArray(s.manual)?s.manual.filter((e:unknown)=>Array.isArray(e)&&typeof e[0]==='string'&&(e[1]?.a==='block'||e[1]?.a==='allow')):[]);
+      this.hub=new Map(Array.isArray(s.hub)?s.hub.filter((e:unknown)=>Array.isArray(e)&&typeof e[0]==='string'&&(e[1]==='block'||e[1]==='allow')):[]);this.hubAt=Number(s.hubAt)||0;
       const b=Buffer.from(s.sketch,'base64');if(b.length===this.sketch.byteLength)this.sketch=new Uint16Array(b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength));
     }catch(error){console.warn(JSON.stringify({event:'ad_memory_load_failed',error:String(error).slice(0,200)}));}
   }

@@ -92,7 +92,7 @@ All settings live in one file, `.env`, next to `docker-compose.yml`. Start from 
 | AIOStreams log: `AIOSTREAMS_LOGS_URL`, `_USER`, `_PASS` | Timing to the file AIOStreams really played after a failover. Self-host only. |
 | `AUDIO_SYNC` | Timing by the voices, for videos with no subtitle track. Self-host only. |
 | `VOICE_GENDER` | Man or woman voice per line, for AI Arabic translation. Self-host only. |
-| `AI_SHARE` | Send your public AI Arabic subtitles to the public SubSyncer for review, and get its approved ones back. Self-host only, off by default. |
+| `AI_SHARE` | Send your public AI Arabic subtitles and ad lines to the public SubSyncer for review, and get its approved subtitles and ad list back. Self-host only, off by default. |
 | `HOME_SERVER` | Real-Debrid and AllDebrid with the viewer's own key, and local AI links. Only on a server at home. |
 | `SELF_HOST_FEATURES=false` | Locks every self-host feature off on a public server. |
 | Server, AI, site links | Ports, proxies, limits, the server's own AI key, your Ko-fi and X links. |
@@ -225,17 +225,18 @@ Arabic changes its words for the gender of who speaks and who is addressed, and 
 
 It reads the **whole** file (up to `VOICE_GENDER_MAX_GB`, 8 GB) through your own debrid or AIOStreams connection, and decodes the audio on this server (a minute or two of CPU for an episode). The translation waits for it up to `VOICE_GENDER_WAIT_MS` (4 minutes) and then goes on without it. The result stays in memory for 24 hours for that video and installation. Off by default; the public addon leaves it off.
 
-### Share AI subtitles (self-hosted only)
+### Share AI subtitles and ad lines (self-hosted only)
 
-Tick **Share AI subtitles with the SubSyncer hub** in the dashboard's **Self-host** tab (or set `AI_SHARE=true`). It is off until you turn it on.
+Tick **Share with the SubSyncer hub (AI subtitles and ad lines)** in the dashboard's **Self-host** tab (or set `AI_SHARE=true`). It is off until you turn it on.
 
 - **What is sent:** each new public AI subtitle made on your server. That is the subtitle text, the IMDb id, season and episode, the languages, the AI provider and model, the title and the release name. Nothing else: no keys, no installations, nothing about who watches. Uploads, dialect files and your own OpenAI-compatible link are never sent.
 - **Where:** to `AI_SHARE_URL`, which is `https://subsyncer.wixct.cc` by default. Your server gets its own key there the first time it sends. Files wait for review there, then everyone gets them.
 - **What you get:** for the title being played, your server also shows the hub's approved AI subtitles. It asks once every 6 hours per title.
+- **Ad lines:** once a day, your server also sends the lines its AI translations marked as ads, the lines learned across titles, and your own Block and Allow choices from the **Ads** tab. Only the line text is sent. Every 6 hours your server reads the hub's reviewed Block and Allow list, shown in the Ads tab as **From the hub**. Your own Block or Allow on a line always wins.
 
 The dashboard shows how many files were sent, refused or are waiting. If the hub is down, files wait and are sent later.
 
-Running a hub yourself? Set `AI_SHARE_RECEIVE=true`. Files other servers send then wait in the **Uploads** tab until you make them public. The **Sharing servers** table there lets you auto-approve or block each server.
+Running a hub yourself? Set `AI_SHARE_RECEIVE=true`. Files other servers send then wait in the **Uploads** tab until you make them public. The **Sharing servers** table there lets you auto-approve or block each server. Ad lines from those servers show in the **Ads** tab under **From sharing servers**, with how many servers reported each one. Nothing is removed until you block it, and your Block and Allow list then goes to every sharing server.
 
 ## Build from source
 

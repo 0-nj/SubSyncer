@@ -11,6 +11,7 @@ import {AIShareReceiver,AIShareSender,SHARE_REGISTRATIONS_PER_DAY} from '../src/
 import {parseAISubtitles,sha256,timingHash} from '../src/ai/subtitles.js';
 import type {AIArtifact} from '../src/ai/types.js';
 import {aiShare,saveRuntimeSettings} from '../src/runtime-settings.js';
+import {AdMemory} from '../src/shift/ad-memory.js';
 
 let dirs:string[]=[],servers:Server[]=[];
 beforeEach(()=>{dirs=[];servers=[];});
@@ -30,14 +31,15 @@ async function localPublic(service:AITranslationService,srt:string,mediaId='tt1'
  await (service as any).cache.put(a);return a;
 }
 /** A hub (receiver) on loopback and a self-hosted sender pointed at it. */
-async function setup(options:{fetch?:typeof fetch}={}){
+async function setup(options:{fetch?:typeof fetch;now?:()=>number}={}){
+ const hubAds=new AdMemory(),homeAds=new AdMemory();
  const hub=new AITranslationService({cacheDir:temp('hub-ai-')}),home=new AITranslationService({cacheDir:temp('home-ai-')});
- const receiver=new AIShareReceiver(hub,{dir:temp('hub-share-'),enabled:()=>true});
+ const receiver=new AIShareReceiver(hub,{dir:temp('hub-share-'),enabled:()=>true,adStore:()=>hubAds});
  const server=createServer((req,res)=>{void receiver.handle(req,res,new URL(req.url??'/','http://x'),'203.0.113.9').then(done=>{if(!done){res.writeHead(404);res.end();}});});
  servers.push(server);await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
  const url='http://127.0.0.1:'+(server.address() as AddressInfo).port;
- const sender=new AIShareSender(home,{dir:temp('home-share-'),enabled:()=>true,url:()=>url,fetch:options.fetch});
- return {hub,home,receiver,sender,url};
+ const sender=new AIShareSender(home,{dir:temp('home-share-'),enabled:()=>true,url:()=>url,fetch:options.fetch,now:options.now,adStore:()=>homeAds});
+ return {hub,home,receiver,sender,url,hubAds,homeAds};
 }
 
 it('sends a public AI subtitle to the hub, where it waits for review; approval makes it public there',async()=>{
@@ -138,4 +140,47 @@ it('the Self-host tick turns sharing on; a public server (SELF_HOST_FEATURES=fal
  saveRuntimeSettings({aiShare:false});expect(aiShare()).toBe(false);
  vi.stubEnv('SELF_HOST_FEATURES','false');expect(aiShare()).toBe(false);
  expect(()=>saveRuntimeSettings({aiShare:true})).toThrow(/locked/);
+});
+
+it('ads: a sharing server sends its AI-flagged lines and decisions once a day; the hub only lists them',async()=>{
+ let offset=0;const {receiver,sender,hubAds,homeAds}=await setup({now:()=>Date.now()+offset});
+ homeAds.aiAd('ترجمة وتعديل: فريق النجوم');homeAds.aiAd('Subtitles by MegaSubs Team');
+ homeAds.decide('Visit BestSubs.example for more','block');homeAds.decide('Thank you for watching, my friend.','allow');
+ await sender.syncAds();
+ const list=receiver.adList();
+ expect(list.map(r=>r.text).sort()).toEqual(['subtitles by megasubs team','thank you for watching, my friend.','visit bestsubs.example for more','ترجمة وتعديل: فريق النجوم'].sort());
+ expect(list.find(r=>r.text.startsWith('visit'))).toMatchObject({servers:1,block:1,allow:0});
+ expect(sender.status()).toMatchObject({adLines:4});
+ // Nothing is removed on the hub until its admin decides.
+ expect(hubAds.decision('Visit BestSubs.example for more')).toBeUndefined();
+ // Within a day nothing is sent again.
+ homeAds.aiAd('Another Team Credit Line');await sender.syncAds();expect(receiver.adList()).toHaveLength(4);
+ // Next day only the new line goes.
+ offset=25*3600000;await sender.syncAds();expect(receiver.adList()).toHaveLength(5);expect(sender.status().adLines).toBe(5);
+});
+
+it('ads: sharing servers read the hub\'s Block/Allow list; their own decisions win; a blocked server\'s lines stop counting',async()=>{
+ const {receiver,sender,hubAds,homeAds}=await setup();
+ hubAds.decide('Download more at SubsWorld.example','block');hubAds.decide('Okay, see you tomorrow then.','allow');hubAds.decide('Shared Team Signature Line','block');
+ homeAds.decide('Shared Team Signature Line','allow');
+ await sender.syncAds();
+ expect(homeAds.decision('Download more at SubsWorld.example')).toBe('block');
+ expect(homeAds.decision('Okay, see you tomorrow then.')).toBe('allow');
+ expect(homeAds.decision('Shared Team Signature Line')).toBe('allow');
+ expect(homeAds.hubList().find(r=>r.text==='shared team signature line')).toMatchObject({decision:'block',local:'allow'});
+ expect(sender.status().hubDecisions).toBe(3);
+ // The hub's own decision (block) and this server's allow are both kept; the server's allow went up as a vote.
+ expect(receiver.adList().find(r=>r.text==='shared team signature line')).toMatchObject({allow:1});
+ receiver.update(receiver.list()[0]!.id,{blocked:true});
+ expect(receiver.adList()).toEqual([]);
+});
+
+it('ads: the hub refuses sound tags, empty and over-long lines and counts each server once per line',async()=>{
+ const {receiver,url}=await setup();
+ const reg=await (await fetch(url+'/api/ai-share/register',{method:'POST',body:'{}'})).json() as {key:string};
+ const post=(body:unknown)=>fetch(url+'/api/ai-share/ads',{method:'POST',headers:{Authorization:'Bearer '+reg.key},body:JSON.stringify(body)});
+ expect((await post({ai:[{text:'[music]'},{text:''},{text:'x'},{text:42},{text:'Real Ad Line Here'},{text:'Real Ad Line Here'}],decisions:[{text:'Real Ad Line Here',decision:'delete'}]})).status).toBe(200);
+ expect(receiver.adList()).toEqual([expect.objectContaining({text:'real ad line here',servers:1,ai:1,block:0})]);
+ for(let i=0;i<3;i++)await post({ai:[]});
+ expect((await post({ai:[]})).status).toBe(429);
 });
