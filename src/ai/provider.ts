@@ -3,6 +3,7 @@ import { arabicProblems, conversationFlips } from './arabic-qa.js';
 import type { Term } from './terms/genre-terms.js';
 import { geminiKeys, geminiModelChain, markGeminiModelGone } from '../ai-models.js';
 import type { AIConfig } from './types.js';
+import { compatibleThinking, geminiThinkingFor, lowerThinking, thinkingHeadroom, thinkingTimeoutMs, type ThinkingLevel } from '../ai-thinking.js';
 import type { AICue } from './subtitles.js';
 import { adMemory } from '../shift/ad-memory.js';
 import { aiMarkerKind, aiMarkerLine } from '../shift/ai-markers.js';
@@ -101,7 +102,8 @@ export interface AIProviderOptions {
   /** Arabic quality pass: the batch's terms (for word-for-word renderings); unset = no quality pass. */
   quality?:{terms:Term[]};
   /** One job's key knowledge shared by its batches: keys the provider refused and per-day quotas used up ("model\nkey"). */
-  keyState?:{bad:Set<string>;daily:Set<string>};
+  /** `thinking`: the level later batches start with, once a level was refused or kept running out of room or time. */
+  keyState?:{bad:Set<string>;daily:Set<string>;thinking?:{level:ThinkingLevel|undefined;failures:number}};
   /** The model that produced the answer (`auto` resolves to a concrete one). */
   onModel?:(model:string)=>void;
   /** Last resort for a batch that will not be split again: after the repair rounds, a short line answered empty is
@@ -429,14 +431,17 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
   const compatFixes = new Set<CompatibleFix>(compatible && openAIReasoningModel(config.baseUrl, config.model) ? ['temperature', 'max_completion_tokens'] : []);
   const urlFor = (model: string) => gemini ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent` : compatible ? config.baseUrl + '/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions';
   const headers: Record<string, string> = gemini ? { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey } : compatible ? { 'Content-Type': 'application/json', ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}) } : { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}`, 'X-Title': 'SubSyncer' };
-  const compatibleBody = () => {
-    const tokens = maxTokens ?? openRouterMaxTokens(cues);
-    return { model: config.model, ...(compatFixes.has('temperature') ? {} : { temperature: 0.1 }), ...(compatFixes.has('max_completion_tokens') ? { max_completion_tokens: tokens } : { max_tokens: tokens }), ...(compatFixes.has('response_format') ? {} : { response_format: { type: 'json_object' } }), messages: [{ role: 'system', content: prompt }, { role: 'user', content: input }] };
+  // The dialogue's own need, plus room for thinking when this request thinks; never more than the credit covers (402).
+  const tokenBudget = (level?: ThinkingLevel) => Math.min(maxTokens ?? Infinity, openRouterMaxTokens(cues) + thinkingHeadroom(level));
+  const compatibleBody = (level?: ThinkingLevel) => {
+    const tokens = tokenBudget(level);
+    return { model: config.model, ...(compatFixes.has('temperature') ? {} : { temperature: 0.1 }), ...(compatFixes.has('max_completion_tokens') ? { max_completion_tokens: tokens } : { max_tokens: tokens }), ...(compatFixes.has('response_format') ? {} : { response_format: { type: 'json_object' } }), ...(compatFixes.has('thinking') ? {} : compatibleThinking(config.baseUrl, level)), messages: [{ role: 'system', content: prompt }, { role: 'user', content: input }] };
   };
-  const bodyFor = (model: string) => gemini ? {
+  const geminiThinking = (model: string, level?: ThinkingLevel) => (level && geminiThinkingFor(model, level)) || geminiThinkingConfig(model);
+  const bodyFor = (model: string, level?: ThinkingLevel) => gemini ? {
     systemInstruction: { parts: [{ text: prompt }] }, contents: [{ role: 'user', parts: [{ text: input }] }],
-    generationConfig: { temperature: 0.1, maxOutputTokens: MAX_OUTPUT_TOKENS, ...(geminiThinkingConfig(model) ? { thinkingConfig: geminiThinkingConfig(model) } : {}), responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { translations: { type: 'ARRAY', items: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, src: { type: 'STRING' }, text: { type: 'STRING' }, g: { type: 'STRING' }, skip: { type: 'STRING', enum: ['sdh', 'ad'] } }, required: ['id', 'text'], propertyOrdering: ['id', 'src', 'text', 'g', 'skip'] } } }, required: ['translations'] } },
-  } : compatible ? compatibleBody() : { model: config.model, temperature: 0.1, max_tokens: maxTokens ?? openRouterMaxTokens(cues), reasoning: { enabled: false }, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: prompt }, { role: 'user', content: input }] };
+    generationConfig: { temperature: 0.1, maxOutputTokens: MAX_OUTPUT_TOKENS + thinkingHeadroom(level), ...(geminiThinking(model, level) ? { thinkingConfig: geminiThinking(model, level) } : {}), responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { translations: { type: 'ARRAY', items: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, src: { type: 'STRING' }, text: { type: 'STRING' }, g: { type: 'STRING' }, skip: { type: 'STRING', enum: ['sdh', 'ad'] } }, required: ['id', 'text'], propertyOrdering: ['id', 'src', 'text', 'g', 'skip'] } } }, required: ['translations'] } },
+  } : compatible ? compatibleBody(level) : { model: config.model, temperature: 0.1, max_tokens: tokenBudget(level), reasoning: level ? { effort: level, exclude: true } : { enabled: false }, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: prompt }, { role: 'user', content: input }] };
   const keys = gemini ? geminiKeys(config.apiKeys ?? [config.apiKey]) : [config.apiKey];
   // Refused keys are skipped for the rest of the job; a model is used up for the day once every usable key hit its daily quota.
   const keyState = options.keyState ?? { bad: new Set<string>(), daily: new Set<string>() };
@@ -449,7 +454,15 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
   // A key that answered busy (503/429) is not "rejected" because another key then was; busy rounds wait the provider out.
   let transient: AIProviderError | undefined, busyRounds = 0, omissionRounds = 0;
   let omitReasoning = !compatible && needsReasoning(config.provider, models[modelIndex]!);
-  const timeoutMs = options.timeoutMs ?? batchTimeoutMs(cues);
+  // The first translation of the batch thinks; the targeted repair passes do not. A level the model refuses steps down,
+  // and a thinking request that runs out of time or room is sent again without thinking, so the job still finishes.
+  let thinking = keyState.thinking ? keyState.thinking.level : config.thinking;
+  const changeThinking = (to: ThinkingLevel | undefined, reason: string, remember: boolean) => {
+    console.log(JSON.stringify({ event: 'ai_thinking_changed', provider: config.provider, model: models[modelIndex], from: thinking, to: to ?? 'off', reason }));
+    const failures = (keyState.thinking?.failures ?? 0) + (remember ? 0 : 1);
+    keyState.thinking = { level: remember || failures >= 2 ? to : keyState.thinking ? keyState.thinking.level : config.thinking, failures };
+    thinking = to;
+  };
   const retries = Math.max(0, Math.min(options.retries ?? 2, 3));
   let activeCues = cues;
   const accepted = new Map<number, string>();
@@ -501,13 +514,15 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
       if (good < 0) { if (repairingLeftovers || repairingQuality) return cues.map(cue=>accepted.get(cue.id)!); throw new AIProviderError('AI provider rejected credentials or access', 401, undefined, false, 'key'); }
       keyIndex = good;
     }
+    const level = repairingOmissions || repairingLeftovers || repairingQuality ? undefined : thinking;
+    const timeoutMs = options.timeoutMs ?? thinkingTimeoutMs(batchTimeoutMs(cues), level);
     const controller = new AbortController();
     // Only the request's own timer means the model was slow; the job deadline cutting it short says nothing about the model.
     const jobLeft = (options.deadlineAt??Infinity)-Date.now();
     let requestTimedOut = false;
     const timer = setTimeout(() => { requestTimedOut = timeoutMs <= jobLeft; controller.abort(); }, Math.max(1,Math.min(timeoutMs,jobLeft)));
     if (gemini) headers['x-goog-api-key'] = keys[keyIndex]!;
-    const model = models[modelIndex]!, url = urlFor(model), body = bodyFor(model);
+    const model = models[modelIndex]!, url = urlFor(model), body = bodyFor(model, level);
     let dailyLimit = false;
     let retryDelay = Math.min(1000 * 2 ** attempt, 5000);
     try {
@@ -521,7 +536,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
       } : {
         ...body, messages:[{role:'system',content:fixPrompt},{role:'user',content:repairInput}],
       }) : {...body};
-      const response = await fetcher(url, { method: 'POST', headers: { ...headers }, body: JSON.stringify(omitReasoning ? (gemini ? {...requestBody,generationConfig:{...(body as any).generationConfig,thinkingConfig:undefined}} : openRouterRequiredReasoning(requestBody)) : requestBody), signal: controller.signal, redirect: 'error' });
+      const response = await fetcher(url, { method: 'POST', headers: { ...headers }, body: JSON.stringify(omitReasoning && !level ? (gemini ? {...requestBody,generationConfig:{...(body as any).generationConfig,thinkingConfig:undefined}} : openRouterRequiredReasoning(requestBody)) : requestBody), signal: controller.signal, redirect: 'error' });
       if (!response.ok) {
         // Some models require reasoning. A parameter rejection is unbilled;
         // retry once with that model's default instead of changing models.
@@ -531,9 +546,17 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
         if (compatible && (response.status === 400 || response.status === 422)) {
           errorBody = await boundedBody(response).catch(() => '');
           const fix = compatibleParamFix(errorBody);
-          if (fix && !compatFixes.has(fix)) { compatFixes.add(fix); attempt--; continue; }
+          if (fix === 'thinking' ? !level && !compatFixes.has(fix) : fix && !compatFixes.has(fix)) { compatFixes.add(fix!); attempt--; continue; }
         }
-        if (!compatible && !omitReasoning && response.status === 400 && (!gemini || geminiThinkingConfig(model))) {
+        // A request that asked for thinking and was refused as such (level, token room, no provider with both): unbilled.
+        if (level && [400, 404, 422].includes(response.status)) {
+          errorBody ??= await boundedBody(response).catch(() => '');
+          if (!gemini || !geminiErrorKind(response.status, errorBody)) {
+            changeThinking(/reasoning|thinking|effort/i.test(errorBody) ? lowerThinking(level) : undefined, `refused (${response.status})`, true);
+            attempt--; continue;
+          }
+        }
+        if (!compatible && !omitReasoning && !level && response.status === 400 && (!gemini || geminiThinkingConfig(model))) {
           errorBody = await boundedBody(response);
           let message = '';
           try { message = JSON.parse(errorBody)?.error?.message ?? ''; } catch {}
@@ -545,9 +568,9 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
         }
         // OpenRouter answers 402 when the credit cannot cover max_tokens and names what it can: ask once for that.
         if (!gemini && response.status === 402 && !affordRetried) {
-          errorBody = await boundedBody(response).catch(() => '');
+          errorBody ??= await boundedBody(response).catch(() => '');
           const afford = Number(/can only afford (\d+)/i.exec(errorBody)?.[1]);
-          if (Number.isSafeInteger(afford) && afford >= Math.min(1024, estimateOutputTokens(activeCues) + 256) && afford < (maxTokens ?? openRouterMaxTokens(cues))) { affordRetried = true; maxTokens = afford; attempt--; continue; }
+          if (Number.isSafeInteger(afford) && afford >= Math.min(1024, estimateOutputTokens(activeCues) + 256) && afford < tokenBudget(level)) { affordRetried = true; maxTokens = afford; attempt--; continue; }
         }
         // Gemini says in the body whether the key (invalid, expired) or the model (unknown, no access) was refused.
         let kind: 'key' | 'model' | undefined;
@@ -620,6 +643,11 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
       if (repairingLeftovers) {
         console.log(JSON.stringify({ event: 'ai_untranslated_repair_failed', target: config.targetLanguage, cues: repairingLeftovers, error: error instanceof Error ? error.message : String(error) }));
         return cues.map(cue=>accepted.get(cue.id)!);
+      }
+      // Thinking used up the room or the time, or left no usable answer: the same batch once more without it.
+      if (level && (error instanceof AITruncatedError || (requestTimedOut && !(error instanceof AIProviderError)) || (error instanceof AIProviderError && !(error instanceof AIOmissionError) && error.status === undefined))) {
+        changeThinking(undefined, error instanceof AIProviderError ? error.message : 'timeout', false);
+        attempt--; continue;
       }
       // A truncated completion repeats at the same size; the caller splits the batch.
       if (error instanceof AITruncatedError) throw error;

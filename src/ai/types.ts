@@ -13,6 +13,8 @@ export interface AIConfig {
   dialect?: string;
   /** Arabic: read the episode once first for who is who (show-card.ts); the install's choice, off by default. */
   showCard?: boolean;
+  /** Thinking before translating (ai-thinking.ts); absent = off. */
+  thinking?: import('../ai-thinking.js').ThinkingLevel;
 }
 export interface AIMetadata {
   title?: string;

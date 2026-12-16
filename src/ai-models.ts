@@ -1,5 +1,15 @@
+import type { ThinkingLevel } from './ai-thinking.js';
+import { THINKING_LEVELS } from './ai-thinking.js';
 /** Public OpenRouter catalog; no API keys or completion requests are needed. */
-export interface OpenRouterModel { id: string; name: string; free: boolean; }
+export interface OpenRouterModel { id: string; name: string; free: boolean;
+  /** Thinking levels the model takes; absent = it cannot think. `always`: thinking cannot be switched off, only kept low. */
+  thinking?: { levels: ThinkingLevel[]; always?: boolean }; }
+/** A model that thinks without naming its levels takes OpenRouter's usual three (turned into a token budget there). */
+function catalogThinking(reasoning: any): OpenRouterModel['thinking'] {
+  if (!reasoning || typeof reasoning !== 'object') return undefined;
+  const named = Array.isArray(reasoning.supported_efforts) ? THINKING_LEVELS.filter(level => reasoning.supported_efforts.includes(level)) : [];
+  return { levels: named.length ? named : ['low', 'medium', 'high'], ...(reasoning.mandatory === true ? { always: true } : {}) };
+}
 export function parseOpenRouterModels(raw: unknown): OpenRouterModel[] {
   const data = (raw as { data?: unknown })?.data;
   if (!Array.isArray(data)) throw Error('Invalid model catalog');
@@ -9,7 +19,8 @@ export function parseOpenRouterModels(raw: unknown): OpenRouterModel[] {
     if (!Array.isArray(m.architecture?.input_modalities) || !m.architecture.input_modalities.includes('text') || !Array.isArray(m.architecture?.output_modalities) || !m.architecture.output_modalities.includes('text')) continue;
     // Translation requests require JSON mode for strict cue validation.
     if (!Array.isArray(m.supported_parameters) || !m.supported_parameters.includes('response_format')) continue;
-    models.set(m.id, { id: m.id, name: m.name.slice(0, 200), free: m.pricing?.prompt === '0' && m.pricing?.completion === '0' && (!m.pricing?.request || m.pricing.request === '0') });
+    const thinking = catalogThinking(m.reasoning);
+    models.set(m.id, { id: m.id, name: m.name.slice(0, 200), free: m.pricing?.prompt === '0' && m.pricing?.completion === '0' && (!m.pricing?.request || m.pricing.request === '0'), ...(thinking ? { thinking } : {}) });
   }
   if (!models.size) throw Error('No compatible models available');
   return [...models.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));

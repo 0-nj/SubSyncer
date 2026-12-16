@@ -47,7 +47,7 @@ export function openAIReasoningModel(baseUrl: string | undefined, model: string)
   return /(^|\.)openai\.com$/i.test(compatibleHost(baseUrl).replace(/:\d+$/, '')) && /^(?:gpt-5|o\d)/i.test(model);
 }
 
-export type CompatibleFix = 'response_format' | 'temperature' | 'max_completion_tokens';
+export type CompatibleFix = 'response_format' | 'temperature' | 'max_completion_tokens' | 'thinking';
 /** Which request field a 400/422 answer refused, so the request can be sent once more without it. */
 export function compatibleParamFix(body: string): CompatibleFix | undefined {
   let message = body;
@@ -55,6 +55,7 @@ export function compatibleParamFix(body: string): CompatibleFix | undefined {
   if (/max_tokens/i.test(message) && /max_completion_tokens|unsupported|not supported/i.test(message)) return 'max_completion_tokens';
   if (/temperature/i.test(message)) return 'temperature';
   if (/response_format|json_object|json mode|json_schema/i.test(message)) return 'response_format';
+  if (/reasoning|thinking/i.test(message)) return 'thinking';
   return undefined;
 }
 

@@ -49,7 +49,7 @@ function metadata(raw: AIMetadata | undefined, apiKeys: string[]): AIMetadata {
 /** Cache identity. Do not reorder: existing artifact keys depend on this exact JSON shape. */
 export function artifactKey(input: { subtitle: string; scopeHash: string; config: AIConfig; metadata: AIMetadata }): string {
   const { config } = input;
-  return sha256(JSON.stringify({ content: sha256(input.subtitle), scopeHash: input.scopeHash, provider: config.provider, model: config.model, sourceLanguage: config.sourceLanguage, targetLanguage: config.targetLanguage, prompt: AI_PROMPT_VERSION, temperature: 0.1, format: 'srt', metadata: input.metadata, arabic: config.arabic, ...(config.dialect ? { dialect: config.dialect } : {}), ...(config.provider === 'compatible' ? { baseUrl: config.baseUrl } : {}) }));
+  return sha256(JSON.stringify({ content: sha256(input.subtitle), scopeHash: input.scopeHash, provider: config.provider, model: config.model, sourceLanguage: config.sourceLanguage, targetLanguage: config.targetLanguage, prompt: AI_PROMPT_VERSION, temperature: 0.1, format: 'srt', metadata: input.metadata, arabic: config.arabic, ...(config.dialect ? { dialect: config.dialect } : {}), ...(config.provider === 'compatible' ? { baseUrl: config.baseUrl } : {}), ...(config.thinking ? { thinking: config.thinking } : {}) }));
 }
 export const PUBLIC_SCOPE = 'public-ai-v1';
 /** Public artifacts one installation may publish for a single movie or episode. */
@@ -99,7 +99,7 @@ export class AITranslationService {
    *  and bound to the install (scope), the credential that paid for it and the prompt's context title: only the same
    *  install's own job with the same key and context may take it. */
   private readonly previews = new Map<string, { text: Promise<string[]>; expires: number }>();
-  private previewKey(batch: AICue[], config: AIConfig, context: { scope: string; title?: string; characters?: string }): string { return sha256(JSON.stringify([sha256(context.scope), sha256(JSON.stringify([config.apiKey, config.apiKeys ?? []])), context.title ?? '', context.characters ?? '', config.provider, config.model, config.targetLanguage, config.sourceLanguage ?? '', config.dialect ?? '', batch.map(cue => [cue.id, cue.start, cue.end, cue.text])])); }
+  private previewKey(batch: AICue[], config: AIConfig, context: { scope: string; title?: string; characters?: string }): string { return sha256(JSON.stringify([sha256(context.scope), sha256(JSON.stringify([config.apiKey, config.apiKeys ?? []])), context.title ?? '', context.characters ?? '', config.provider, config.model, config.targetLanguage, config.sourceLanguage ?? '', config.dialect ?? '', config.thinking ?? '', batch.map(cue => [cue.id, cue.start, cue.end, cue.text])])); }
   /** A matching preview, waiting for it if it is still running, so the batch is never requested twice. */
   private async takePreview(batch: AICue[], config: AIConfig, context: { scope: string; title?: string; characters?: string }): Promise<string[] | undefined> {
     const key = this.previewKey(batch, config, context), hit = this.previews.get(key);
@@ -254,7 +254,7 @@ export class AITranslationService {
         if (who.size) jobContext.who = who;
       };
       // Keys refused or out of daily quota stay known to every batch of this job; record the model each batch really used.
-      const keyState = { bad: new Set<string>(), daily: new Set<string>() };
+      const keyState: NonNullable<AIProviderOptions['keyState']> = { bad: new Set<string>(), daily: new Set<string>() };
       let next = 0;
       const translated = cues.map(cue => ({ ...cue }));
       let failed = false;let completed=Object.keys(checkpoint.completed).length;

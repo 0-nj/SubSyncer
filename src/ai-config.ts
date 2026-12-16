@@ -1,4 +1,5 @@
 import { geminiKeys, geminiModelChain, isFreeGeminiModel } from './ai-models.js';
+import { parseThinking, type ThinkingLevel } from './ai-thinking.js';
 import type { SourceValidation } from './source-validation.js';
 import { arabicDialect, RETIRED_ARABIC_DIALECTS } from './arabic-dialects.js';
 import { COMPATIBLE_NAME, compatibleFetch, compatibleParamFix, listCompatibleModels, localAIAllowed, normalizeCompatibleBaseUrl } from './ai-compatible.js';
@@ -22,6 +23,8 @@ export interface AIConfig {
   /** Arabic, the install's own key: read the episode once first for who is who (show-card.ts). Off by default: more
    *  accurate, but a job takes longer and costs about a third more. */
   showCard?: boolean;
+  /** Thinking before translating, the install's own key only (ai-thinking.ts); absent = off. */
+  thinking?: ThinkingLevel;
 }
 
 /** Server OpenRouter key for Arabic installs without their own AI (BUILTIN_OPENROUTER_KEY/MODEL); unset = off. */
@@ -53,10 +56,11 @@ export function validateAIConfig(raw: Record<string, unknown>, targetLanguage: s
   const sourceLanguage = 'auto';
   if (raw.aiSharePublic !== undefined && typeof raw.aiSharePublic !== 'boolean') throw Error('Invalid subtitle sharing setting');
   if (raw.aiShowCard !== undefined && typeof raw.aiShowCard !== 'boolean') throw Error('Invalid AI setting');
+  const thinking = parseThinking(raw.aiThinking);
   if (raw.aiArabicDialect !== undefined && raw.aiArabicDialect !== '' && raw.aiArabicDialect !== 'msa' && !arabicDialect(raw.aiArabicDialect) && !RETIRED_ARABIC_DIALECTS.has(String(raw.aiArabicDialect).trim().toLowerCase())) throw Error('Invalid Arabic dialect');
   const dialect = targetLanguage === 'ar' ? arabicDialect(raw.aiArabicDialect)?.code : undefined;
   const arabic={punctuation:raw.arabicPunctuation===true,diacritics:raw.arabicDiacritics===true,numerals:raw.arabicNumerals===true};
-  return { ...(targetLanguage==='ar'&&Object.values(arabic).some(Boolean)?{arabic}:{}),provider: raw.aiProvider, apiKey, ...(keys.length > 1 ? { apiKeys: keys } : {}), model, ...(baseUrl ? { baseUrl } : {}), sourceLanguage, targetLanguage, ...(dialect ? { dialect } : {}), ...(targetLanguage === 'ar' && raw.aiShowCard === true ? { showCard: true } : {}), sharePublic: true };
+  return { ...(targetLanguage==='ar'&&Object.values(arabic).some(Boolean)?{arabic}:{}),provider: raw.aiProvider, apiKey, ...(keys.length > 1 ? { apiKeys: keys } : {}), model, ...(baseUrl ? { baseUrl } : {}), sourceLanguage, targetLanguage, ...(dialect ? { dialect } : {}), ...(targetLanguage === 'ar' && raw.aiShowCard === true ? { showCard: true } : {}), ...(thinking ? { thinking } : {}), sharePublic: true };
 }
 
 /** Authenticate and check model access without generating billable text. */

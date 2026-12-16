@@ -49,6 +49,21 @@ function renderModelOptions(show=false){
  const expanded=show && matches.length>0;list.hidden=!expanded;input.setAttribute('aria-expanded',String(expanded));input.removeAttribute('aria-activedescendant');if(expanded)positionModelOptions();else list.classList.remove('opens-up');
  $('ai-model-catalog-status').textContent=modelLoading?modelText('Loading models…','جارٍ تحميل النماذج…'):modelError?modelText('Catalog unavailable. Type a model ID.','القائمة غير متاحة. اكتب معرّف النموذج.'):show && !matches.length?modelText('No matches. You can type a model ID.','لا توجد نتائج. يمكنك كتابة معرّف النموذج.'):show && matches.length>MODEL_OPTION_LIMIT?modelText('Showing '+MODEL_OPTION_LIMIT+' of '+matches.length+' models. Type to narrow the list.','عرض '+MODEL_OPTION_LIMIT+' من '+matches.length+' نموذجًا. اكتب لتضييق القائمة.'):'';
 }
+// Thinking: only the levels the chosen model takes (its catalog entry); every level while the model is not in a loaded list.
+const THINKING_ALL=['minimal','low','medium','high','xhigh','max'];
+const thinkingNames={'':['Off','إيقاف'],minimal:['Minimal','أدنى حد'],low:['Low','منخفض'],medium:['Medium','متوسط'],high:['High','عالٍ'],xhigh:['Extra high','عالٍ جدًا'],max:['Max','الأقصى']};
+let thinkingWanted='';
+function restoreThinking(level){thinkingWanted=THINKING_ALL.includes(level)?level:'';}
+function thinkingState(){
+ const provider=$('ai-provider').value,id=$('ai-model').value.trim(),known=provider==='openrouter'?(modelCatalogs[modelCatalogKey()]||[]).find(m=>m.id===id):undefined;
+ const levels=provider==='gemini'?['low','medium','high']:known?known.thinking?.levels||[]:THINKING_ALL,pick=$('ai-thinking');
+ // The choice comes back when a model that takes it is picked again.
+ const value=levels.includes(thinkingWanted)?thinkingWanted:'';
+ pick.replaceChildren(...['',...levels].map(level=>{const o=document.createElement('option');o.value=level;o.textContent=modelText(...thinkingNames[level]);return o;}));
+ pick.value=value;pick.disabled=!levels.length;
+ $('ai-thinking-hint').textContent=!levels.length?modelText('This model cannot think before it answers.','هذا النموذج لا يدعم التفكير قبل الإجابة.'):modelText('The AI thinks before it translates. It may be more accurate, but it takes longer and costs more on your AI account. Low is a good start. If thinking takes too long, that part is translated without it.','يفكّر الذكاء الاصطناعي قبل أن يترجم. قد تكون الترجمة أدق، لكنها تستغرق وقتًا أطول وتكلّف أكثر من رصيد حسابك. ابدأ بالمستوى المنخفض. إذا طال التفكير يُترجم ذلك الجزء بدونه.')+(known?.thinking?.always?' '+modelText('This model always thinks a little, even when Off.','هذا النموذج يفكّر قليلًا دائمًا، حتى عند الإيقاف.'):provider==='compatible'?' '+modelText('Not every service takes every level. With Off, some services still use their own default.','لا تدعم كل الخدمات كل المستويات. وعند الإيقاف قد تستخدم بعض الخدمات إعدادها الافتراضي.'):'');
+}
+$('ai-thinking').addEventListener('change',()=>{thinkingWanted=$('ai-thinking').value;});
 async function compatibleModels(){
  const token=typeof installToken==='string'?installToken:'';
  const response=await fetch('/api/validate/source',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'ai-models',values:{aiProvider:'compatible',aiBaseUrl:$('ai-base-url').value.trim(),aiApiKey:$('ai-key').value.trim()},installToken:token||undefined}),signal:AbortSignal.timeout(20000)});
@@ -60,15 +75,15 @@ async function loadModels(){
  if(provider==='compatible'&&(!/^https?:\/\/\S+/i.test($('ai-base-url').value.trim())||(!$('ai-key').value.trim()&&document.querySelector('.video-source')?.dataset.homeServer!=='1')))return;
  catalogAttempts.add(catalogKey);modelLoading=true;modelError=false;renderModelOptions();
  try{const models=provider==='compatible'?await compatibleModels():await (async()=>{const response=await fetch('/api/ai/models/'+provider+'?mode='+mode,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)});if(!response.ok)throw Error();const body=await response.json();if(!Array.isArray(body.models)||!body.models.length)throw Error();return body.models;})();modelCatalogs[catalogKey]=models.filter(m=>typeof m.id==='string' && typeof m.name==='string');}
- catch{modelError=true;}finally{modelLoading=false;renderModelOptions(document.activeElement===$('ai-model'));if(catalogKey!==modelCatalogKey() && $('ai-enabled').checked && !catalogAttempts.has(modelCatalogKey()))void loadModels();}
+ catch{modelError=true;}finally{modelLoading=false;thinkingState();renderModelOptions(document.activeElement===$('ai-model'));if(catalogKey!==modelCatalogKey() && $('ai-enabled').checked && !catalogAttempts.has(modelCatalogKey()))void loadModels();}
 }
 function modelPickerState(){
  $('ai-model').required=$('ai-enabled').checked;
  $('ai-model-label').textContent=modelText('Choose a model','اختر نموذجًا');$('ai-model').placeholder=modelText('Search or type a model ID','ابحث أو اكتب معرّف النموذج');
- renderModelOptions(document.activeElement===$('ai-model'));
+ thinkingState();renderModelOptions(document.activeElement===$('ai-model'));
  if($('ai-enabled').checked && $('ai-provider').value!=='compatible' && !catalogAttempts.has(modelCatalogKey()))void loadModels();
 }
-$('ai-model').addEventListener('input',()=>{providerModels[$('ai-provider').value]=$('ai-model').value.slice(0,160);renderModelOptions(true);});
+$('ai-model').addEventListener('input',()=>{providerModels[$('ai-provider').value]=$('ai-model').value.slice(0,160);thinkingState();renderModelOptions(true);});
 $('ai-model').addEventListener('focus',()=>{renderModelOptions(true);if(modelError||($('ai-provider').value==='compatible'&&!catalogAttempts.has(modelCatalogKey())))void loadModels();});
 $('ai-base-url').addEventListener('change',()=>{modelError=false;if(document.activeElement===$('ai-model'))void loadModels();});
 window.addEventListener('resize',()=>{if(!$('ai-model-options').hidden)positionModelOptions();});
