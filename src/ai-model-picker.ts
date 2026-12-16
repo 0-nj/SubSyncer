@@ -63,7 +63,8 @@ function thinkingState(){
  pick.value=value;pick.disabled=!levels.length;
  $('ai-thinking-hint').textContent=!levels.length?modelText('This model cannot think before it answers.','هذا النموذج لا يدعم التفكير قبل الإجابة.'):modelText('The AI thinks before it translates. It may be more accurate, but it takes longer and costs more on your AI account. Low is a good start. If thinking takes too long, that part is translated without it.','يفكّر الذكاء الاصطناعي قبل أن يترجم. قد تكون الترجمة أدق، لكنها تستغرق وقتًا أطول وتكلّف أكثر من رصيد حسابك. ابدأ بالمستوى المنخفض. إذا طال التفكير يُترجم ذلك الجزء بدونه.')+(known?.thinking?.always?' '+modelText('This model always thinks a little, even when Off.','هذا النموذج يفكّر قليلًا دائمًا، حتى عند الإيقاف.'):provider==='compatible'?' '+modelText('Not every service takes every level. With Off, some services still use their own default.','لا تدعم كل الخدمات كل المستويات. وعند الإيقاف قد تستخدم بعض الخدمات إعدادها الافتراضي.'):'');
 }
-$('ai-thinking').addEventListener('change',()=>{thinkingWanted=$('ai-thinking').value;});
+// On input too: the form may redraw this menu on input, before change.
+for(const type of ['input','change'])$('ai-thinking').addEventListener(type,()=>{thinkingWanted=$('ai-thinking').value;});
 async function compatibleModels(){
  const token=typeof installToken==='string'?installToken:'';
  const response=await fetch('/api/validate/source',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'ai-models',values:{aiProvider:'compatible',aiBaseUrl:$('ai-base-url').value.trim(),aiApiKey:$('ai-key').value.trim()},installToken:token||undefined}),signal:AbortSignal.timeout(20000)});

@@ -95,12 +95,13 @@ describe('AI thinking', () => {
     expect(key()).toBe(artifactKey({ subtitle: 's', scopeHash: 'h', config: { ...base, thinking: undefined }, metadata: {} }));
   });
   it('setup menu: the chosen model\'s levels, the saved choice kept while the list loads, Off when a model cannot think', () => {
-    const part = aiModelPickerScript.slice(aiModelPickerScript.indexOf('const THINKING_ALL'), aiModelPickerScript.indexOf("$('ai-thinking').addEventListener"));
-    const els: Record<string, any> = { 'ai-provider': { value: 'openrouter' }, 'ai-model': { value: 'a/ds' }, 'ai-thinking-hint': {}, 'ai-thinking': { options: [], replaceChildren(...o: any[]) { this.options = o.map(x => x.value); } } };
+    const part = aiModelPickerScript.slice(aiModelPickerScript.indexOf('const THINKING_ALL'), aiModelPickerScript.indexOf('async function compatibleModels'));
+    const els: Record<string, any> = { 'ai-provider': { value: 'openrouter' }, 'ai-model': { value: 'a/ds' }, 'ai-thinking-hint': {}, 'ai-thinking': { options: [], on: {}, addEventListener(type: string, fn: () => void) { this.on[type] = fn; }, replaceChildren(...o: any[]) { this.options = o.map(x => x.value); } } };
     const catalogs: Record<string, any> = {};
     const ui = new Function('$', 'document', 'modelCatalogs', 'modelCatalogKey', 'modelText', part + ';return {restoreThinking,thinkingState};')((id: string) => els[id], { createElement: () => ({}) }, catalogs, () => 'key', (en: string) => en);
     const pick = els['ai-thinking'];
     ui.thinkingState(); expect(pick.value).toBe('');
+    pick.value = 'low'; pick.on.input(); ui.thinkingState(); expect(pick.value).toBe('low');
     ui.restoreThinking('max'); ui.thinkingState(); expect(pick.value).toBe('max'); expect(pick.options).toHaveLength(7);
     catalogs.key = [{ id: 'a/ds', thinking: { levels: ['low', 'high', 'max'] } }, { id: 'c/plain' }];
     ui.thinkingState(); expect(pick.options).toEqual(['', 'low', 'high', 'max']); expect(pick.value).toBe('max');
