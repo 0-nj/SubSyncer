@@ -8,16 +8,17 @@ export function parseThinking(value: unknown): ThinkingLevel | undefined {
   return value as ThinkingLevel;
 }
 /**
- * Hidden thinking is billed and counted as output: room for it on top of what the dialogue needs. Measured 2026-12-16
- * (DeepSeek V4.1 Flash 1214, 175 lines): 10-18k tokens at low, 15-19k at high, 13-37k at max when it ends by itself; now
- * and then it never ends (300k tokens, nine minutes, no answer), which this limit stops.
+ * Hidden thinking is billed and counted as output: room for it on top of what the dialogue needs, by the number of lines.
+ * Measured 2026-12-16 (DeepSeek V4.1 Flash 1214): 60-115 tokens a line at low, 85-125 at high, 75-290 at max when it ends by
+ * itself; now and then it never ends, which this limit stops while there is still time to ask again (provider.ts).
  */
-const HEADROOM_TOKENS: Record<ThinkingLevel, number> = { minimal: 8192, low: 32768, medium: 40960, high: 49152, xhigh: 65536, max: 65536 };
-export const thinkingHeadroom = (level: ThinkingLevel | undefined): number => level ? HEADROOM_TOKENS[level] : 0;
-const EXTRA_MS: Record<ThinkingLevel, number> = { minimal: 60_000, low: 150_000, medium: 200_000, high: 270_000, xhigh: 330_000, max: 330_000 };
-/** OpenRouter answers the headers at once and may think longer. Others stay below Node's own five-minute wait for them, so a
- *  slow model counts as a timeout and not as a lost connection. */
-export const thinkingTimeoutMs = (base: number, level: ThinkingLevel | undefined, openRouter = false): number => level ? Math.min(openRouter ? 400_000 : 290_000, base + EXTRA_MS[level]) : base;
+const ROOM_TOKENS: Record<ThinkingLevel, [base: number, line: number]> = { minimal: [4000, 60], low: [6000, 150], medium: [6000, 175], high: [6000, 200], xhigh: [12000, 250], max: [16000, 250] };
+export const thinkingHeadroom = (level: ThinkingLevel | undefined, lines: number): number => level ? Math.min(65536, ROOM_TOKENS[level][0] + ROOM_TOKENS[level][1] * lines) : 0;
+/** 8 ms a token: 125 tokens a second. OpenRouter answers the headers at once and may think longer. Others stay below Node's
+ *  own five-minute wait for them, so a slow model counts as a timeout and not as a lost connection. */
+export const thinkingTimeoutMs = (base: number, level: ThinkingLevel | undefined, lines: number, openRouter = false): number => level ? Math.min(openRouter ? 400_000 : 290_000, base + Math.max(60_000, thinkingHeadroom(level, lines) * 8)) : base;
+/** After thinking that did not end: the same lines once more at low, and only then without thinking. */
+export const calmerThinking = (level: ThinkingLevel): ThinkingLevel | undefined => level === 'low' || level === 'minimal' ? undefined : 'low';
 /** The level to try after a model refused this one; undefined = translate without thinking. */
 export const lowerThinking = (level: ThinkingLevel): ThinkingLevel | undefined => level === 'max' || level === 'xhigh' ? 'high' : level === 'minimal' ? 'low' : undefined;
 

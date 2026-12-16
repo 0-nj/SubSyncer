@@ -59,7 +59,30 @@ export const MAX_JOB_INPUT_BYTES = 600_000;
 export const TRANSLATION_BATCH_CUES = 175;
 /** Estimated output tokens per request: half the provider ceiling, leaving room for JSON and drift. */
 export const TRANSLATION_BATCH_OUTPUT_TOKENS = 8000;
-export function batches(cues: AICue[]): AICue[][] {
+/**
+ * Lines per request. A model that thinks spends time on every line before it writes the first, so its parts are small and
+ * run side by side; OpenRouter takes many at once. Gemini keys count requests per day, so they keep the long parts.
+ */
+export const partCues = (config: Pick<AIConfig, 'provider' | 'thinking'>): number => config.provider === 'gemini' ? TRANSLATION_BATCH_CUES : config.thinking ? 60 : config.provider === 'openrouter' ? 90 : TRANSLATION_BATCH_CUES;
+/** Requests one job keeps open. A server on the home network answers one at a time, so more would only time out there. */
+export const partsAtOnce = (config: Pick<AIConfig, 'provider' | 'baseUrl'>): number => config.provider === 'openrouter' ? 6 : config.provider === 'compatible' && !/^http:/i.test(config.baseUrl ?? '') ? 4 : 2;
+/** Parts of about the same length, each ending at the longest pause near its end: a scene is rarely cut in two. */
+function evenParts(cues: AICue[], size: number): AICue[][] {
+  const result: AICue[][] = [];
+  for (let from = 0, left = Math.ceil(cues.length / size); from < cues.length; left--) {
+    const rest = cues.length - from;
+    let end = cues.length;
+    if (left > 1) {
+      const target = from + Math.round(rest / left), reach = Math.min(Math.floor(size / 6), size - Math.round(rest / left) + Math.floor(size / 6));
+      end = target;
+      for (let i = Math.max(from + 1, target - reach); i <= Math.min(cues.length - 1, target + reach); i++) if (cues[i]!.start - cues[i - 1]!.end > cues[end]!.start - cues[end - 1]!.end) end = i;
+    }
+    result.push(cues.slice(from, end)); from = end;
+  }
+  return result;
+}
+export function batches(cues: AICue[], size = TRANSLATION_BATCH_CUES): AICue[][] {
+  if (size < TRANSLATION_BATCH_CUES) return evenParts(cues, size).flatMap(part => batches(part));
   const result: AICue[][] = [];
   let batch: AICue[] = [], tokens = 0;
   for (const cue of cues) {
@@ -71,6 +94,8 @@ export function batches(cues: AICue[]): AICue[][] {
   return result;
 }
 
+/** Lines shown on either side of a part, not translated there. */
+const CONTEXT_CUES = 10;
 type Checkpoint={completed:Record<string,string[]>;chargedScopes?:string[];providersUsed?:Array<{provider:'gemini'|'openrouter'|'compatible';model:string}>};
 const DIALECT_TTL_MS=6*3600000,DIALECT_MAX=300;
 /** `{\\anN}` at the start of a cue (a line moved off the bottom, over on-screen text): taken out of the text the model
@@ -93,7 +118,7 @@ export class AITranslationService {
   private dialectPut(artifact:AIArtifact){this.dialectResults.set(artifact.id,{artifact,expires:Date.now()+DIALECT_TTL_MS});while(this.dialectResults.size>DIALECT_MAX)this.dialectResults.delete(this.dialectResults.keys().next().value!);}
   private readonly cache: AIArtifactCache;
   private readonly jobs = new WorkLimiter(2, 24);
-  private readonly providerWork = new WorkLimiter(3, 8);
+  private readonly providerWork = new WorkLimiter(12, 48);
   private readonly inFlight = new Map<string, Promise<AIArtifact>>();
   /** Opening batches translated (or being translated) while their source was still being read, keyed by exact batch content
    *  and bound to the install (scope), the credential that paid for it and the prompt's context title: only the same
@@ -116,8 +141,10 @@ export class AITranslationService {
   async preview(subtitle: string, rawConfig: AIConfig, context: { scope: string; title?: string; characters?: string }, deadlineAt = Date.now() + 300000): Promise<string | undefined> {
     const config = validateAIConfig(rawConfig), title = { title: context.title, characters: context.characters };
     if (typeof context.scope !== 'string' || !context.scope || context.scope.length > 256) throw Error('AI cache scope is required');
-    const cues = parseAISubtitles(normalizeSubtitle(subtitle)), positions = takePositions(cues), chunks = batches(cues);
+    const cues = parseAISubtitles(normalizeSubtitle(subtitle)), positions = takePositions(cues), chunks = batches(cues, partCues(config));
     if (chunks.length < 2) return undefined;
+    // Every part waits for the show card, which needs the whole episode: an early opening would be thrown away (and paid).
+    if (this.cardWanted(config)) return undefined;
     const first = chunks[0]!, now = Date.now();
     for (const [key, value] of this.previews) if (value.expires <= now || this.previews.size > 200) this.previews.delete(key);
     const pending = this.translateSplitting(first, cues, config, title, deadlineAt);
@@ -126,12 +153,13 @@ export class AITranslationService {
     const output = first.map((cue, i) => ({ ...cue, text: withPosition(positions, cue.id, finishCue(config, cue, text[i]!)) })).filter(cue => cue.text.trim());
     return output.length ? formatArabic(renderAISrt(output), { ...config.arabic, genderMarks: true, punctuation: false, display: false }) : undefined;
   }
+  private cardWanted(config: AIConfig): boolean { return config.showCard === true && this.options.showCard !== false && /^ar(?:-|$)/i.test(config.targetLanguage); }
   private readonly names: ShowNames;
   constructor(private readonly options: AIServiceOptions) { this.names = new ShowNames(options.cacheDir ? join(options.cacheDir, 'names') : undefined); this.cache = new AIArtifactCache(options);this.checkpoints=new PrivateRecords(options.cacheDir?join(options.cacheDir,'checkpoints'):undefined); }
   /** Translate one batch; a truncated completion (or one that keeps timing out or dropping cues) is retried as two halves, never as the same request. */
   /** `title`: the title and cast list the prompt carries as context. */
   private async translateSplitting(batch: AICue[], cues: AICue[], config: AIConfig, title: JobContext, deadline: number, depth = 0, job: Pick<AIProviderOptions,'keyState'|'onModel'> = {}): Promise<string[]> {
-    const start = batch[0]!.id - 1, before = cues.slice(Math.max(0, start - 6), start), after = cues.slice(start + batch.length, start + batch.length + 6);
+    const start = batch[0]!.id - 1, before = cues.slice(Math.max(0, start - CONTEXT_CUES), start), after = cues.slice(start + batch.length, start + batch.length + CONTEXT_CUES);
     const found = termsInCues(title.terms ?? [], batch, [...before, ...after]), names = title.names ? namesIn(title.names, batch) : [];
     const context = { title: title.title, characters: title.characters, ...(title.show ? { show: title.show } : {}), before, after, ...(found.length ? { terms: found.map(f => termHint(f.term)) } : {}), ...(names.length ? { names } : {}) };
     const sent = title.hints?.size || title.voices?.size || title.to?.size || title.who?.size ? batch.map(cue => {
@@ -230,18 +258,18 @@ export class AITranslationService {
     request.beforeProvider?.();
     const job = this.jobs.run(() => this.cache.withGenerationLock(key, async (): Promise<AIArtifact> => {
       // Batch indices are only reusable with the same partitioning policy.
-      const checkpointKey=sha256(JSON.stringify([key,'output-tokens-v2',TRANSLATION_BATCH_CUES,TRANSLATION_BATCH_OUTPUT_TOKENS]));
+      const checkpointKey=sha256(JSON.stringify([key,'even-parts-v3',partCues(config),TRANSLATION_BATCH_OUTPUT_TOKENS]));
       const checkpoints=config.dialect?this.dialectCheckpoints:this.checkpoints;
       const checkpoint=checkpoints.get(checkpointKey)??{completed:{}};
       // One charge per installation and job: resuming saved batches after a
       // failure is free. Retries are bounded by the caller's backoff instead.
       const scope=sha256(request.scope);checkpoint.chargedScopes??=[];
       if(request.beforeGenerate&&!checkpoint.chargedScopes.includes(scope)){await request.beforeGenerate();checkpoint.chargedScopes.push(scope);checkpoints.put(checkpointKey,checkpoint);}
-      const chunks = batches(cues);
-      // Pass 0 (Arabic): the model reads the episode's lines about people once and the show card joins the context of
-      // every batch after the first. Batch 0 starts at the same time without it (2026-12-09: waiting added 8–39 s a job);
-      // a job of one batch makes no card.
-      const cardFor = chunks.length > 1 && arabicTarget && config.showCard === true && this.options.showCard !== false && chunks.some((_, index) => index > 0 && !checkpoint.completed[String(index)]);
+      const chunks = batches(cues, partCues(config));
+      // Pass 0 (Arabic): the model reads the episode's lines about people once, and every part gets the show card. All wait
+      // for it (3-5 s): without it the opening held most of the wrong genders (Attack on Titan S01E01, 2026-12-16), and the
+      // parts running side by side win the time back. A job of one part makes no card.
+      const cardFor = chunks.length > 1 && this.cardWanted(config) && chunks.some((_, index) => !checkpoint.completed[String(index)]);
       const cardReady = cardFor ? showCard(cues, config, { title: request.metadata?.title, characters: request.characters, hints, voices: calls?.size ? calls : undefined }, { fetch: this.options.fetch, deadlineAt: Math.min(deadline, Date.now() + SHOW_CARD_TIMEOUT_MS) }).catch(() => undefined) : undefined;
       const useCard = async () => {
         const card = await cardReady;
@@ -263,7 +291,7 @@ export class AITranslationService {
         const output=chunks.slice(0,end).flat().map(cue=>translated[cue.id-1]!).filter(cue=>cue.text.trim());
         if(output.length)request.onPartial?.(formatArabic(renderAISrt(output),{...config.arabic,genderMarks:true,punctuation:false,display:false}));};
       request.onProgress?.({completed,total:chunks.length,provider:config.provider,model:config.model});
-      const worker = async (single=false) => {
+      const worker = async () => {
         while (!failed) {
           if (Date.now() >= deadline) { failed = true; throw Error('AI translation exceeded fifteen-minute job limit; retry to resume saved progress'); }
           const batchIndex=next++,batch = chunks[batchIndex];
@@ -272,17 +300,15 @@ export class AITranslationService {
           try {
             const saved=checkpoint.completed[String(batchIndex)];
             const used=new Set<string>();
-            // batch 0 runs on a copy, so the card that arrives meanwhile never changes a batch half-way
-            const text=saved??await this.takePreview(batch,config,{scope:request.scope,title:request.metadata?.title,characters:request.characters})??await this.translateSplitting(batch,cues,config,single?{...jobContext}:jobContext,deadline,0,{keyState,onModel:model=>used.add(model)});
+            const text=saved??await this.takePreview(batch,config,{scope:request.scope,title:request.metadata?.title,characters:request.characters})??await this.translateSplitting(batch,cues,config,jobContext,deadline,0,{keyState,onModel:model=>used.add(model)});
             if(!saved){checkpoint.providersUsed??=[];for(const model of used.size?[...used]:[config.model])if(!checkpoint.providersUsed.some(p=>p.provider===config.provider&&p.model===model))checkpoint.providersUsed.push({provider:config.provider,model});checkpoint.completed[String(batchIndex)]=text;checkpoints.put(checkpointKey,checkpoint);completed++;}
             request.onProgress?.({completed,total:chunks.length,provider:config.provider,model:config.model});
-            for (let i = 0; i < batch.length; i++) translated[batch[i]!.id - 1]!.text = withPosition(positions, batch[i]!.id, finishCue(config, batch[i]!, text[i]!));done.add(batchIndex);partial();if(single)return;
+            for (let i = 0; i < batch.length; i++) translated[batch[i]!.id - 1]!.text = withPosition(positions, batch[i]!.id, finishCue(config, batch[i]!, text[i]!));done.add(batchIndex);partial();
           } catch (error) { failed = true; throw error; }
         }
       };
-      await worker(true);
       await useCard();
-      const results = await Promise.allSettled([worker(), worker()]);
+      const results = await Promise.allSettled(Array.from({ length: partsAtOnce(config) }, () => worker()));
       const failure = results.find(result => result.status === 'rejected');
       if (failure?.status === 'rejected') throw failure.reason;
       // Every input ID was validated, including explicit SDH omissions. Keep the

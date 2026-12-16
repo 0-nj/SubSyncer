@@ -5,7 +5,8 @@
  *  - balanceLines:   lines over 42 characters split into two, bottom line the longer, never after a preposition
  *  - arabicProblems: what a second pass should fix (dialect words in Fusha, translationese, lost dual, "2 أيام",
  *                    English left in the line, a term translated word for word, letters of another script or a Latin
- *                    acronym inside the Arabic, "you" forms that contradict the model's own "g" or the cast list)
+ *                    acronym inside the Arabic, "you" forms that contradict the model's own "g" or the cast list,
+ *                    a verb not shortened after أن / لن / لم, "you" in the plural for two people)
  */
 import { foldArabic, forbiddenUsed, termUsed, type Term } from './terms/genre-terms.js';
 import { hintGender } from './hint-gender.js';
@@ -59,7 +60,8 @@ const TRANSLATIONESE: Array<[RegExp, string]> = [
   [/هيا يا رجل/, '"هيا يا رجل" for "Come on, man": say it naturally'],
   [/انه من المستحيل/, '"إنه من المستحيل": write يستحيل'],
 ];
-const SOURCE_DUAL = /\b(?:you two|both of you|you both|the two of you|you guys both)\b/i;
+// not "you're both": "you're both a coward and a liar" is one person
+const SOURCE_DUAL = /\b(?:you two|both of you|you both|the two of you|you guys both|the pair of you|n?either of you)\b/i;
 const ARABIC_DUAL = /(?:انتما|هما|كما|تما)(?![ء-ي])|[ء-ي]{2,}(?:ان|ين|تان|تين)(?![ء-ي])/;
 /** English words an Arabic line should not keep: lowercase words (names, brands and acronyms are capitalised). */
 const LATIN_LEFTOVER = /(?<![A-Za-z])[a-z][a-z'-]{2,}(?![A-Za-z])/;
@@ -193,6 +195,183 @@ export function conversationFlips(cues: Array<{ id: number; start: number; end: 
   }
   return out;
 }
+/* ---- Grammar of Modern Standard Arabic. Every rule is closed or shape-checked: a false alarm costs a paid request. ---- */
+const set = (words: string) => new Set(words.split(' '));
+/** Without tashkeel, but with the hamza and ى kept (foldArabic drops them, and here they tell a verb from a noun). */
+const unvowel = (word: string) => word.replace(/[ً-ٰٟـ]/g, '');
+interface Word { raw: string; word: string; /** nothing but white space before it */ joined: boolean }
+function wordsOf(plain: string): Word[] {
+  let end = 0;
+  return [...plain.matchAll(/[ء-غف-ي][ء-ٰٟ]*/g)].map(m => {
+    const joined = /^\s+$/.test(plain.slice(end, m.index)); end = m.index + m[0].length;
+    return { raw: m[0], word: unvowel(m[0]), joined };
+  });
+}
+/** "النساء لن ينجون": the ن of the feminine plural stays, so a line about women is left alone. */
+const WOMEN = /\b(?:women|girls|ladies|sisters|daughters|mothers|wives|moms|nuns)\b/i, WOMEN_AR = /(?:^|[^ء-ي])(?:[وف]?(?:هن|انتن)|\S{0,3}(?:نساء|فتيات|بنات|سيدات|اخوات|امهات))(?![ء-ي])/;
+/** Two-letter stems of weak verbs (ending in a vowel, or beginning with a dropped و): تبقين is "you stay", while تخمين, تأمين or تشرين are nouns. */
+const DEFECTIVE = set('بق نس مش عط أت كف بك حك رم خش رض عن بن قض جر نه خف دع رج خل نج شف غن حم قع صل جد ضع قف ثق هب رث');
+const HOLLOW_A = set('نام خاف غار هاب حار شائ');
+/** The verb of the five (تفعلين، يفعلون، يفعلان) that keeps its ن, split into stem and ending. `noun`: a noun could stand
+ *  here too (أن is also أنّ), so the stem must look like a verb. A ن of the root (يكون، تبين، يتعاون، تستعين) is not an ending. */
+function fiveVerb(word: string, noun: boolean): { stem: string; ending: string; suffix: string } | undefined {
+  const m = /^([يت])([ء-ي]+?)(ون|ين|ان)(ني|هما|هم|هن|ها|ه|كما|كم|ك)?$/.exec(word);
+  if (!m) return undefined;
+  const [, prefix, body, ending, suffix = ''] = m as unknown as [string, string, string, string, string?];
+  if (ending === 'ين' && prefix === 'ي') return undefined;
+  if (/^(?:ت|ست)?.$/.test(body) && !(body === 'ر' && ending !== 'ان')) return undefined; // يخون، يتبين، يستعين; but يرون is "they see"
+  if (/ا$/.test(body) || (ending !== 'ان' && /ي$/.test(body)) || (ending === 'ان' && body.length < 3)) return undefined; // يعاون، تونسيين، يهان
+  if (noun) {
+    if (/^(?:ا|ي(?!أس)|وأم|هودي|لفز|مثال|ذكار|ركم|رجما|لميذ)/.test(body) || /^..ي.$/.test(body)) return undefined; // تاجرين، تيتان، تقريرين
+    if (prefix === 'ت' && ending !== 'ان' && body.length === 2 && !DEFECTIVE.has(body)) return undefined;
+    if (/^.ا.$/.test(body) && !HOLLOW_A.has(body)) return undefined; // تمارين
+    if (/^..ا.$/.test(body) && !/^(?:.[تطد]|ن)/.test(body)) return undefined; // تمثالين; but تحتاجين
+    if (prefix === 'ت' && /ت$/.test(body) && !/^(?:أت|صمت|ثبت|سكت|لتفت|كبت)$/.test(body)) return undefined; // تذكرتين
+  }
+  return { stem: prefix + body, ending, suffix };
+}
+/** A name written like such a verb (Tyson تايسون, Trenton ترينتون) after أنّ. */
+const NAME_LIKE_VERB = /\b(?!Then\b|Than\b|Children\b|Again\b)(?:T|Y|Ch|J)[a-z]*(?:n|ns|ne|nes)\b/;
+/** لم is also لِمَ "why", which leaves the verb as it is: only a line that cannot be asking why is checked. */
+const ASKS_WHY = /\b(?:why|what|how come)\b/i, NEGATIVE = /n['’]t\b|\b(?:not|never|no|nobody|nothing|none|neither|nor|without|cannot)\b/i;
+
+/** Hollow verbs whose long vowel goes after لم. Only those without a common form II twin: لم يغيّر، لم يصوّر، لم يفوّت،
+ *  لم يعيّن، لم يقيّم are right and look the same without the shadda. */
+const HOLLOW = set('قول كون عود موت فوز زور قود دوم توب صوم سود ثور ذوق جوز بوح لوم قوم صون خون روق لوذ دوس جول حوم فوق ' +
+  'عيش بيع صير غيب زيد عيد ريد جيب صيب ضيف ثير دير فيد طيع بيت ميل شير خيف هين دين حيط ' +
+  'نام خاف شاء كاد زال نال غار هاب قال نهار نقاد نحاز نساب حتاج ختار رتاح شتاق زداد عتاد غتال جتاز متاز صطاد رتاب حتال رتاد قتاد');
+const FINAL_WAW = set('نج دع شك رج بد خل سم عل غز عف مح تل صح ند حب جث غد نم دن صب هف');
+const FINAL_ALEF = set('ر نس لق تلق خش رض رع نه سع تخط تحد تمن تول تبن');
+const OBJECT = '(ني|نا|هما|هم|هن|ها|ه|كما|كم|ك)?';
+const HOLLOW_RE = new RegExp(`^([يتنأ])([ء-ي]+?)${OBJECT}$`);
+/** The shortened form of a verb left long after لم (ينهار → ينهر, يبقى → يبق), or undefined when it is right or unsure. */
+function shortened(raw: string, word: string, next: string, source: string): string | undefined {
+  const hollow = /ّ/.test(raw) ? null : [...hollowSplits(word)].find(([, body, suffix]) => (HOLLOW.has(body) || /^ست.ي.$/.test(body)) && !(suffix && /^(?:عود|قوم|كون)$/.test(body)));
+  if (hollow) {
+    const [prefix, body, suffix] = hollow;
+    // the form II twins that do occur: لم يكوّن صداقات, لم أزوّر التوقيع, لم أعوّد نفسي, لم يخوّنه
+    if (body === 'كون' && (/\b(?:form|ma[dk]e|buil[dt]|creat)/i.test(source) || /^(?:صداق|رأي|فكرة|ثروة|فريق|عائل|أسرة|علاق|انطباع)/.test(next))) return undefined;
+    if (body === 'زور' && /\b(?:forg|fak|falsif|counterfeit|rig)/i.test(source)) return undefined;
+    if (body === 'عود' && /^نفس/.test(next) || body === 'خون' && /traitor/i.test(source)) return undefined;
+    return prefix + body.replace(/[اوي](.)$/, '$1') + suffix;
+  }
+  let m = /^([يتنأ][ء-ي]+)ى$/.exec(word); if (m) return m[1];
+  m = /^([يتنأ])([ء-ي]+)و$/.exec(word); if (m && FINAL_WAW.has(m[2]!)) return m[1]! + m[2];
+  // not after ت: تعطي may be a woman's تعطي, which is right; nor ـني (يخبرني) and يحيي → يحي
+  m = /^([يأن])([ء-ي]{2,})ي$/.exec(word); if (m && !/[نح]$/.test(m[2]!) && !/^(?:نفسي|أهلي|أختي)$/.test(word)) return m[1]! + m[2];
+  m = /^([يأن])([ء-ي]{2,})ي(هما|هم|ها|ه|كم|ك)$/.exec(word); if (m && !/ا$|^(?:ت|ست).$/.test(m[2]!)) return m[1]! + m[2] + m[3];
+  // a listed verb only: لم يقتلاه "the two did not kill him" is right
+  m = /^([يتنأ])([ء-ي]+)ا(ني|هما|هم|ها|ه|كم|ك)$/.exec(word); if (m && FINAL_ALEF.has(m[2]!)) return m[1]! + m[2] + m[3];
+  return undefined;
+}
+function* hollowSplits(word: string): Generator<[string, string, string]> {
+  if (!/^[يتنأ]/.test(word)) return;
+  yield [word[0]!, word.slice(1), ''];
+  const m = HOLLOW_RE.exec(word); if (m?.[3]) yield [m[1]!, m[2]!, m[3]];
+}
+
+/** أن تستخفين → أن تستخفي, لم ينهار → لم ينهر: the verb after a particle that shortens it. */
+function moodProblems(source: string, plain: string, words: Word[]): string[] {
+  const wrong: string[] = [];
+  const women = WOMEN.test(source) || WOMEN_AR.test(foldArabic(plain)), question = /[؟?]/.test(plain) || /\?/.test(source);
+  const maybeWhy = ASKS_WHY.test(source) || (question && !NEGATIVE.test(source));
+  for (let i = 0; i < words.length - 1; i++) {
+    const particle = words[i]!.word.replace(/^[وف](?=(?:أن|لن|لم|كي|لكي|لئلا|كيلا|لكيلا)$)/, '');
+    if (!/^(?:أن|لن|لم|ألم|أولم|كي|لكي|لئلا|كيلا|لكيلا)$/.test(particle) || /ّ/.test(words[i]!.raw)) continue;
+    const jussive = /لم$/.test(particle);
+    if (particle === 'لم' && (maybeWhy || /لِ|مَ/.test(words[i]!.raw))) continue;
+    if (/^أ(?:و)?لم$/.test(particle) && !question) continue; // ألم is also "pain"
+    const at = /كي$/.test(particle) && words[i + 1]!.word === 'لا' && words[i + 1]!.joined ? i + 2 : i + 1, verb = words[at];
+    if (!verb?.joined) continue;
+    const five = women || (particle === 'أن' && NAME_LIKE_VERB.test(source)) ? undefined : fiveVerb(verb.word, particle === 'أن');
+    const right = five ? five.stem + (five.ending === 'ون' ? (five.suffix ? 'و' : 'وا') : five.ending === 'ين' ? 'ي' : 'ا') + five.suffix
+      : jussive ? shortened(verb.raw, verb.word, words[at + 1]?.word ?? '', source) : undefined;
+    if (right) wrong.push(`"${particle} ${verb.word}" must be "${particle} ${right}"`);
+  }
+  return wrong.length ? [`verb not shortened after its particle: ${wrong.join(', ')}`] : [];
+}
+
+/** Commands that do not exist: انجيا for انجوا (the root ends in و), اذهبان / اذهبون / اذهبين with the ن of the present tense. */
+const BAD_COMMANDS = new Map([['انجيا', 'انجوا'], ['ارجيا', 'ارجوا'], ['اشكيا', 'اشكوا'], ['اتليا', 'اتلوا'], ['اغزيا', 'اغزوا']]);
+const COMMAND_NUN = /^(اذهب|اركض|اهرب|اجلس|اسمع|انظر|اخرج|ادخل|انتظر|اصمت)(ان|ون|ين)$/;
+function commandProblems(words: Word[]): string[] {
+  for (const [i, { word }] of words.entries()) {
+    const right = BAD_COMMANDS.get(word), m = COMMAND_NUN.exec(word);
+    if (right && !/^نفس|^أنفس/.test(words[i + 1]?.word ?? '')) return [`"${word}" is not a valid command form: for two people write ${right}`];
+    if (m) return [`"${word}" is not a valid command form: write ${m[1]}${m[2] === 'ان' ? 'ا' : m[2] === 'ون' ? 'وا' : 'ي'}`];
+  }
+  return [];
+}
+
+/** عيناك زرقاء: a pair of body parts as the subject takes a dual adjective. Only the subject form (عيناك, not عينيك): after
+ *  a preposition the adjective may belong to another noun (البقعة على يديك حمراء). */
+const BODY_PAIR = /^[وف]?(?:ال)?(?:عين|أذن|يد|قدم|ساق|شفت|ذراع|كتف|ركبت|خد|رجل)ا(?:ن|ي|ك|كما|كم|ه|ها|هما|هم)$/;
+const PAIR_ADJECTIVES = new Map(Object.entries({ حمراء: 'حمراوان', زرقاء: 'زرقاوان', خضراء: 'خضراوان', سوداء: 'سوداوان', بيضاء: 'بيضاوان', أحمر: 'حمراوان', أزرق: 'زرقاوان', أخضر: 'خضراوان',
+  جميلة: 'جميلتان', كبيرة: 'كبيرتان', صغيرة: 'صغيرتان', باردة: 'باردتان', دافئة: 'دافئتان', متعبة: 'متعبتان', مفتوحة: 'مفتوحتان', مغلقة: 'مغلقتان', قذرة: 'قذرتان', متسخة: 'متسختان', نظيفة: 'نظيفتان', مكسورة: 'مكسورتان', متورمة: 'متورمتان' }));
+function pairProblems(words: Word[]): string[] {
+  for (let i = 1; i < words.length; i++) {
+    const right = PAIR_ADJECTIVES.get(words[i]!.word);
+    // "كل ما لمسته يداك باردة": the adjective belongs to what the hands touched
+    if (right && words[i]!.joined && BODY_PAIR.test(words[i - 1]!.word) && !(i > 1 && /.ت(?:ه|ها|هم)$/.test(words[i - 2]!.word))) return [`"${words[i - 1]!.word} ${words[i]!.word}": a pair of body parts takes a dual adjective (${right}, or ${right.replace(/ان$/, 'ين')} after كان)`];
+  }
+  return [];
+}
+
+/** "You" for two people and for three or more, as whole words from a closed list (حاكما, محاكم and كما "as" are not pronouns). */
+const PRONOUN_STEMS = 'ل|ب|من|إلي|علي|عن|مع|في|بين|كل|جميع|أنفس|نفس|بعض|رأي|عند|لدي|أرا|أحب|إن|أن|لأن|لعل|ورا|أمام|خلف|بعودت|أشكر|أخبر|أخبرت';
+const YOU_TWO = new RegExp(`^[وف]?(?:أنتما|(?:${PRONOUN_STEMS}|كلا|كلي|نفسي)كما)$`), YOU_MANY = new RegExp(`^[وف]?(?:أنتم|(?:${PRONOUN_STEMS})كم)$`);
+/** Commands to several people that cannot be a past tense ("اختفوا" may be "they hid"). */
+const COMMAND_MANY = /^[وف]?(?:ا[^اتنطويى][^ات][^اتوىي]وا|انظروا|انزلوا|انهضوا|اتركوا|افتحوا|تعالوا|عودوا|كونوا|خذوا|قولوا|قفوا)$/;
+/** A word that addresses three or more people. */
+function youMany(words: Word[]): string | undefined {
+  return words.find(({ word }, i) => {
+    const before = words[i - 1]?.word ?? '';
+    if (YOU_MANY.test(word)) return !(/عليكم$/.test(word) && /سلام$/.test(before)); // السلام عليكم is said to anyone
+    return COMMAND_MANY.test(word) || (/^ت/.test(word) && /ون$/.test(word) && !!fiveVerb(word, true)) || (/^[وف]?لا$/.test(before) && /^ت[ء-ي]{2,}وا$/.test(word));
+  })?.word;
+}
+/** Someone besides the two is spoken to or about, so a plural may be right. */
+const MORE_THAN_TWO = /\b(?:all|every(?:one|body)|others?|rest|people|folks|men|boys|girls|kids|children|gentlemen|ladies|team|three|four|five|six|seven|eight|nine|ten)\b/i;
+const others = (source: string) => MORE_THAN_TWO.test(source.replace(/\b(?:all (?:right|day|night|the time|this|that)|(?:at|after|first of) all|each other|the other (?:day|night))\b/gi, ' '));
+const isExchange = (text: string) => text.split('\n').filter(line => /^\s*(?:<[^<>]*>)*\s*[-–]/.test(line)).length >= 2;
+/** What in the source proves exactly two people are addressed: "you two", or two listed names called ("Eren, Mikasa, run!"). */
+function twoAddressed(source: string, characters: string | undefined): string | undefined {
+  const phrase = SOURCE_DUAL.exec(source)?.[0]; if (phrase) return phrase;
+  const names = new Set((characters ?? '').split(/,\s*/).flatMap(part => part.replace(/\s*\([^()]*\)\s*$/, '').split(/[\s.]+/)).filter(word => /^\p{Lu}[\p{L}'-]{2,}$/u.test(word) && !TITLE_WORDS.has(word.toLowerCase())));
+  if (names.size < 2) return undefined;
+  const plain = source.replace(/<[^<>]*>|\{[^{}]*\}/g, ' ').replace(/\s+/g, ' ').trim();
+  // at the start, each name set off, and no third name, "and" or other subject after them
+  const m = /^(?:(?:Hey|Oh|Come on|Quick|Run),?\s+)?(\p{Lu}[\p{L}'-]+)(?:\s*[,!]\s*(?:and\s+)?|\s+and\s+)(\p{Lu}[\p{L}'-]+)\s*(?:[!,]\s*(.*)|$)/u.exec(plain);
+  if (!m || m[1] === m[2] || !names.has(m[1]!) || !names.has(m[2]!)) return undefined;
+  const after = /^[\p{L}'’]+/u.exec(m[3] ?? '')?.[0] ?? '';
+  return /^(?:and|or|I|we|he|she|they)$/i.test(after) || names.has(after) ? undefined : `${m[1]} and ${m[2]}`;
+}
+function dualProblems(source: string, words: Word[], characters: string | undefined): string[] {
+  if (isExchange(source) || others(source)) return [];
+  const many = youMany(words); if (!many) return [];
+  const two = twoAddressed(source, characters);
+  if (two) return [`${SOURCE_DUAL.test(source) ? `the source says "${two}"` : `exactly two people are addressed (${two})`}, but "${many}" is the plural: use the dual (أنتما، لكما، اذهبا، تفعلان)`];
+  const pair = words.find(w => YOU_TWO.test(w.word))?.word;
+  return pair ? [`"${many}" (plural) and "${pair}" (dual) address the same people in one line: use one number, the dual for two people`] : [];
+}
+
+/** "الح Garrison", "سكايler": an Arabic word broken off into Latin letters. A prefix before a brand or acronym (بـFBI، الـDVD) is fine. */
+const GLUED = /([ء-ي]+)([A-Za-z]{2,})/g, PREFIXES = /^[وف]?(?:[بكل]|ال|لل|[بك]ال)?$/;
+/** ال + one letter is never a word; الي، الا، الم، الو، الف are sloppy spellings of real ones. */
+const BROKEN = /(?<![ء-ي])[وفب]?ال[بتثجحخدذرزسشصضطظعغقكنهةءئؤ]\s+[A-Za-z]{2,}/;
+/** Capitalised English that is never a name or brand, when it is the only Latin word of the line. */
+const PLAIN_ENGLISH = /^(?:The|And|But|What|Why|When|Where|Who|How|Yes|Yeah|Please|Thanks|Sorry|Hello|Sir|Captain|Doctor|Commander|Soldier|Mom|Dad|Mother|Father|Brother|Sister|This|That|These|Those|They|She|You|Your|Because|Maybe|Never|Always|Nothing|Something|Everything|Everyone|Someone)$/;
+function latinProblems(source: string, plain: string, characters: string | undefined): string[] {
+  const text = unvowel(plain.replace(/(?:https?:|www\.)\S+|\S+@\S+|\b[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|tv|io|cc|me)\b/gi, ' '));
+  const broken = BROKEN.exec(text)?.[0] ?? [...text.matchAll(GLUED)].find(m => !PREFIXES.test(m[1]!))?.[0];
+  if (broken) return [`"${broken.trim()}" is an Arabic word broken off into Latin letters: write the whole word in Arabic`];
+  const latin = [...text.matchAll(/(?<![A-Za-z0-9])[A-Z][a-z][A-Za-z'’-]*/g)].map(m => m[0]).filter(word => new RegExp(`(?<![A-Za-z])${escapeRe(word)}(?![A-Za-z])`).test(source));
+  const listed = new Set((characters ?? '').split(/,\s*/).flatMap(part => part.replace(/\s*\([^()]*\)\s*$/, '').split(/[\s.]+/)));
+  const name = latin.find(word => word.length > 2 && listed.has(word));
+  if (name) return [`the character's name "${name}" left in Latin letters: write it in Arabic letters`];
+  return latin.length === 1 && (text.match(/[A-Za-z]+/g) ?? []).length === 1 && PLAIN_ENGLISH.test(latin[0]!) ? [`English word "${latin[0]}" left in the Arabic: translate it`] : [];
+}
+
 /** Short English reasons for the repair pass; empty when the line looks right. */
 export function arabicProblems(source: string, arabic: string, options: ProblemOptions = {}): string[] {
   const out: string[] = [], plain = arabic.replace(/<[^<>]*>|\{[^{}]*\}/g, ' '), folded = foldArabic(plain);
@@ -204,6 +383,9 @@ export function arabicProblems(source: string, arabic: string, options: ProblemO
     const phrases = DIALECT_PHRASES.filter(p => folded.includes(p));
     if (found.length || phrases.length) out.push(`colloquial dialect word (${[...found, ...phrases].join('، ')}): write Simplified Modern Standard Arabic`);
     if (SOURCE_DUAL.test(source) && !ARABIC_DUAL.test(folded)) out.push(`the source says "${SOURCE_DUAL.exec(source)![0]}": address two people with the dual (أنتما، تعاليا، لكما)`);
+    const list = wordsOf(plain);
+    out.push(...moodProblems(source, plain, list), ...commandProblems(list), ...pairProblems(list));
+    if (!out.some(p => p.startsWith('the source says'))) out.push(...dualProblems(source, list, options.characters));
   }
   for (const [re, reason] of TRANSLATIONESE) if (re.test(folded)) out.push('translationese: ' + reason);
   if (/(?:^|\s)[2٢]\s+[ء-ي]/.test(plain)) out.push('"2 + noun": write the dual as one word (يومان، رجلان)');
@@ -213,9 +395,10 @@ export function arabicProblems(source: string, arabic: string, options: ProblemO
   const latin = arabicLetters >= (arabicLetters + latinLetters) * 0.6 || (latinWords <= 2 && arabicLetters >= 3) ? LATIN_LEFTOVER.exec(plain.replace(/https?:\S+/g, '')) : null;
   // only a word copied from the source counts: anything else may be a name the model wrote in lower case
   if (latin && new RegExp(`(?<![A-Za-z])${latin[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z])`, 'i').test(source)) out.push(`English word "${latin[0]}" left in the Arabic: translate it`);
+  else out.push(...latinProblems(source, plain, options.characters));
   const other = OTHER_SCRIPT.exec(plain);
   if (other && !OTHER_SCRIPT.test(source)) out.push(`letters of another alphabet ("${other[0]}") inside the Arabic: write the whole word in Arabic letters`);
-  const acronyms = [...new Set([...plain.matchAll(LATIN_ACRONYM)].map(m => m[0]).filter(word => new RegExp(`(?<![A-Za-z0-9])${word}(?![A-Za-z0-9])`).test(source)))];
+  const acronyms = [...new Set([...plain.matchAll(LATIN_ACRONYM)].map(m => m[0]).filter(word => word !== 'OK' && new RegExp(`(?<![A-Za-z0-9])${word}(?![A-Za-z0-9])`).test(source)))];
   if (acronyms.length) out.push(`acronym ${acronyms.join(', ')} left in Latin letters: write it in Arabic, by meaning or spelled out in Arabic letters`);
   out.push(...genderProblems(source, arabic, options.gender, options.characters), ...titleProblems(source, plain), ...voiceProblems(options.voice, options.gender, options.to));
   // the hint is checked only when the cast list and the line itself found nothing: one reason per line is enough

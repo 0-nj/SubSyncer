@@ -25,7 +25,7 @@ it('speech beside a capitals sound line or under dialogue dashes is never an sdh
 });
 
 it('the prompt says the polite Slavic "you" is one person', async () => {
-  expect(AI_PROMPT_VERSION).toContain('v9');
+  expect(AI_PROMPT_VERSION).toContain('v10');
   const cacheDir = await mkdtemp(join(tmpdir(), 'subsyncer-honey-')); dirs.push(cacheDir);
   let prompt = '';
   const fetcher = vi.fn<typeof fetch>(async (_url, init) => { prompt = JSON.parse(String(init?.body)).systemInstruction.parts[0].text; return answer([{ id: 1, src: 'You', text: 'أنت من مكافحة التجسس، صحيح؟' }]); });

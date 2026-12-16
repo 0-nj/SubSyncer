@@ -1,4 +1,5 @@
 import { publicFetch } from '../public-fetch.js';
+import { anilistCharacters, matchCharacters, sharedGender, type AnimeCharacter, type AnimeTitle } from './anilist.js';
 import { fandomGenders } from './fandom.js';
 
 /**
@@ -6,16 +7,19 @@ import { fandomGenders } from './fandom.js';
  * language) needs to know whether a person named in a line is a man or a woman. TMDB gives the character name and
  * the actor's gender (1 female, 2 male); for live action that is the character's. Animation does not use the actor's:
  * voice actors often play the other gender (Bart Simpson, Naruto); its genders come from the show's Fandom wiki
- * instead (fandom.ts, after AMS Localization, MIT), cached per show. Unnamed roles ("Nurse", "Guard #2") are left out.
+ * instead (fandom.ts, after AMS Localization, MIT) and, for anime, from AniList (anilist.ts), cached per show.
+ * Unnamed roles ("Nurse", "Guard #2") are left out.
  * One title costs two or three TMDB requests, cached for a day; any failure means no list (the job goes on without it).
  */
 export const MAX_CHARACTERS = 30, MAX_CHARACTER_TEXT = 800;
 const TTL = 24 * 3600_000, FAILED_TTL = 10 * 60_000, ANIMATION = 16;
-// Animation's list waits on Fandom, so it is a promise of its own: the title facts never wait for it.
+// Animation's list waits on Fandom and AniList, so it is a promise of its own: the title facts never wait for it.
 type TitleInfo = { characters?: string; animatedCharacters?: Promise<string | undefined>; facts?: import('./terms/genre-terms.js').TitleFacts };
+type ShowCache<T> = Map<string, { expires: number; value: Promise<T> }>;
 const cache = new Map<string, { expires: number; value: Promise<TitleInfo | undefined> }>();
-const fandomCache = new Map<string, { expires: number; value: Promise<Map<string, 'm' | 'f'>> }>();
+const fandomCache: ShowCache<Map<string, Gender>> = new Map(), anilistCache: ShowCache<AnimeCharacter[] | undefined> = new Map();
 
+export type Gender = 'm' | 'f';
 /** Role words that are not names: a character made only of these is an unnamed role. */
 const GENERIC = new Set(('man woman men women boy girl kid child children baby guy lady old young little big older younger ' +
   'nurse doctor officer police cop guard soldier agent detective sergeant captain lieutenant waiter waitress bartender ' +
@@ -65,22 +69,51 @@ async function tmdb(path: string, fetcher: typeof fetch): Promise<any> {
   if (!response.ok) { await response.body?.cancel().catch(() => {}); throw Error('TMDB ' + response.status); }
   return response.json();
 }
-/** An animated title's list with genders from its Fandom wiki (one lookup per show a day, ten minutes after none). */
-async function animatedList(show: string, title: unknown, characters: unknown[], fetcher: typeof fetch): Promise<string | undefined> {
+/** One lookup per show a day, ten minutes after one that found nothing. */
+function perShow<T>(store: ShowCache<T>, show: string, look: () => Promise<T>, found: (value: T) => boolean): Promise<T> {
+  const hit = store.get(show);
+  if (hit && hit.expires > Date.now()) return hit.value;
+  const value = look();
+  store.set(show, { value, expires: Date.now() + TTL });
+  void value.then(v => { if (!found(v)) store.set(show, { value, expires: Date.now() + FAILED_TTL }); });
+  while (store.size > 500) store.delete(store.keys().next().value!);
+  return value;
+}
+/** An animated title's list with genders from its Fandom wiki and, for anime, AniList (both asked at once). */
+async function animatedList(show: string, title: unknown, characters: unknown[], anime: AnimeTitle | undefined, fetcher: typeof fetch): Promise<string | undefined> {
   const names = [...new Set(characters.map(characterName).filter((n): n is string => !!n))];
-  if (names.length < 2 || typeof title !== 'string') return undefined;
-  let hit = fandomCache.get(show);
-  if (!hit || hit.expires <= Date.now()) {
-    const value = fandomGenders(title, names, fetcher).catch(() => new Map<string, 'm' | 'f'>());
-    hit = { value, expires: Date.now() + TTL };
-    fandomCache.set(show, hit);
-    void value.then(found => { if (!found.size) fandomCache.set(show, { value, expires: Date.now() + FAILED_TTL }); });
-    while (fandomCache.size > 500) fandomCache.delete(fandomCache.keys().next().value!);
+  const [wiki, cast] = await Promise.all([
+    names.length < 2 || typeof title !== 'string' ? new Map<string, Gender>() : perShow(fandomCache, show, () => fandomGenders(title, names, fetcher).catch(() => new Map<string, Gender>()), v => v.size > 0),
+    anime ? perShow(anilistCache, show, () => anilistCharacters(anime, fetcher).catch(() => undefined), v => !!v) : undefined,
+  ]);
+  return characterList(mergeGenders(names, wiki, cast ?? []).map(([character, gender]) => ({ character, gender: gender === 'f' ? 1 : 2 })));
+}
+const BILLED_FIRST = 20, LEADING = 15;
+/**
+ * TMDB's names (the spelling English subtitles use) in billing order, then the characters only AniList has. A name the
+ * two sources disagree on is left out: no gender is better than a wrong one. TMDB bills by episode count, so a long
+ * show's bit parts would fill the list: AniList's leading characters (Eren's mother Carla) come before that tail.
+ */
+export function mergeGenders(names: string[], wiki: Map<string, Gender>, cast: AnimeCharacter[]): Array<[string, Gender]> {
+  const out: Array<{ row: [string, Gender]; leads: boolean }> = [], listed = new Set<AnimeCharacter>(), leading = new Set(cast.slice(0, LEADING));
+  for (const name of names) {
+    const same = matchCharacters(name, cast), known = sharedGender(same), other = wiki.get(name);
+    if (same.length === 1) listed.add(same[0]!);
+    const gender = known === undefined ? other : known;
+    if (gender && (!other || other === gender)) out.push({ row: [name, gender], leads: same.length === 1 && leading.has(same[0]!) });
   }
-  const genders = await hit.value;
-  return characterList(names.map(name => ({ character: name, gender: genders.get(name) === 'f' ? 1 : genders.get(name) === 'm' ? 2 : 0 })));
+  // "Mikasa no Haha" (Mikasa's mother) is a description, not a name anybody says.
+  for (const c of cast) if (c.gender && !c.background && !listed.has(c) && !/ no /.test(c.name)) out.push({ row: [c.name, c.gender], leads: leading.has(c) });
+  const tail = out.slice(BILLED_FIRST);
+  return [...out.slice(0, BILLED_FIRST), ...tail.filter(x => x.leads), ...tail.filter(x => !x.leads)].map(x => x.row);
 }
 const animated = (details: any) => Array.isArray(details?.genres) && details.genres.some((g: any) => g?.id === ANIMATION);
+
+/** What to look for on AniList; undefined for animation that is not Japanese. */
+const animeOf = (type: AnimeTitle['type'], details: any): AnimeTitle | undefined => {
+  const facts = factsOf(details);
+  return facts.anime ? { type, title: details.title ?? details.name, original: details.original_title ?? details.original_name, year: facts.year } : undefined;
+};
 
 /** Genres (English names), year and anime flag from the same TMDB details: which film-term packs a job uses. */
 const factsOf = (details: any): import('./terms/genre-terms.js').TitleFacts => {
@@ -111,11 +144,11 @@ function titleInfo(mediaId: string | undefined, mediaType: 'movie' | 'series' | 
     if (!Number.isSafeInteger(id) || id < 1) return undefined;
     if (mediaType === 'movie') {
       const details = await tmdb(`movie/${id}?append_to_response=credits`, fetcher);
-      if (animated(details)) return { facts: factsOf(details), animatedCharacters: animatedList('movie:' + id, details?.title, (details?.credits?.cast ?? []).map((c: any) => c?.character), fetcher).catch(() => undefined) };
+      if (animated(details)) return { facts: factsOf(details), animatedCharacters: animatedList('movie:' + id, details?.title, (details?.credits?.cast ?? []).map((c: any) => c?.character), animeOf('movie', details), fetcher).catch(() => undefined) };
       return { facts: factsOf(details), characters: characterList((details?.credits?.cast ?? []).map((c: any) => ({ character: c?.character, gender: c?.gender }))) };
     }
     const details = await tmdb(`tv/${id}?append_to_response=aggregate_credits`, fetcher);
-    if (animated(details)) return { facts: factsOf(details), animatedCharacters: animatedList('tv:' + id, details?.name, (details?.aggregate_credits?.cast ?? []).flatMap((c: any) => (Array.isArray(c?.roles) ? c.roles : []).map((r: any) => r?.character)), fetcher).catch(() => undefined) };
+    if (animated(details)) return { facts: factsOf(details), animatedCharacters: animatedList('tv:' + id, details?.name, (details?.aggregate_credits?.cast ?? []).flatMap((c: any) => (Array.isArray(c?.roles) ? c.roles : []).map((r: any) => r?.character)), animeOf('series', details), fetcher).catch(() => undefined) };
     // The episode's own cast and guests first (who is in this episode), then the show's regulars by episode count.
     const episodeCast = season && episode ? await tmdb(`tv/${id}/season/${Number(season)}/episode/${Number(episode)}/credits`, fetcher).catch(() => null) : null;
     const rows = [

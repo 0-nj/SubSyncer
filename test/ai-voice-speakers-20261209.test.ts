@@ -106,6 +106,11 @@ describe('speaker map', () => {
     expect([...card.speakers!.entries()]).toEqual([[259, [1, 2]], [260, [2, 1]], [261, [1, -1]], [262, [0, 3]], [265, [-2, 1]]]);
     expect(cardSpeakers(card, new Set([265])).get(265)).toBe('unknown → Martha (f)');
   });
+  it('marks a line said to exactly two people, and drops three or a pair that cannot be', () => {
+    const pair = parseShowCard(JSON.stringify({ characters: [{ name: 'Eren', gender: 'm', sure: 'high' }, { name: 'Mikasa', gender: 'f', sure: 'high' }, { name: 'Hannes', gender: 'm', sure: 'high' }], speakers: '1:3>1+2;2:3>1+1;3:1>1+2;4:3>1+9;5:3>1+2+3;6:3>1' }))!;
+    expect([...pair.speakers!.entries()]).toEqual([[1, [3, 1, 2]], [6, [3, 1]]]);
+    expect(cardSpeakers(pair, new Set([1])).get(1)).toBe('Hannes (m) → two people: Eren (m) and Mikasa (f)');
+  });
   it('writes each line\'s "who" with sure genders only', () => {
     const who = cardSpeakers(card, new Set([259, 261, 262]));
     expect(who.get(259)).toBe('Martha (f) → Aaron (m)');

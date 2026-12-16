@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { AI_PROMPT_VERSION, translateBatch } from '../src/ai/provider.js';
 import { ORACLE_LANGUAGES, pickOracle } from '../src/ai/oracle.js';
 import { cardDialogue, cardText, mergeCharacters, mergeNames, parseShowCard, showCard } from '../src/ai/show-card.js';
-import { AITranslationService } from '../src/ai/service.js';
+import { AITranslationService, batches, partCues, partsAtOnce } from '../src/ai/service.js';
 import type { AICue } from '../src/ai/subtitles.js';
 
 const cue = (id: number, startSeconds: number, text: string): AICue => ({ id, start: startSeconds * 1000, end: startSeconds * 1000 + 1500, text });
@@ -62,7 +62,7 @@ describe('the translation prompt', () => {
   };
   it('tells gender from names for people the cast list leaves out, and reads the show card', async () => {
     const system = await prompt();
-    expect(AI_PROMPT_VERSION).toMatch(/v(8|9)/);
+    expect(AI_PROMPT_VERSION).toMatch(/v10/);
     expect(system).not.toContain('anyone not listed has unknown gender');
     expect(system).toContain('Kamilla');
     expect(system).toContain('-ova/-eva/-ina are women');
@@ -151,16 +151,15 @@ describe('the show card', () => {
     await showCard([cue(1, 1, 'Another episode, Walter.')], { ...config, model: 'test/reasoning-card' }, {}, { fetch: fetcher });
     expect(bodies[2].reasoning).toEqual({ effort: 'low' });
   });
-  it('service: batch 0 starts without waiting for the card; later batches carry it and the merged cast', async () => {
+  it('service: every part waits for the card and carries it and the merged cast; the parts then run side by side', async () => {
     const bodies: any[] = [];
-    let releaseCard!: () => void;
-    const cardHeld = new Promise<void>(resolve => { releaseCard = resolve; });
+    let carded = false, open = 0, most = 0;
     const fetcher = (async (_u: string, init: RequestInit) => {
       const body = JSON.parse(String(init.body)); bodies.push(body);
-      if (body.messages[0].content.startsWith('You prepare a show card')) { await cardHeld; return orText(JSON.stringify(CARD)); }
+      if (body.messages[0].content.startsWith('You prepare a show card')) { await new Promise(resolve => setTimeout(resolve, 30)); carded = true; return orText(JSON.stringify(CARD)); }
       const input = JSON.parse(body.messages[1].content);
-      // batch 0 is asked while the card is still being made
-      if (input.cues[0].id === 1) setTimeout(releaseCard, 0);
+      expect(carded).toBe(true);
+      most = Math.max(most, ++open); await new Promise(resolve => setTimeout(resolve, 20)); open--;
       return orText(JSON.stringify({ translations: input.cues.map((c: any) => ({ id: c.id, text: 'هي خطيبتي' })) }));
     }) as unknown as typeof fetch;
     const subtitle = Array.from({ length: 200 }, (_, i) => `${i + 1}\n00:${String(Math.floor(i * 3 / 60)).padStart(2, '0')}:${String(i * 3 % 60).padStart(2, '0')},000 --> 00:${String(Math.floor(i * 3 / 60)).padStart(2, '0')}:${String(i * 3 % 60).padStart(2, '0')},900\nKamilla is my fiancée, line ${i + 1}.\n`).join('\n');
@@ -168,12 +167,31 @@ describe('the show card', () => {
     await service.translate({ subtitle, config: { ...config, model: 'test/card-service', showCard: true }, scope: 's', characters: 'Mikhail (m)' });
     const batches = bodies.filter(b => !b.messages[0].content.startsWith('You prepare a show card')).map(b => JSON.parse(b.messages[1].content));
     expect(bodies.filter(b => b.messages[0].content.startsWith('You prepare a show card'))).toHaveLength(1);
-    expect(batches).toHaveLength(2);
-    expect(batches[0].context.show).toBeUndefined();
-    expect(batches[0].context.characters).toBe('Mikhail (m)');
+    expect(batches).toHaveLength(3);
+    expect(most).toBe(3);
+    expect(batches[0].context.show).toContain('Kamilla Akhmedova');
     expect(batches[1].context.show).toContain('Kamilla Akhmedova');
     expect(batches[1].context.characters).toBe('Mikhail (m), Kamilla Akhmedova (f), Martha (m)');
     expect(batches[1].context.names).toEqual(['Kamilla → كاميلا']);
+  });
+  it('service: no early opening when the show card is on (it would lack the card)', async () => {
+    let calls = 0;
+    const service = new AITranslationService({ cacheDir: await mkdtemp(join(tmpdir(), 'card-preview-')), fetch: (async () => { calls++; throw Error('no'); }) as any, sleep: async () => {} });
+    const subtitle = Array.from({ length: 200 }, (_, i) => `${i + 1}\n00:${String(Math.floor(i * 3 / 60)).padStart(2, '0')}:${String(i * 3 % 60).padStart(2, '0')},000 --> 00:${String(Math.floor(i * 3 / 60)).padStart(2, '0')}:${String(i * 3 % 60).padStart(2, '0')},900\nLine ${i + 1}.\n`).join('\n');
+    expect(await service.preview(subtitle, { ...config, showCard: true }, { scope: 's' })).toBeUndefined();
+    expect(calls).toBe(0);
+  });
+  it('splits into even parts that end at a pause, by provider and thinking', () => {
+    const cues = Array.from({ length: 277 }, (_, i) => ({ id: i + 1, start: i * 3000 + (i >= 58 ? 20_000 : 0), end: i * 3000 + 2500 + (i >= 58 ? 20_000 : 0), text: `Line ${i + 1}.` }));
+    expect(partCues({ provider: 'openrouter', thinking: 'low' })).toBe(60);
+    expect(partCues({ provider: 'openrouter' })).toBe(90);
+    expect(partCues({ provider: 'gemini', thinking: 'high' })).toBe(175);
+    const parts = batches(cues, 60);
+    expect(parts).toHaveLength(5);
+    expect(parts[0]).toHaveLength(58);
+    expect(Math.max(...parts.map(p => p.length))).toBeLessThanOrEqual(70);
+    expect(parts.flat()).toEqual(cues);
+    expect([partsAtOnce({ provider: 'openrouter' }), partsAtOnce({ provider: 'compatible', baseUrl: 'http://192.168.1.2/v1' }), partsAtOnce({ provider: 'gemini' })]).toEqual([6, 2, 2]);
   });
   it('is off unless the install turns it on, and only for Arabic', async () => {
     const bodies: any[] = [];

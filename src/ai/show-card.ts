@@ -14,8 +14,9 @@ import type { AICue } from './subtitles.js';
 import { hintGender, hintGenderTag } from './hint-gender.js';
 
 export type CardPerson = { name: string; arabic?: string; gender: 'm' | 'f' | '?'; sure: 'high' | 'medium' | 'low'; evidence?: string; role?: string };
-/** speakers: cue id → [speaker, addressee] as 1-based indexes into characters; 0 someone else, -1 a group, -2 not settled. */
-export type ShowCard = { characters: CardPerson[]; relationships: string[]; notes: string[]; speakers?: Map<number, [number, number]> };
+/** speakers: cue id → [speaker, addressee] as 1-based indexes into characters; 0 someone else, -1 a group, -2 not settled;
+ *  a third number is the second of exactly two people addressed (Arabic then takes the dual). */
+export type ShowCard = { characters: CardPerson[]; relationships: string[]; notes: string[]; speakers?: Map<number, [number, number, number?]> };
 
 export const SHOW_CARD_TIMEOUT_MS = 60_000;
 // a short answer: roles of a few words, little evidence, speakers only for settled lines (2026-12-09: 6k-token cards took 40 s)
@@ -34,7 +35,7 @@ List the people who speak or are spoken about, at most ${MAX_PEOPLE}, most impor
 - "role": who they are to the others in at most five words (fiancée of Mikhail, police detective, mother of Tom).
 The cast list in the input, when present, is right about gender; copy it, never contradict it.
 Also give "relationships" (at most 6 short lines: "Mikhail and Kamilla are engaged") and "notes" (at most 4 short lines that help with gender and address: who talks to whom in long scenes, a group of only women, a character who is addressed formally).
-Then "speakers": who speaks each line and to whom, as one string "id:S>A;id:S>A;…", where S and A are the 1-based numbers of people in your characters list, 0 for someone not in the list, g for a group and ? for a side the dialogue does not settle. Give a line only when the dialogue itself settles who speaks or who is addressed: the line calls someone by name or title, the speaker is named or labelled, the line answers a question put to a named person, or a hint marks the gender. Never fill in a line from turn-taking alone or from who is likely in the scene: a wrong entry does more harm than a missing one (2026-12-09: guessed turns made a woman speak as a man). Leave out narration, signs, songs and every line you cannot settle.
+Then "speakers": who speaks each line and to whom, as one string "id:S>A;id:S>A;…", where S and A are the 1-based numbers of people in your characters list, 0 for someone not in the list, g for a group and ? for a side the dialogue does not settle. When exactly two people are addressed together, A is both numbers joined by + ("41:4>1+2": Arabic has its own form for two). Give a line only when the dialogue itself settles who speaks or who is addressed: the line calls someone by name or title, the speaker is named or labelled, the line answers a question put to a named person, or a hint marks the gender. Never fill in a line from turn-taking alone or from who is likely in the scene: a wrong entry does more harm than a missing one (2026-12-09: guessed turns made a woman speak as a man). Leave out narration, signs, songs and every line you cannot settle.
 Keep the whole answer short. Never guess beyond the dialogue. Return only JSON: {"characters":[…],"relationships":[…],"notes":[…],"speakers":"…"}.`;
 
 /** Words that show a person: pronouns, titles, family and address words (English sources; see personLine). */
@@ -81,11 +82,13 @@ export function parseShowCard(raw: string): ShowCard | undefined {
     characters.push({ name, gender, sure, ...(arabic && /[؀-ۿ]/.test(arabic) ? { arabic } : {}), ...(text(row?.evidence, 120) ? { evidence: text(row.evidence, 120) } : {}), ...(text(row?.role, 80) ? { role: text(row.role, 80) } : {}) });
   }
   const list = (value: unknown, n: number) => Array.isArray(value) ? value.map(v => text(v, 160)).filter(Boolean).slice(0, n) : [];
-  const speakers = new Map<number, [number, number]>();
+  const speakers = new Map<number, [number, number, number?]>();
   const who = (value: string) => value === 'g' || value === 'G' ? -1 : value === '?' ? -2 : Number(value);
-  if (typeof data.speakers === 'string') for (const m of data.speakers.slice(0, 40_000).matchAll(/(\d{1,5})\s*:\s*(\d{1,2}|g|\?)\s*>\s*(\d{1,2}|g|\?)/gi)) {
+  if (typeof data.speakers === 'string') for (const m of data.speakers.slice(0, 40_000).matchAll(/(\d{1,5})\s*:\s*(\d{1,2}|g|\?)\s*>\s*(\d{1,2}|g|\?)(?:\s*\+\s*(\d{1,2}))?(?!\s*\+)/gi)) {
     const id = Number(m[1]), s = who(m[2]!), a = who(m[3]!);
-    if (s <= characters.length && a <= characters.length && !(s === a && s > 0)) speakers.set(id, [s, a]);
+    const b = m[4] === undefined ? undefined : Number(m[4]);
+    if (b !== undefined && (a < 1 || b < 1 || b > characters.length || b === a || b === s)) continue;
+    if (s <= characters.length && a <= characters.length && !(s === a && s > 0)) speakers.set(id, b === undefined ? [s, a] : [s, a, b]);
   }
   return { characters, relationships: list(data.relationships, 10), notes: list(data.notes, 8), ...(speakers.size ? { speakers } : {}) };
 }
@@ -94,7 +97,7 @@ export function parseShowCard(raw: string): ShowCard | undefined {
 export function cardSpeakers(card: ShowCard, ids: Set<number>): Map<number, string> {
   const out = new Map<number, string>();
   const name = (n: number) => n === -2 ? 'unknown' : n === -1 ? 'a group' : n === 0 ? 'someone else' : (p => `${p.name}${p.gender !== '?' && p.sure !== 'low' ? ` (${p.gender})` : ''}`)(card.characters[n - 1]!);
-  for (const [id, [s, a]] of card.speakers ?? []) if (ids.has(id) && (s > 0 || a > 0)) out.set(id, `${name(s)} → ${name(a)}`);
+  for (const [id, [s, a, b]] of card.speakers ?? []) if (ids.has(id) && (s > 0 || a > 0)) out.set(id, b ? `${name(s)} → two people: ${name(a)} and ${name(b)}` : `${name(s)} → ${name(a)}`);
   return out;
 }
 

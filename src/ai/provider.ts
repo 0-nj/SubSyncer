@@ -3,13 +3,13 @@ import { arabicProblems, conversationFlips } from './arabic-qa.js';
 import type { Term } from './terms/genre-terms.js';
 import { geminiKeys, geminiModelChain, markGeminiModelGone } from '../ai-models.js';
 import type { AIConfig } from './types.js';
-import { compatibleThinking, geminiThinkingFor, lowerThinking, thinkingHeadroom, thinkingTimeoutMs, type ThinkingLevel } from '../ai-thinking.js';
+import { calmerThinking, compatibleThinking, geminiThinkingFor, lowerThinking, thinkingHeadroom, thinkingTimeoutMs, type ThinkingLevel } from '../ai-thinking.js';
 import type { AICue } from './subtitles.js';
 import { adMemory } from '../shift/ad-memory.js';
 import { aiMarkerKind, aiMarkerLine } from '../shift/ai-markers.js';
 import { compatibleFetch, compatibleParamFix, localAIAllowed, normalizeCompatibleBaseUrl, openAIReasoningModel, type CompatibleFix } from '../ai-compatible.js';
 
-export const AI_PROMPT_VERSION = 'subsyncer-dialogue-only-json-v9-polite-you';
+export const AI_PROMPT_VERSION = 'subsyncer-dialogue-only-json-v10-two-people';
 export class AIProviderError extends Error {
   constructor(message: string, readonly status?: number, readonly retryAt?:number, /** a per-day quota (Gemini names it) */ readonly daily=false,
     /** What the provider's error body blames: the key (invalid, expired, refused) or the model (unknown, no access). */ readonly kind?:'key'|'model') { super(message); this.name = 'AIProviderError'; }
@@ -120,7 +120,7 @@ export const MAX_OUTPUT_TOKENS = 16384;
 /** What Gemini models can write at most, thinking included. */
 const GEMINI_OUTPUT_LIMIT = 65536;
 /** The total asked for, once, from a model that refused the room for thinking as more than it can write. */
-const SMALL_THINKING_TOKENS = 32768;
+const SMALL_THINKING_TOKENS = [32768, 16384];
 /** OpenRouter reserves credit for max_tokens up front: ask for what the batch can need, not the ceiling. */
 export function openRouterMaxTokens(cues: Array<Pick<AICue,'text'>>): number {
   return Math.min(MAX_OUTPUT_TOKENS, Math.ceil(estimateOutputTokens(cues) * 1.5) + 512);
@@ -377,7 +377,7 @@ ${arabicStyle}- Diacritics: none, except one mark on a word-final ت or ك where
 ${arabicInterjections}- context.terms, when present, explains film and TV terms used in these cues: translate that sense with one of the Arabic renderings given after →, never with the words after "not:".
 - context.names, when present, gives the spelling already used for these names in earlier episodes: write each name exactly that way.
 - A cue may carry "hint": the same moment in a Hebrew, Polish, Russian, Ukrainian, Croatian, Serbian or Czech subtitle made by someone who watched the video. These languages mark gender where English does not, so use the hint only to tell the gender and number of the speaker and of whoever is addressed: Hebrew "you" and present tense (את / אתה, יודעת / יודע, אתן / אתם), Slavic past tense (zrobiłaś / zrobiłeś, знала / знал, rekla / rekao, udělala / udělal). Take the meaning from text and never translate the hint. The polite "you" (Russian/Ukrainian Вы/Ви, Croatian/Serbian Vi, Czech Vy, Polish Pan/Pani) usually speaks to ONE person: it never makes a line plural. Take the number from the English (you two, you guys, all of you, a group present).
-- A cue may carry "who": who speaks it and to whom, from a reading of the whole episode before translation. It is a careful guess: prefer it to guessing yourself, but the line's own words, a hint or a voice win when they clearly disagree.
+- A cue may carry "who": who speaks it and to whom, from a reading of the whole episode before translation. It is a careful guess: prefer it to guessing yourself, but the line's own words, a hint or a voice win when they clearly disagree. "two people: A and B" means exactly two are addressed: "you" and orders take the dual (أنتما، لكما، اذهبا، عودا).
 - A cue may carry "voice": how the voice of the person speaking this line sounds, measured from the video's audio: "low" (almost always a man) or "high" (a woman, or a child). It is given only on lines where the speaker talks about themself (I'm sure, I was scared), so use it for the speaker's own adjectives and nouns (متأكد / متأكدة). It never tells who is addressed: never let it decide "you".
 - A cue may carry "to": the voice of the person who spoke just before or just after this line, a man ("low") or a woman ("high"), in what sounds like a back-and-forth. It is probably the person addressed: use it for "you" (أنتَ / أنتِ, ـكَ / ـكِ) when the words do not show it. A name called in the line, a hint, or words showing someone else is addressed win over it.
 - When one sentence runs across two cues, keep its key word or reveal (a name, the surprise) in the later cue; do not move it earlier.
@@ -420,7 +420,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
 - Do not include timestamps, explanations, notes, markdown, additional cues, or numbering within translated text.
 - Preserve line breaks inside JSON strings using escaped \\n.`;
   const context=boundedContext(options.context);
-  const cueInput = (list: AICue[]) => list.map(cue => ({ id: cue.id, text: cue.text, ...(cue.hint ? { hint: cue.hint.slice(0, 160) } : {}), ...(cue.who ? { who: cue.who.slice(0, 80) } : {}), ...(cue.voice ? { voice: cue.voice } : {}), ...(cue.to ? { to: cue.to } : {}) }));
+  const cueInput = (list: AICue[]) => list.map(cue => ({ id: cue.id, text: cue.text, ...(cue.hint ? { hint: cue.hint.slice(0, 160) } : {}), ...(cue.who ? { who: cue.who.slice(0, 160) } : {}), ...(cue.voice ? { voice: cue.voice } : {}), ...(cue.to ? { to: cue.to } : {}) }));
   const input = JSON.stringify({ context, cues: cueInput(cues) });
   const gemini = config.provider === 'gemini';
   // `auto` walks this chain as a ring, moving on once a model's daily quota is used up on every key; a model skipped
@@ -436,7 +436,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
   const urlFor = (model: string) => gemini ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent` : compatible ? config.baseUrl + '/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions';
   const headers: Record<string, string> = gemini ? { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey } : compatible ? { 'Content-Type': 'application/json', ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}) } : { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}`, 'X-Title': 'SubSyncer' };
   // The dialogue's own need, plus room for thinking when this request thinks; never more than the credit covers (402).
-  const tokenBudget = (level?: ThinkingLevel) => Math.min(maxTokens ?? Infinity, openRouterMaxTokens(cues) + thinkingHeadroom(level));
+  const tokenBudget = (level?: ThinkingLevel) => Math.min(maxTokens ?? Infinity, openRouterMaxTokens(cues) + thinkingHeadroom(level, cues.length));
   const compatibleBody = (level?: ThinkingLevel) => {
     const tokens = tokenBudget(level);
     return { model: config.model, ...(compatFixes.has('temperature') ? {} : { temperature: 0.1 }), ...(compatFixes.has('max_completion_tokens') ? { max_completion_tokens: tokens } : { max_tokens: tokens }), ...(compatFixes.has('response_format') ? {} : { response_format: { type: 'json_object' } }), ...(compatFixes.has('thinking') ? {} : compatibleThinking(config.baseUrl, level)), messages: [{ role: 'system', content: prompt }, { role: 'user', content: input }] };
@@ -444,7 +444,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
   const geminiThinking = (model: string, level?: ThinkingLevel) => (level && geminiThinkingFor(model, level)) || geminiThinkingConfig(model);
   const bodyFor = (model: string, level?: ThinkingLevel) => gemini ? {
     systemInstruction: { parts: [{ text: prompt }] }, contents: [{ role: 'user', parts: [{ text: input }] }],
-    generationConfig: { temperature: 0.1, maxOutputTokens: Math.min(GEMINI_OUTPUT_LIMIT, MAX_OUTPUT_TOKENS + thinkingHeadroom(level)), ...(geminiThinking(model, level) ? { thinkingConfig: geminiThinking(model, level) } : {}), responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { translations: { type: 'ARRAY', items: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, src: { type: 'STRING' }, text: { type: 'STRING' }, g: { type: 'STRING' }, skip: { type: 'STRING', enum: ['sdh', 'ad'] } }, required: ['id', 'text'], propertyOrdering: ['id', 'src', 'text', 'g', 'skip'] } } }, required: ['translations'] } },
+    generationConfig: { temperature: 0.1, maxOutputTokens: Math.min(GEMINI_OUTPUT_LIMIT, MAX_OUTPUT_TOKENS + thinkingHeadroom(level, cues.length)), ...(geminiThinking(model, level) ? { thinkingConfig: geminiThinking(model, level) } : {}), responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { translations: { type: 'ARRAY', items: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, src: { type: 'STRING' }, text: { type: 'STRING' }, g: { type: 'STRING' }, skip: { type: 'STRING', enum: ['sdh', 'ad'] } }, required: ['id', 'text'], propertyOrdering: ['id', 'src', 'text', 'g', 'skip'] } } }, required: ['translations'] } },
   } : compatible ? compatibleBody(level) : { model: config.model, temperature: 0.1, max_tokens: tokenBudget(level), reasoning: level ? { effort: level, exclude: true } : { enabled: false }, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: prompt }, { role: 'user', content: input }] };
   const keys = gemini ? geminiKeys(config.apiKeys ?? [config.apiKey]) : [config.apiKey];
   // Refused keys are skipped for the rest of the job; a model is used up for the day once every usable key hit its daily quota.
@@ -459,12 +459,14 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
   let transient: AIProviderError | undefined, busyRounds = 0, omissionRounds = 0;
   let omitReasoning = !compatible && needsReasoning(config.provider, models[modelIndex]!);
   // The first translation of the batch thinks; the targeted repair passes do not. A level the model refuses steps down,
-  // and a thinking request that runs out of time or room is sent again without thinking, so the job still finishes.
+  // and one that runs out of time or room is asked again at low, then without thinking, so the job still finishes.
+  // Two parts failing at the job's level lower it for the parts still to come.
   let thinking = keyState.thinking ? keyState.thinking.level : config.thinking;
   const changeThinking = (to: ThinkingLevel | undefined, reason: string, remember: boolean) => {
     console.log(JSON.stringify({ event: 'ai_thinking_changed', provider: config.provider, model: models[modelIndex], from: thinking, to: to ?? 'off', reason }));
-    const failures = (keyState.thinking?.failures ?? 0) + (remember ? 0 : 1);
-    keyState.thinking = { level: remember || failures >= 2 ? to : keyState.thinking ? keyState.thinking.level : config.thinking, failures };
+    const job = keyState.thinking ?? { level: config.thinking, failures: 0 };
+    if (remember || (thinking === job.level && job.failures >= 1)) keyState.thinking = { level: to, failures: 0 };
+    else keyState.thinking = { level: job.level, failures: job.failures + (thinking === job.level ? 1 : 0) };
     thinking = to;
   };
   const retries = Math.max(0, Math.min(options.retries ?? 2, 3));
@@ -519,7 +521,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
       keyIndex = good;
     }
     const level = repairingOmissions || repairingLeftovers || repairingQuality ? undefined : thinking;
-    const timeoutMs = options.timeoutMs ?? thinkingTimeoutMs(batchTimeoutMs(cues), level, config.provider === 'openrouter');
+    const timeoutMs = options.timeoutMs ?? thinkingTimeoutMs(batchTimeoutMs(cues), level, cues.length, config.provider === 'openrouter');
     const controller = new AbortController();
     // Only the request's own timer means the model was slow; the job deadline cutting it short says nothing about the model.
     const jobLeft = (options.deadlineAt??Infinity)-Date.now();
@@ -556,7 +558,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
         if (level && [400, 404, 422].includes(response.status)) {
           errorBody ??= await boundedBody(response).catch(() => '');
           if (!gemini || !geminiErrorKind(response.status, errorBody)) {
-            if (/max_(?:completion_)?tokens|maximum.{0,40}tokens/i.test(errorBody) && tokenBudget(level) > SMALL_THINKING_TOKENS) { maxTokens = SMALL_THINKING_TOKENS; attempt--; continue; }
+            if (/max_(?:completion_)?tokens|maximum.{0,40}tokens/i.test(errorBody) && tokenBudget(level) > SMALL_THINKING_TOKENS.at(-1)!) { maxTokens = SMALL_THINKING_TOKENS.find(size => size < tokenBudget(level)); attempt--; continue; }
             changeThinking(/reasoning|thinking|effort/i.test(errorBody) ? lowerThinking(level) : undefined, `refused (${response.status})`, true);
             attempt--; continue;
           }
@@ -649,9 +651,9 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
         console.log(JSON.stringify({ event: 'ai_untranslated_repair_failed', target: config.targetLanguage, cues: repairingLeftovers, error: error instanceof Error ? error.message : String(error) }));
         return cues.map(cue=>accepted.get(cue.id)!);
       }
-      // Thinking used up the room or the time, or left no usable answer: the same batch once more without it.
+      // Thinking used up the room or the time, or left no usable answer: the same lines once more at low, then without it.
       if (level && (error instanceof AITruncatedError || (requestTimedOut && !(error instanceof AIProviderError)) || (error instanceof AIProviderError && !(error instanceof AIOmissionError) && error.status === undefined))) {
-        changeThinking(undefined, error instanceof AIProviderError ? error.message : 'timeout', false);
+        changeThinking(calmerThinking(level), error instanceof AIProviderError ? error.message : 'timeout', false);
         attempt--; continue;
       }
       // A truncated completion repeats at the same size; the caller splits the batch.

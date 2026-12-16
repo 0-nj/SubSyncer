@@ -308,8 +308,8 @@ describe('AI subtitle translation and durable cache', () => {
     const inputs=fetcher.mock.calls.map(([,init])=>JSON.parse(JSON.parse(String(init?.body)).contents[0].parts[0].text));
     expect(inputs.map(input=>input.cues.length)).toEqual([175,175,1]);
     expect(inputs[0].context.before).toEqual([]);
-    expect(inputs[0].context.after.map((cue:{id:number})=>cue.id)).toEqual([176,177,178,179,180,181]);
-    expect(inputs[1].context.before.map((cue:{id:number})=>cue.id)).toEqual([170,171,172,173,174,175]);
+    expect(inputs[0].context.after.map((cue:{id:number})=>cue.id)).toEqual([176,177,178,179,180,181,182,183,184,185]);
+    expect(inputs[1].context.before.map((cue:{id:number})=>cue.id)).toEqual([166,167,168,169,170,171,172,173,174,175]);
     expect(inputs[1].context.after.map((cue:{id:number})=>cue.id)).toEqual([351]);
   });
 });

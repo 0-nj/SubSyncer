@@ -1,5 +1,6 @@
 import { ORACLE_LANGUAGES } from './ai/oracle.js';
 import {checkAISource,SourceMismatchError,NO_SOURCE_MESSAGE} from './ai/source-timing.js';
+import {chooseSource,compareEnglishSources,scoreEnglishSource,CLEAN_SOURCE,type SourceCandidate,type SourceQuality} from './ai/source-quality.js';
 import {readJsonBody} from './request-body.js';
 import {ACTIVITY_PAGE_LIMIT,effectiveDailyLimit,queueLimit} from './runtime-settings.js';
 import {beforeDeadline} from './search-readiness.js';
@@ -50,6 +51,9 @@ import type {RequestTarget} from './subtitle-requests.js';
 import {requestedFilename,requestReleaseMatch,sameRequestedEpisode} from './request-matching.js';
 import {TimingCache,timingCacheDir,timingKey,TIMING_CACHE_TTL} from './video-sync/cache.js';
 
+/** How long the other English candidates may still take once the pipeline's own choice is in: clean, or not. */
+const QUALITY_GRACE_CLEAN_MS=500,QUALITY_GRACE_MS=4000;
+type LoadedSource={subtitle:string;trusted:boolean;timing?:{status:string;agreement?:number;offset:number;rate:number}};
 type Source={owner:string;config:Config;raw:RawSubtitle;media:{id:string;type:string;title?:string};expires:number;body?:string;requestId?:string};
 /** Show human-written Error messages; log and replace anything else so internals never reach the browser. */
 function publicError(error:unknown):string{
@@ -197,20 +201,63 @@ export class MediaWorkflow {
    // A ranking slower than one language pass gives way to the remaining passes instead of using up the whole search.
    const ranked=await beforeDeadline(runPipeline(sources,extras,{...c,playbackDeadlineAt:deadline},{readLocal:this.readLocal,...(prepared?.reference?{timingReference:prepared.reference}:{}),...(parts.length===3?{season:Number(parts[1]),episode:Number(parts[2])}:{})}),Math.min(deadline,Date.now()+12000),()=>null);
    if(!ranked){console.warn(JSON.stringify({event:'ai_source_ranking_timeout',mediaId:target.mediaId,language:language||'any'}));continue;}
-   for(const row of ranked.subtitles.slice(0,3))try{if(Date.now()>=deadline)break;const body=await beforeDeadline(this.ai.sourceContent(row.url,c),Math.min(deadline,Date.now()+12000),()=>null);if(body===null)continue;const content=normalizeSubtitle(body);parseAISubtitles(content);
+   const load=async(row:RawSubtitle,timeout:number):Promise<LoadedSource|undefined>=>{try{const body=await beforeDeadline(this.ai.sourceContent(row.url,c),Math.min(deadline,Date.now()+timeout),()=>null);if(body===null)return;const content=normalizeSubtitle(body);parseAISubtitles(content);
     // Another film or cut: try the next candidate rather than translate the wrong dialogue.
     const found={subtitle:content,trusted:isTrustedSubtitleOrigin({origin:ranked.origins?.[row.url]})};
     if(!prepared?.reference)return found;
     const checked=await checkAISource(content,prepared.reference),status=checked.status;
-    if(status==='mismatch'){mismatched++;console.log(JSON.stringify({event:'ai_source_skipped',mediaId:target.mediaId,reason:'timing_mismatch'}));continue;}
+    if(status==='mismatch'){mismatched++;console.log(JSON.stringify({event:'ai_source_skipped',mediaId:target.mediaId,reason:'timing_mismatch'}));return;}
     // Prefer a candidate that lines up with the video, handed over aligned (the job does not check it again); an
     // unaligned one is kept only as the fallback.
-    if(status==='confirmed'||status==='corrected')return {...found,subtitle:checked.body,timing:{status,agreement:checked.agreement,offset:checked.offset,rate:checked.rate}};
-    unaligned??=found;}catch(error){console.warn(JSON.stringify({event:'ai_source_candidate_failed',mediaId:target.mediaId,...(error instanceof ProviderError?{provider:error.provider,status:error.status}:{}),cause:failureCause(error)}));}
+    return status==='confirmed'||status==='corrected'?{...found,subtitle:checked.body,timing:{status,agreement:checked.agreement,offset:checked.offset,rate:checked.rate}}:found;
+   }catch(error){console.warn(JSON.stringify({event:'ai_source_candidate_failed',mediaId:target.mediaId,...(error instanceof ProviderError?{provider:error.provider,status:error.status}:{}),cause:failureCause(error)}));return;}};
+   if(language&&canonicalLanguage(language)==='en'){
+    const chosen=await this.bestWritten(ranked.subtitles,load,{mediaId:target.mediaId,deadline,timed:!!prepared?.reference});
+    // With nothing to check the timing against, the choice is final, as it is for the other languages below.
+    if(chosen&&(chosen.timing||!prepared?.reference))return chosen;
+    unaligned??=chosen;
+   }else for(const row of ranked.subtitles.slice(0,3)){
+    if(Date.now()>=deadline)break;
+    const found=await load(row,12000);if(!found)continue;
+    if(found.timing||!prepared?.reference)return found;
+    unaligned??=found;
+   }
    if(unaligned)return unaligned;
   }
   if(mismatched)throw new SourceMismatchError();
   throw Error(NO_SOURCE_MESSAGE);
+ }
+ /** The best-written of the top English candidates, among those that fit the video equally well. They load together, so
+  *  a slow or dead first file costs no extra time; once one is good enough the others only get a moment to arrive. */
+ private async bestWritten(rows:RawSubtitle[],load:(row:RawSubtitle,timeout:number)=>Promise<LoadedSource|undefined>,{mediaId,deadline,timed}:{mediaId:string;deadline:number;timed:boolean}):Promise<LoadedSource|undefined>{
+  const ready:Array<SourceCandidate&{source:LoadedSource}>=[],settled=new Set<number>();let closed=false;
+  const wave=(from:number,to:number,timeout:number)=>new Promise<void>(resolve=>{
+   const batch=rows.slice(from,to);let left=batch.length,timer:ReturnType<typeof setTimeout>|undefined,graceEnd=Infinity;
+   const finish=()=>{clearTimeout(timer);resolve();};if(!left){finish();return;}
+   batch.forEach((row,i)=>void load(row,timeout).then(source=>{
+    if(closed)return;
+    const rank=from+i;settled.add(rank);left--;
+    if(source)ready.push({rank,source,aligned:!!source.timing,agreement:source.timing?.agreement,quality:scoreEnglishSource(source.subtitle)});
+    if(!left){finish();return;}
+    // Today's choice is known once every better-ranked file has answered; only a better-written one is still worth waiting for.
+    const first=ready.filter(x=>(x.aligned||!timed)&&Array.from({length:x.rank},(_,r)=>r).every(r=>settled.has(r)));
+    if(!first.length)return;
+    const end=Date.now()+(first.some(x=>x.quality.score>=CLEAN_SOURCE)?QUALITY_GRACE_CLEAN_MS:QUALITY_GRACE_MS);
+    if(end<graceEnd){graceEnd=end;clearTimeout(timer);timer=setTimeout(finish,end-Date.now());}
+   }).catch(()=>{if(!left)finish();}));
+  });
+  const choose=()=>{
+   // Only files on the video's clock can be laid side by side.
+   const aligned=ready.filter(x=>x.aligned),compared:SourceQuality[]=aligned.length>1?compareEnglishSources(aligned.map(x=>x.source.subtitle)):[];
+   const scored=ready.map(x=>{const quality=compared[aligned.indexOf(x)];return quality?{...x,quality}:x;}).sort((a,b)=>a.rank-b.rank);
+   return {scored,chosen:chooseSource(scored)};
+  };
+  await wave(0,3,12000);let {scored,chosen}=choose();
+  // Every good file may sit just below the first three. Two more downloads only when the best so far is poor.
+  if(chosen?.aligned&&chosen.quality.score<CLEAN_SOURCE&&rows.length>3&&deadline-Date.now()>10000){await wave(3,5,6000);({scored,chosen}=choose());}
+  closed=true;
+  if(chosen)console.log(JSON.stringify({event:'ai_source_quality',mediaId,chosen:chosen.rank,aligned:chosen.aligned,candidates:scored.map(x=>({rank:x.rank,aligned:x.aligned,score:x.quality.score,issues:x.quality.issues}))}));
+  return chosen?.source;
  }
  private async subtitleInput(owner:string,config:Config,body:any){return (await this.subtitleSource(owner,config,body)).content;}
  /** The subtitle to sync and whether it may be shared: our own human provider rows and library files are.

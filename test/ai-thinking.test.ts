@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { compatibleThinking, geminiThinkingFor, parseThinking } from '../src/ai-thinking.js';
+import { compatibleThinking, geminiThinkingFor, parseThinking, thinkingHeadroom, thinkingTimeoutMs } from '../src/ai-thinking.js';
 import { compatibleParamFix } from '../src/ai-compatible.js';
 import { validateAIConfig } from '../src/ai-config.js';
 import { parseOpenRouterModels } from '../src/ai-models.js';
@@ -40,11 +40,21 @@ describe('AI thinking', () => {
   it('asks OpenRouter for the level with room for the thinking', async () => {
     const [body] = await run({ ...base, thinking: 'high' }, [answer]);
     expect(body.reasoning).toEqual({ effort: 'high', exclude: true });
-    expect(body.max_tokens).toBe(openRouterMaxTokens(cues) + 49152);
+    expect(body.max_tokens).toBe(openRouterMaxTokens(cues) + 6200);
+    expect(thinkingHeadroom('max', 60)).toBe(31000); expect(thinkingHeadroom(undefined, 60)).toBe(0);
+    expect(thinkingTimeoutMs(45_000, 'max', 60, true)).toBe(293_000); expect(thinkingTimeoutMs(45_000, 'max', 60)).toBe(290_000); expect(thinkingTimeoutMs(45_000, undefined, 60)).toBe(45_000);
   });
-  it('translates without thinking when the thinking used up the room', async () => {
-    const bodies = await run({ ...base, thinking: 'max' }, [() => answer('length'), answer]);
-    expect(bodies.map(b => b.reasoning)).toEqual([{ effort: 'max', exclude: true }, { enabled: false }]);
+  it('asks again at low when the thinking used up the room, and only then without thinking', async () => {
+    const bodies = await run({ ...base, thinking: 'max' }, [() => answer('length'), () => answer('length'), answer]);
+    expect(bodies.map(b => b.reasoning)).toEqual([{ effort: 'max', exclude: true }, { effort: 'low', exclude: true }, { enabled: false }]);
+    expect(bodies[1].max_tokens).toBeLessThan(bodies[0].max_tokens);
+  });
+  it('lowers the job after two parts failed at its level, not after a retry at low failed', async () => {
+    const keyState: any = { bad: new Set<string>(), daily: new Set<string>() }, efforts = async (answers: Array<() => Response>) => (await run({ ...base, thinking: 'max' }, answers, { keyState })).map(b => b.reasoning.effort);
+    expect(await efforts([() => answer('length'), () => answer('length'), answer])).toEqual(['max', 'low', undefined]);
+    expect(await efforts([() => answer('length'), answer])).toEqual(['max', 'low']);
+    expect(await efforts([answer])).toEqual(['low']);
+    expect(keyState.thinking).toEqual({ level: 'low', failures: 0 });
   });
   it('translates without thinking when the thinking ran out of time', async () => {
     let calls = 0;
@@ -59,8 +69,10 @@ describe('AI thinking', () => {
     expect((await run({ ...base, thinking: 'max' }, [answer], { keyState }))[0].reasoning.effort).toBe('high');
   });
   it('keeps thinking, with less room, when the model cannot write that much', async () => {
-    const bodies = await run({ ...base, thinking: 'high' }, [() => refuse('max_tokens is above the maximum of 32768 tokens'), answer]);
-    expect(bodies[1]).toMatchObject({ max_tokens: 32768, reasoning: { effort: 'high' } });
+    const many = Array.from({ length: 60 }, (_, i) => ({ id: i + 1, start: i * 1000, end: i * 1000 + 900, text: 'Hello there.' })) as any, bodies: any[] = [];
+    const out = await translateBatch(many, { ...base, thinking: 'max' }, { sleep: async () => {}, fetch: (async (_u: string, init: RequestInit) => { bodies.push(JSON.parse(String(init.body))); return bodies.at(-1).max_tokens > 16384 ? refuse('max_tokens is above the maximum of 16384 tokens') : Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ translations: many.map((c: any) => ({ id: c.id, src: 'Hello', text: 'Bonjour.' })) }) } }] }); }) as any });
+    expect(out).toHaveLength(60);
+    expect(bodies.at(-1)).toMatchObject({ max_tokens: 16384, reasoning: { effort: 'max' } });
   });
   it('still reaches a model that cannot switch thinking off', async () => {
     const bodies = await run({ ...base, model: 'test/always', thinking: 'low' }, [() => answer('length'), () => refuse('Reasoning is mandatory'), answer]);
@@ -69,7 +81,7 @@ describe('AI thinking', () => {
   it('uses Gemini levels, budgets for 2.5, and does not blame thinking for a bad key', async () => {
     const config: AIConfig = { ...base, provider: 'gemini', model: 'gemini-3.8-flash', thinking: 'medium' };
     const [body] = await run(config, [gemini]);
-    expect(body.generationConfig).toMatchObject({ thinkingConfig: { thinkingLevel: 'medium' }, maxOutputTokens: 57344 });
+    expect(body.generationConfig).toMatchObject({ thinkingConfig: { thinkingLevel: 'medium' }, maxOutputTokens: 22559 });
     expect(geminiThinkingFor('gemini-3.8-flash', 'max')).toEqual({ thinkingLevel: 'high' });
     expect(geminiThinkingFor('gemini-2.5-flash', 'low')).toEqual({ thinkingBudget: 2048 });
     const bodies = await run({ ...config, apiKeys: ['k', 'k2'] }, [() => refuse('API key not valid'), gemini]);
