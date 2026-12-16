@@ -7,12 +7,17 @@ export function parseThinking(value: unknown): ThinkingLevel | undefined {
   if (!THINKING_LEVELS.includes(value as ThinkingLevel)) throw Error('Invalid AI thinking setting');
   return value as ThinkingLevel;
 }
-/** Hidden thinking is billed and counted as output: room for it on top of what the dialogue needs. */
-const HEADROOM_TOKENS: Record<ThinkingLevel, number> = { minimal: 2048, low: 8192, medium: 16384, high: 32768, xhigh: 49152, max: 49152 };
+/**
+ * Hidden thinking is billed and counted as output: room for it on top of what the dialogue needs. Measured 2026-12-16
+ * (DeepSeek V4.1 Flash 1214, 175 lines): 10-18k tokens at low, 15-19k at high, 13-37k at max when it ends by itself; now
+ * and then it never ends (300k tokens, nine minutes, no answer), which this limit stops.
+ */
+const HEADROOM_TOKENS: Record<ThinkingLevel, number> = { minimal: 8192, low: 32768, medium: 40960, high: 49152, xhigh: 65536, max: 65536 };
 export const thinkingHeadroom = (level: ThinkingLevel | undefined): number => level ? HEADROOM_TOKENS[level] : 0;
-const EXTRA_MS: Record<ThinkingLevel, number> = { minimal: 30_000, low: 60_000, medium: 120_000, high: 180_000, xhigh: 220_000, max: 220_000 };
-/** Below Node's own five-minute wait for an answer's headers, so a slow model counts as a timeout and not as a lost connection. */
-export const thinkingTimeoutMs = (base: number, level: ThinkingLevel | undefined): number => level ? Math.min(290_000, base + EXTRA_MS[level]) : base;
+const EXTRA_MS: Record<ThinkingLevel, number> = { minimal: 60_000, low: 150_000, medium: 200_000, high: 270_000, xhigh: 330_000, max: 330_000 };
+/** OpenRouter answers the headers at once and may think longer. Others stay below Node's own five-minute wait for them, so a
+ *  slow model counts as a timeout and not as a lost connection. */
+export const thinkingTimeoutMs = (base: number, level: ThinkingLevel | undefined, openRouter = false): number => level ? Math.min(openRouter ? 400_000 : 290_000, base + EXTRA_MS[level]) : base;
 /** The level to try after a model refused this one; undefined = translate without thinking. */
 export const lowerThinking = (level: ThinkingLevel): ThinkingLevel | undefined => level === 'max' || level === 'xhigh' ? 'high' : level === 'minimal' ? 'low' : undefined;
 

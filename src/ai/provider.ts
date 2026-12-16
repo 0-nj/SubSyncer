@@ -117,6 +117,10 @@ export const CONTEXT_TOTAL_BYTES = 6000;
 export const CONTEXT_SHOW_CHARACTERS = 1500;
 /** Output budget per request, well below the 16384-token ceiling requested from providers. */
 export const MAX_OUTPUT_TOKENS = 16384;
+/** What Gemini models can write at most, thinking included. */
+const GEMINI_OUTPUT_LIMIT = 65536;
+/** The total asked for, once, from a model that refused the room for thinking as more than it can write. */
+const SMALL_THINKING_TOKENS = 32768;
 /** OpenRouter reserves credit for max_tokens up front: ask for what the batch can need, not the ceiling. */
 export function openRouterMaxTokens(cues: Array<Pick<AICue,'text'>>): number {
   return Math.min(MAX_OUTPUT_TOKENS, Math.ceil(estimateOutputTokens(cues) * 1.5) + 512);
@@ -440,7 +444,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
   const geminiThinking = (model: string, level?: ThinkingLevel) => (level && geminiThinkingFor(model, level)) || geminiThinkingConfig(model);
   const bodyFor = (model: string, level?: ThinkingLevel) => gemini ? {
     systemInstruction: { parts: [{ text: prompt }] }, contents: [{ role: 'user', parts: [{ text: input }] }],
-    generationConfig: { temperature: 0.1, maxOutputTokens: MAX_OUTPUT_TOKENS + thinkingHeadroom(level), ...(geminiThinking(model, level) ? { thinkingConfig: geminiThinking(model, level) } : {}), responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { translations: { type: 'ARRAY', items: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, src: { type: 'STRING' }, text: { type: 'STRING' }, g: { type: 'STRING' }, skip: { type: 'STRING', enum: ['sdh', 'ad'] } }, required: ['id', 'text'], propertyOrdering: ['id', 'src', 'text', 'g', 'skip'] } } }, required: ['translations'] } },
+    generationConfig: { temperature: 0.1, maxOutputTokens: Math.min(GEMINI_OUTPUT_LIMIT, MAX_OUTPUT_TOKENS + thinkingHeadroom(level)), ...(geminiThinking(model, level) ? { thinkingConfig: geminiThinking(model, level) } : {}), responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { translations: { type: 'ARRAY', items: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, src: { type: 'STRING' }, text: { type: 'STRING' }, g: { type: 'STRING' }, skip: { type: 'STRING', enum: ['sdh', 'ad'] } }, required: ['id', 'text'], propertyOrdering: ['id', 'src', 'text', 'g', 'skip'] } } }, required: ['translations'] } },
   } : compatible ? compatibleBody(level) : { model: config.model, temperature: 0.1, max_tokens: tokenBudget(level), reasoning: level ? { effort: level, exclude: true } : { enabled: false }, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: prompt }, { role: 'user', content: input }] };
   const keys = gemini ? geminiKeys(config.apiKeys ?? [config.apiKey]) : [config.apiKey];
   // Refused keys are skipped for the rest of the job; a model is used up for the day once every usable key hit its daily quota.
@@ -515,7 +519,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
       keyIndex = good;
     }
     const level = repairingOmissions || repairingLeftovers || repairingQuality ? undefined : thinking;
-    const timeoutMs = options.timeoutMs ?? thinkingTimeoutMs(batchTimeoutMs(cues), level);
+    const timeoutMs = options.timeoutMs ?? thinkingTimeoutMs(batchTimeoutMs(cues), level, config.provider === 'openrouter');
     const controller = new AbortController();
     // Only the request's own timer means the model was slow; the job deadline cutting it short says nothing about the model.
     const jobLeft = (options.deadlineAt??Infinity)-Date.now();
@@ -552,6 +556,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
         if (level && [400, 404, 422].includes(response.status)) {
           errorBody ??= await boundedBody(response).catch(() => '');
           if (!gemini || !geminiErrorKind(response.status, errorBody)) {
+            if (/max_(?:completion_)?tokens|maximum.{0,40}tokens/i.test(errorBody) && tokenBudget(level) > SMALL_THINKING_TOKENS) { maxTokens = SMALL_THINKING_TOKENS; attempt--; continue; }
             changeThinking(/reasoning|thinking|effort/i.test(errorBody) ? lowerThinking(level) : undefined, `refused (${response.status})`, true);
             attempt--; continue;
           }

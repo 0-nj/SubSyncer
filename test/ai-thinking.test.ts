@@ -40,7 +40,7 @@ describe('AI thinking', () => {
   it('asks OpenRouter for the level with room for the thinking', async () => {
     const [body] = await run({ ...base, thinking: 'high' }, [answer]);
     expect(body.reasoning).toEqual({ effort: 'high', exclude: true });
-    expect(body.max_tokens).toBe(openRouterMaxTokens(cues) + 32768);
+    expect(body.max_tokens).toBe(openRouterMaxTokens(cues) + 49152);
   });
   it('translates without thinking when the thinking used up the room', async () => {
     const bodies = await run({ ...base, thinking: 'max' }, [() => answer('length'), answer]);
@@ -58,6 +58,10 @@ describe('AI thinking', () => {
     expect(bodies.map(b => b.reasoning.effort)).toEqual(['max', 'high']);
     expect((await run({ ...base, thinking: 'max' }, [answer], { keyState }))[0].reasoning.effort).toBe('high');
   });
+  it('keeps thinking, with less room, when the model cannot write that much', async () => {
+    const bodies = await run({ ...base, thinking: 'high' }, [() => refuse('max_tokens is above the maximum of 32768 tokens'), answer]);
+    expect(bodies[1]).toMatchObject({ max_tokens: 32768, reasoning: { effort: 'high' } });
+  });
   it('still reaches a model that cannot switch thinking off', async () => {
     const bodies = await run({ ...base, model: 'test/always', thinking: 'low' }, [() => answer('length'), () => refuse('Reasoning is mandatory'), answer]);
     expect(bodies.at(-1).reasoning).toEqual({ effort: 'low' });
@@ -65,7 +69,7 @@ describe('AI thinking', () => {
   it('uses Gemini levels, budgets for 2.5, and does not blame thinking for a bad key', async () => {
     const config: AIConfig = { ...base, provider: 'gemini', model: 'gemini-3.8-flash', thinking: 'medium' };
     const [body] = await run(config, [gemini]);
-    expect(body.generationConfig).toMatchObject({ thinkingConfig: { thinkingLevel: 'medium' }, maxOutputTokens: 32768 });
+    expect(body.generationConfig).toMatchObject({ thinkingConfig: { thinkingLevel: 'medium' }, maxOutputTokens: 57344 });
     expect(geminiThinkingFor('gemini-3.8-flash', 'max')).toEqual({ thinkingLevel: 'high' });
     expect(geminiThinkingFor('gemini-2.5-flash', 'low')).toEqual({ thinkingBudget: 2048 });
     const bodies = await run({ ...config, apiKeys: ['k', 'k2'] }, [() => refuse('API key not valid'), gemini]);
