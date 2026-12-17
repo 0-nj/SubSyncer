@@ -303,6 +303,12 @@ export class ProviderHub {
    throw error;
   }).finally(()=>{t.pending=undefined;});return t.pending;
  }
+ /** The file behind this link is already held here (memory or disk): reading it spends no download. */
+ async isStored(token:string):Promise<boolean>{
+  const t=this.tickets.get(token);
+  if(!t||t.expires<=Date.now()||!this.live(t))return this.hasTicket(token);
+  try{return t.body!==undefined||await this.disk.has(t.key);}catch{return false;}
+ }
  async hasTicket(token:string):Promise<boolean>{
   const current=this.tickets.get(token);if(current&&current.expires>Date.now()&&this.live(current))return true;
   if(!/^[\w-]{32}$/.test(token))return false;

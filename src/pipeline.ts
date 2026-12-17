@@ -169,6 +169,14 @@ function verificationSource(c:Candidate):string{
 }
 /** Downloads that spend a provider quota or the owner's Wyzie credits. */
 function quotaLimited(c:Candidate):boolean{return !!c.raw.downloadLimited||verificationSource(c)==='wyzie';}
+/** Limited rows whose file this server already holds: checking them again spends nothing, so no limit applies to them.
+ *  (2026-12-17, Silent Night S01E01: opening a few copies of one episode used up the checks, and every later copy listed
+ *  the same two stored files as unconfirmed for 10 minutes.) */
+async function storedRows(candidates:Candidate[],isStored:RequestIdentity['isStored']):Promise<ReadonlySet<string>>{
+  const stored=new Set<string>();if(!isStored)return stored;
+  await Promise.all(candidates.filter(quotaLimited).map(async c=>{try{if(await isStored(c.raw.url))stored.add(c.raw.url);}catch{/* treated as not stored */}}));
+  return stored;
+}
 /** Per-request verification attempts for one provider. */
 export const WYZIE_VERIFICATIONS_PER_REQUEST=2;
 export const LIMITED_VERIFICATIONS_PER_PLAYBACK=3;
@@ -215,7 +223,8 @@ function cleanupFlags(config:Config,raw:TranslationFlags,v?:NonNullable<Candidat
 function isAssBody(body:string|undefined):boolean{return body!==undefined&&isAssContent(body);}
 
 /** Verification order: providers interleaved, quota-free downloads first in playback, exact-file match first of all. */
-function verificationQueue(candidates:Candidate[],config:Config,extras:RequestExtras,scope?:string,noDetails=false):Candidate[]{
+function verificationQueue(candidates:Candidate[],config:Config,extras:RequestExtras,scope?:string,noDetails=false,stored:ReadonlySet<string>=new Set()):Candidate[]{
+  const costs=(c:Candidate)=>quotaLimited(c)&&!stored.has(c.raw.url);
   // Give independent providers a chance before one failed provider consumes
   // the entire inspection budget. Prefer free downloads when scores tie.
   const buckets = new Map<string, Candidate[]>();
@@ -225,7 +234,7 @@ function verificationQueue(candidates:Candidate[],config:Config,extras:RequestEx
   }
   // Playback spends quota-free providers first in every round; downloads that
   // cost a provider quota or the owner's credits come after them.
-  const rounds=[...buckets.entries()].sort(([,a],[,b])=>config.playbackDeadlineAt?Number(quotaLimited(a[0]!))-Number(quotaLimited(b[0]!)):0);
+  const rounds=[...buckets.entries()].sort(([,a],[,b])=>config.playbackDeadlineAt?Number(costs(a[0]!))-Number(costs(b[0]!)):0);
   // Each provider gets a bounded number of attempts per request, so one
   // provider's failures cannot drain its quota or the response budget.
   const attempts=new Map<string,number>();
@@ -234,6 +243,8 @@ function verificationQueue(candidates:Candidate[],config:Config,extras:RequestEx
     added=false;
     for(const [source,bucket] of rounds){
       const c=bucket.shift();if(!c)continue;added=true;
+      // A stored file is free to check; only the no-details rule still applies to it.
+      if(stored.has(c.raw.url)){if(!(config.playbackDeadlineAt&&noDetails))queue.push(c);continue;}
       const used=attempts.get(source)??0;
       if(used>=attemptCap(source,c,!!config.playbackDeadlineAt,scope,noDetails))continue;
       attempts.set(source,used+1);queue.push(c);
@@ -290,8 +301,10 @@ async function verifyTop(
   originalLanguage?:string,
   prefetched?:ReadonlyMap<string,Promise<Fetched>>,
   budgetScope?:string,
+  isStored?:RequestIdentity['isStored'],
 ): Promise<Candidate[]> {
-  const queue=verificationQueue(candidates,config,extras,budgetScope,withoutDetails(config,extras,videoReference,externalReference));
+  const stored=await storedRows(candidates,isStored);
+  const queue=verificationQueue(candidates,config,extras,budgetScope,withoutDetails(config,extras,videoReference,externalReference),stored);
   const scanLimit=Math.min(queue.length,config.verifyScanLimit??48);
   const deadline=verificationDeadline(config);
   const hasAnchor=!!videoReference || !!extras.videoHash || !!target.group;
@@ -312,7 +325,7 @@ async function verifyTop(
     // source), so a reopened video lists the same confirmed rows as its first open (2026-12-14, Loki S01E01: the first
     // open confirmed rows 1 and 2; the second, with the timing cached, checked row 1 only and row 2 fell away).
     const runnerUp=queue[index+1];
-    const batchSize=!deferTiming?4:videoReference||externalReference?(runnerUp&&!quotaLimited(runnerUp)?2:1):2;
+    const batchSize=!deferTiming?4:videoReference||externalReference?(runnerUp&&(!quotaLimited(runnerUp)||stored.has(runnerUp.raw.url))?2:1):2;
     const nextBatch=queue.slice(index,Math.min(index+batchSize,scanLimit)).filter(c=>!deferTiming||!readyLanguages.has(canonicalLanguage(c.raw.lang)));
     index+=batchSize;
     if(!nextBatch.length)continue;
@@ -320,7 +333,7 @@ async function verifyTop(
     const completed:Array<{c:Candidate;result:Fetched}>=[];
     const work=Promise.all(nextBatch.map(async c=>{
       const early=prefetched?.get(c.raw.url);
-      if(!early&&!localSubtitles?.has(c.raw.url))spend(budgetScope,c,!!config.playbackDeadlineAt);
+      if(!early&&!localSubtitles?.has(c.raw.url)&&!stored.has(c.raw.url))spend(budgetScope,c,!!config.playbackDeadlineAt);
       // A prefetched download belongs to this request; copy it before cleanup mutates it.
       const result=early?{...await early}:await downloadForVerification(c,config,deadline,localSubtitles,readLocal);
       return {c,result};
@@ -617,6 +630,8 @@ export interface RequestIdentity {
   /** The app sent no file name or fingerprint: weak ranking hints (no-details-priors.ts). Ignored once either is known. */
   noDetails?:NoDetailsPriors;
   readLocal?:(url:string,timeoutMs:number)=>Promise<string|undefined>;
+  /** True when this server already holds the row's file, so a check spends no provider download. */
+  isStored?:(url:string)=>Promise<boolean>;
   /** Title's original language (TMDB); ranks embedded timing tracks. */
   originalLanguage?:string;
   mediaTitle?: string;
@@ -695,9 +710,10 @@ export async function prefetchVerification(subs:RawSubtitle[],extras:RequestExtr
   const started=new Map<string,Promise<Fetched>>();
   if(!config.verify||count<1)return started;
   const {ranked}=await rankSubtitles(subs,extras,config,identity);
+  const stored=await storedRows(ranked,identity.isStored);
   const deadline=verificationDeadline(config);
-  for(const c of verificationQueue(ranked,config,extras,identity.budgetScope,withoutDetails(config,extras,identity.timingReference,identity.externalTimingReference)).slice(0,count)){
-    if(!identity.localSubtitles?.has(c.raw.url))spend(identity.budgetScope,c,!!config.playbackDeadlineAt);
+  for(const c of verificationQueue(ranked,config,extras,identity.budgetScope,withoutDetails(config,extras,identity.timingReference,identity.externalTimingReference),stored).slice(0,count)){
+    if(!identity.localSubtitles?.has(c.raw.url)&&!stored.has(c.raw.url))spend(identity.budgetScope,c,!!config.playbackDeadlineAt);
     started.set(c.raw.url,downloadForVerification(c,config,deadline,identity.localSubtitles,identity.readLocal));
   }
   return started;
@@ -725,7 +741,7 @@ export async function runPipeline(
   const inspectedContent=identity.onAutomaticSync||identity.onPreparedSubtitle||identity.onSelection?new Map<string,string>():undefined;
 
   if (config.verify && ordered.length > 0) {
-    let checked = await verifyTop(ordered, config, identity.mediaId?{...extras,adLearnId:identity.mediaId}:extras, target,identity.timingReference,identity.localSubtitles,inspectedContent,identity.externalTimingReference,identity.deferTiming===true&&!!identity.onSelection,identity.readLocal,identity.refreshTimingReference,identity.waitForTimingReference,identity.originalLanguage,identity.prefetched,identity.budgetScope);
+    let checked = await verifyTop(ordered, config, identity.mediaId?{...extras,adLearnId:identity.mediaId}:extras, target,identity.timingReference,identity.localSubtitles,inspectedContent,identity.externalTimingReference,identity.deferTiming===true&&!!identity.onSelection,identity.readLocal,identity.refreshTimingReference,identity.waitForTimingReference,identity.originalLanguage,identity.prefetched,identity.budgetScope,identity.isStored);
     if(!identity.timingReference&&!identity.externalTimingReference&&identity.verifiedTimings)checked=checked.map(c=>{const remembered=identity.verifiedTimings?.get(c.raw.url);return c.verification?.ok&&identity.localSubtitles?.has(c.raw.url)&&remembered?{...c,verification:{...c.verification,...remembered}}:c;});
     inspections=checked;
     if(checked.some(c=>c.verification?.speechNeedsMore===true))identity.onDenserAudio?.();

@@ -190,4 +190,19 @@ describe('download-limited sources during playback', () => {
     expect(first).toBeLessThanOrEqual(3);
     await ask('install-c|tt2'); expect(calls.length).toBeGreaterThan(first);  // another install has its own budget
   });
+  it('checks files it already holds without spending or needing the limited budget', async () => {
+    const calls: string[] = [];
+    mockNetwork(async (url: string) => { calls.push(url); return new Response('Error', { status: 502 }); });
+    const rows = Array.from({ length: 6 }, (_, i) => limited('os' + i));
+    const body = srt(), held = new Set<string>();
+    const readLocal = async (url: string) => held.has(url) ? body : undefined;
+    const isStored = async (url: string) => held.has(url);
+    const ask = () => runPipeline(rows, { filename: 'Movie.2020.1080p.WEB-DL-GROUP.mkv' }, config({ maxResults: 6, playbackDeadlineAt: Date.now() + 9000 }), { budgetScope: 'install-e|tt4', readLocal, isStored });
+    await ask(); const spentCalls = calls.length; expect(spentCalls).toBeGreaterThan(0);
+    const before = await ask(); expect(calls.length).toBe(spentCalls); expect(before.stats.verified).toBe(0);  // budget used up
+    held.add(rows[5]!.url);
+    const after = await ask();
+    expect(after.stats.inspected).toBe(1);          // the held file is checked although the budget is gone
+    expect(calls.length).toBe(spentCalls);          // and nothing else is downloaded
+  });
 });

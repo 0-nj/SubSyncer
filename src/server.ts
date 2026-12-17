@@ -194,6 +194,13 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
   const mediaIds=deps.mediaIds??new MediaIdResolver();
   const wyzieFallback=deps.wyzieFallback??new WyzieFallback({active:owner=>!!users?.get(owner),beforeGenerate:owner=>{const retry=requestLimits.take('ai',owner,'generation:'+owner);if(retry)throw new ProviderError(429,'ai_request_rate_limit',Date.now()+retry*1000);}});
   const downloadTicket=(token:string)=>wyzieFallback.hasTicket(token)?wyzieFallback.download(token):providers.download(token);
+  /** A listed row whose file this server already holds (checked or picked before): checking it costs no download. */
+  const isStored=async(value:string):Promise<boolean>=>{
+    if(!base.publicUrl)return false;
+    const url=new URL(value);if(url.origin!==new URL(base.publicUrl).origin)return false;
+    const token=/^\/file\/([\w-]{32})[.]srt$/.exec(url.pathname)?.[1];if(!token)return false;
+    return wyzieFallback.hasTicket(token)?wyzieFallback.isStored(token):providers.isStored(token);
+  };
   const readLocal=async(value:string,timeoutMs:number):Promise<string|undefined>=>{
     if(!base.publicUrl)return;
     const url=new URL(value);if(url.origin!==new URL(base.publicUrl).origin)return;
@@ -1133,7 +1140,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             subs=[...extra.flat(),...subs];
           }
 
-          let identity: RequestIdentity = {mediaId:directId,budgetScope:createHash('sha256').update(owner+'|'+directId).digest('hex'),...(noDetailsHints?{noDetails:noDetailsHints}:{})};
+          let identity: RequestIdentity = {mediaId:directId,isStored,budgetScope:createHash('sha256').update(owner+'|'+directId).digest('hex'),...(noDetailsHints?{noDetails:noDetailsHints}:{})};
           if (sid) {
             // Both read the same cached Cinemeta series entry.
             const identityDeadline=Math.min(primaryDeadline-6000,Date.now()+2000);

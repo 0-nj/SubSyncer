@@ -226,6 +226,8 @@ export class WyzieFallback {
  }
  async requestInfo(token:string){const row=this.tickets.get(token);return row&&row.expires>Date.now()?{owner:row.owner,startsAI:row.ai&&!row.cachedOnly&&!this.pendingBody.has(row.cacheKey)&&!this.bodies.has(row.cacheKey)&&!await this.disk.has(row.cacheKey)}:undefined;}
  hasTicket(token:string){const row=this.tickets.get(token);return !!row&&row.expires>Date.now();}
+ /** The file behind this link is already held here: reading it spends no credit. */
+ async isStored(token:string):Promise<boolean>{const row=this.tickets.get(token);return !!row&&row.expires>Date.now()&&this.options.active?.(row.owner)!==false&&(this.bodies.has(row.cacheKey)||await this.disk.has(row.cacheKey));}
  async canDownload(token:string){const row=this.tickets.get(token);return !!row&&row.expires>Date.now()&&(this.bodies.has(row.cacheKey)||await this.disk.has(row.cacheKey)||(!row.cachedOnly&&(row.ai?this.remaining(row.owner,Date.now(),row.viewer)>=25:this.verificationRemaining(row.owner,Date.now(),row.viewer)>=1)));}
  async downloadOwned(owner:string,token:string,deadline=Date.now()+95000):Promise<string|null>{const row=this.tickets.get(token);if(!row||row.owner!==owner)return null;return this.download(token,deadline);}
  async cachedOwned(owner:string,token:string):Promise<string|null>{const row=this.tickets.get(token);if(!row||row.owner!==owner||row.expires<=Date.now()||this.options.active?.(owner)===false)return null;return this.bodies.get(row.cacheKey)??await this.disk.get(row.cacheKey)??null;}
