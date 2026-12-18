@@ -86,6 +86,6 @@ Every variable SubSyncer reads, with its default. Most are tuning knobs with sen
 | `AI_SOURCE` | external first | `embedded` translates only the video's own text track. |
 | `AI_DAILY_LIMIT` / `SYNC_DAILY_LIMIT` | `0` (unlimited) | Daily AI translations / syncs per install (the admin page can override). |
 | `AI_QUEUE_GLOBAL_LIMIT` | `200` | Translations queued or running on the whole server ("Episodes per queue" in admin is per install). |
-| `BUILTIN_OPENROUTER_KEY` / `BUILTIN_OPENROUTER_MODEL` | — | A built-in AI key for users without one (off unless set). |
+| `BUILTIN_OPENROUTER_KEY` / `BUILTIN_OPENROUTER_MODEL` | — / `deepseek/deepseek-v4.1-flash-1214` | A built-in AI key for users without one (off unless set). Arabic only; thinks at Low and reads the episode first (show card). |
 | `BUILTIN_AI_DAILY_LIMIT` | `3` | Built-in key: translations per install and per address (an IPv6 /64 counts as one) per day. |
 | `BUILTIN_AI_TOTAL_DAILY_LIMIT` | `100` | Built-in key: translations per day in all, across every install and address. |

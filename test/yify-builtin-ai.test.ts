@@ -33,6 +33,8 @@ describe('built-in OpenRouter key',()=>{
   delete process.env.BUILTIN_OPENROUTER_KEY;expect(builtinAIConfig('ar')).toBeUndefined();
   process.env.BUILTIN_OPENROUTER_KEY='sk-or-test';
   expect(builtinAIConfig('ar')).toMatchObject({provider:'openrouter',apiKey:'sk-or-test',builtin:true,targetLanguage:'ar'});
+  // DeepSeek V4.1 Flash 1214 by default, thinking low, show card on (2026-12-18).
+  delete process.env.BUILTIN_OPENROUTER_MODEL;expect(builtinAIConfig('ar')).toMatchObject({model:'deepseek/deepseek-v4.1-flash-1214',thinking:'low',showCard:true});
  });
 });
 

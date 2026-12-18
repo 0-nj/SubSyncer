@@ -23,19 +23,22 @@ export interface AIConfig {
   /** Arabic, the install's own key: read the episode once first for who is who (show-card.ts). Off by default: more
    *  accurate, but a job takes longer and costs about a third more. */
   showCard?: boolean;
-  /** Thinking before translating, the install's own key only (ai-thinking.ts); absent = off. */
+  /** Thinking before translating (ai-thinking.ts); absent = off. The built-in key thinks at low. */
   thinking?: ThinkingLevel;
 }
 
-/** Server OpenRouter key for Arabic installs without their own AI (BUILTIN_OPENROUTER_KEY/MODEL); unset = off. */
+export const BUILTIN_OPENROUTER_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
+
+/** Server OpenRouter key for Arabic installs without their own AI (BUILTIN_OPENROUTER_KEY/MODEL); unset = off.
+ *  DeepSeek V4.1 Flash 1214 by default, thinking Low and the show card on (Low measured best value, 2026-12-16). */
 export function builtinAIConfig(targetLanguage: string): AIConfig | undefined {
   // The operator's key translates into Arabic only; other languages need the install's own key.
   if (targetLanguage !== 'ar') return undefined;
   const apiKey = process.env.BUILTIN_OPENROUTER_KEY?.trim();
   if (!apiKey || apiKey.length > 512 || /[\r\n\x00]/.test(apiKey)) return undefined;
-  const model = process.env.BUILTIN_OPENROUTER_MODEL?.trim() || 'google/gemini-3.5-flash-lite';
+  const model = process.env.BUILTIN_OPENROUTER_MODEL?.trim() || BUILTIN_OPENROUTER_MODEL;
   if (model.length > 160 || !/^[\w./:-]+$/.test(model)) return undefined;
-  return { provider: 'openrouter', apiKey, model, sourceLanguage: 'auto', targetLanguage, sharePublic: true, arabic: { punctuation: true, diacritics: true, numerals: true }, builtin: true };
+  return { provider: 'openrouter', apiKey, model, sourceLanguage: 'auto', targetLanguage, sharePublic: true, arabic: { punctuation: true, diacritics: true, numerals: true }, builtin: true, thinking: 'low', showCard: true };
 }
 
 export function validateAIConfig(raw: Record<string, unknown>, targetLanguage: string): AIConfig | undefined {
