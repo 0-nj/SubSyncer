@@ -30,7 +30,7 @@ import { NoDetailsStore, hintFrom, tasteHint, titleOf, type NoDetailsPriors, typ
 import { testingConfig } from './testing-limits.js';
 import {AutomaticSyncPublisher} from './automatic-sync.js';
 import {subtitleDisposition} from './subtitle-filename.js';
-import {SharedSyncLibrary} from './shared-sync.js';
+import {SharedSyncLibrary,libraryBody} from './shared-sync.js';
 import {landingPosters} from './landing-posters.js';
 import {MediaWorkflow} from './media-workflow.js';
 import {faqPage} from './faq.js';
@@ -211,7 +211,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
       if(body===null)throw new ProviderError(410,'subtitle_ticket_expired');return body;
     }
     const synced=/^\/sync\/download\/([a-f0-9]{64})[.]srt$/.exec(url.pathname)?.[1];
-    if(synced){const file=syncLibrary.get(synced);if(!file)throw new ProviderError(404,'subtitle_not_found');return file.body;}
+    if(synced){const file=syncLibrary.get(synced);if(!file)throw new ProviderError(404,'subtitle_not_found');return libraryBody(file.body);}
   };
 
   // Lines learned across titles for ad removal (shift/ad-memory.ts); in memory only without a data folder.
@@ -828,7 +828,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             if(original===null)throw Object.assign(Error('Subtitle link expired'),{status:410,code:'subtitle_ticket_expired'});
             content=rewriteSubtitle(original,shift);
             if(automaticSync.isPending(pathname)){sharedBodies.set(pathname,sharedSyncBody(original,shift,content));capMap(sharedBodies,500);}
-          }else if(localSync){const original=syncLibrary.get(localSync[1]!)?.body;if(original===undefined)throw Error('Shared subtitle unavailable');content=rewriteSubtitle(original,shift);
+          }else if(localSync){const stored=syncLibrary.get(localSync[1]!)?.body,original=stored===undefined?undefined:libraryBody(stored);if(original===undefined)throw Error('Shared subtitle unavailable');content=rewriteSubtitle(original,shift);
           }else content=await fetchShifted(shift,undefined,text=>{if(automaticSync.isPending(pathname)){sharedBodies.set(pathname,sharedSyncBody(text,shift));capMap(sharedBodies,500);}});
           if(content===null) throw Error('upstream failed');
           return {body:content,ttlMs:60*60*1000};

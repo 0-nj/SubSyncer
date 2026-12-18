@@ -130,12 +130,12 @@ describe('admin block and allow', () => {
     expect(stripAds(film('TheFmC')).content).toContain('TheFmC');
   });
   it('an allowed line beats learned, AI and edge signs, and drops the AI flag', () => {
-    memory.aiAd('HOSPITAL');
-    expect(adScore('HOSPITAL', { edge: true }).score).toBeGreaterThanOrEqual(3);
-    memory.decide('HOSPITAL', 'allow');
-    expect(adScore('HOSPITAL', { edge: true })).toMatchObject({ score: 0, reasons: ['allowed'] });
-    memory.decide('HOSPITAL', 'clear');
-    expect(memory.aiFlagged('HOSPITAL')).toBe(false);
+    memory.aiAd('HOSPITAL Team');
+    expect(adScore('HOSPITAL Team', { edge: true }).score).toBeGreaterThanOrEqual(3);
+    memory.decide('HOSPITAL Team', 'allow');
+    expect(adScore('HOSPITAL Team', { edge: true })).toMatchObject({ score: 0, reasons: ['allowed'] });
+    memory.decide('HOSPITAL Team', 'clear');
+    expect(memory.aiFlagged('HOSPITAL Team')).toBe(false);
   });
   it('keeps decisions across restarts and lists them for the admin', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ad-memory-'));

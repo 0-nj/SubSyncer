@@ -23,9 +23,32 @@ let httpUntil=0;
 const BAD_CERT=/CERT_|certificate|UNABLE_TO_VERIFY|SELF_SIGNED|ERR_TLS|DEPTH_ZERO/i;
 /** The site's address in use now: https, or http while its certificate is bad. */
 export const tvsubtitlesBase=()=>Date.now()<httpUntil?TVSUBTITLES_BASE.replace(/^https:/,'http:'):TVSUBTITLES_BASE;
-export const _resetTvsubtitlesTls=()=>{httpUntil=0;};
+/** Tests: a fresh site (https again, no pages kept). */
+export const _resetTvsubtitlesTls=()=>{httpUntil=0;_resetTvsubtitlesPages();};
+// 2026-12-18: every page took 7-12 s to answer, so with 8 s a page 62% of searches (6,036 of 11,249 in a day) timed out
+// on the second or third page. A page may take 20 s now, and season, episode and download pages are kept (a search
+// abandoned by the source budget still fills them for the next viewer of that show).
+const PAGE_TIMEOUT_MS=20_000;
+const PAGE_TTL_MS=6*3600_000,PAGE_BUDGET_BYTES=16*1024*1024;
+const pages=new Map<string,{at:number;text:Promise<string>;bytes:number}>();
+let pageBytes=0;
+export const _resetTvsubtitlesPages=()=>{pages.clear();pageBytes=0;};
+/** A GET page, from memory when fetched in the last 6 hours. A failed fetch is not kept. */
+function page(fetcher:typeof fetch,path:string):Promise<string>{
+ const hit=pages.get(path);
+ if(hit&&Date.now()-hit.at<PAGE_TTL_MS){pages.delete(path);pages.set(path,hit);return hit.text;}
+ if(hit){pages.delete(path);pageBytes-=hit.bytes;}
+ const entry={at:Date.now(),text:get(fetcher,path),bytes:0};
+ pages.set(path,entry);
+ entry.text.then(text=>{
+  if(pages.get(path)!==entry)return;
+  entry.bytes=text.length*2;pageBytes+=entry.bytes;
+  for(const [key,old] of pages){if(pageBytes<=PAGE_BUDGET_BYTES)break;if(key===path)continue;pages.delete(key);pageBytes-=old.bytes;}
+ },()=>{if(pages.get(path)===entry)pages.delete(path);});
+ return entry.text;
+}
 const get=async(fetcher:typeof fetch,path:string,init:RequestInit={}):Promise<string>=>{
- const ask=(base:string)=>fetcher(base+path,{...init,headers:{...TVSUBTITLES_HEADERS,...init.headers},signal:AbortSignal.timeout(8000)});
+ const ask=(base:string)=>fetcher(base+path,{...init,headers:{...TVSUBTITLES_HEADERS,...init.headers},signal:AbortSignal.timeout(PAGE_TIMEOUT_MS)});
  let r:Response;
  try{r=await ask(tvsubtitlesBase());}
  catch(err:any){
@@ -62,10 +85,10 @@ export async function tvsubtitlesSearch(fetcher:typeof fetch,type:string,imdb:st
  const meta=await cinemetaMeta(fetcher,'series',imdb);if(!meta)return [];
  const show=await showId(fetcher,meta.name);if(!show)return [];
  const s=Number(season),e=Number(episode),wanted=new Set(languages.map(l=>canonicalLanguage(l)));
- const links=episodeLinks(await get(fetcher,'/tvshow-'+show+'-'+s+'.html'),s,e).filter(l=>wanted.has(flagLanguage(l.flag)));
+ const links=episodeLinks(await page(fetcher,'/tvshow-'+show+'-'+s+'.html'),s,e).filter(l=>wanted.has(flagLanguage(l.flag)));
  const release=meta.name+' S'+String(s).padStart(2,'0')+'E'+String(e).padStart(2,'0');
  const lists=await Promise.all(links.map(async link=>{
-  const ids=link.href.startsWith('subtitle-')?[link.href.slice(9,-5)]:[...new Set([...(await get(fetcher,'/'+link.href)).matchAll(/href="\/?subtitle-(\d+)\.html"/g)].map(m=>m[1]!))].slice(0,5);
+  const ids=link.href.startsWith('subtitle-')?[link.href.slice(9,-5)]:[...new Set([...(await page(fetcher,'/'+link.href)).matchAll(/href="\/?subtitle-(\d+)\.html"/g)].map(m=>m[1]!))].slice(0,5);
   return ids.map((id):PublicSubtitle=>({id,language:flagLanguage(link.flag),release,url:tvsubtitlesBase()+'/download-'+id+'.html'}));
  }));
  return lists.flat();
@@ -73,7 +96,7 @@ export async function tvsubtitlesSearch(fetcher:typeof fetch,type:string,imdb:st
 /** The zip behind a download-N.html page, whose script spells the file path in four pieces. */
 export async function tvsubtitlesZipUrl(fetcher:typeof fetch,id:string):Promise<string> {
  if(!/^\d+$/.test(id))throw Error('Bad TVsubtitles id');
- const html=await get(fetcher,'/download-'+id+'.html');
+ const html=await page(fetcher,'/download-'+id+'.html');
  const parts=[1,2,3,4].map(n=>new RegExp(`var\\s+s${n}\\s*=\\s*['"]([^'"]*)['"]`).exec(html)?.[1]);
  if(parts.some(p=>p===undefined))throw Error('TVsubtitles download page changed');
  const path=parts.join('');

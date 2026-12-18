@@ -4,7 +4,7 @@
  */
 import { createHash } from 'node:crypto';
 import { isAssContent } from './timestamps.js';
-import { adMemory } from './ad-memory.js';
+import { adMemory, isSoundOrRecap, normaliseLine } from './ad-memory.js';
 import { aiMarkerLine } from './ai-markers.js';
 
 /** First words after "by" / "ترجمة" that make a sentence, not a name ("Synced by tomorrow", "Ripped by a bear",
@@ -94,7 +94,8 @@ const SOCIAL_ATTRIBUTION = /^[\p{L}\p{M} .’'&-]{2,100}\s+(?:subtitles|translat
 const TIMING_CREDIT = /^تعديل\s+(?:التوقيت|و\s*توقيت)(?:\s*[:：|\-]|\r?\n|\s*$|\s+(?:بواسطة|من\s+قبل))/;
 
 /** Outside the opening and closing minutes a credit is removed only when it is signed like one. */
-const CREDIT_SIGNATURE = /\|\||[@©#]|<font[^<>]*color/i;
+// ® too: "T R O J A N® زياد إبراهيم" under ": ترجمة" mid-film (prod 2026-12-18).
+const CREDIT_SIGNATURE = /\|\||[@©®#]|<font[^<>]*color/i;
 /** A heading that ends in "من قبل" ("تمت هذه الترجمة من قبل"); text after plainText(). */
 const MIN_QABL_HEADING = /^(?!.*(?:^|\s)(?:لم|لا|لن|ما)\s)(?:تمت?\s+)?(?:اعاد[ةه]\s+)?(?:هذه\s+)?(?:ال)?(?:ترجم|تعديل|توقيت|مزامن|تدقيق|مراجع|تترات|ضبط)\S*(?:\s+\S+){0,3}?\s+من\s+قبل\s*[:：]?$/m;
 /** "من قبل" alone is "before" in speech: a signature only with a colon or closing a credit heading. */
@@ -529,7 +530,12 @@ const EDGE_CREDIT_LINES = [
   /^[-\s]*شكرا\s+للمتابع[ةه](?:\s*[-–].*)?[-\s]*$/,
   /^@\s*[A-Za-z][\w .]{1,30}@?$|^@[ء-ي]{3,20}$/,
   /^ترجمه\s+[ء-ي]+(?:\s+[ء-ي]+){1,2}$/,
+  // A right-to-left "ترجمة: name" stored name first, the name in any script: "hash137 هاشم :ترجمة", "بيوري - CAPA :ترجمة"
+  // (first and last cues of shared files, prod 2026-12-18).
+  /^(?=.{0,60}$)[^:：.?!؟\n]{2,40}?\s*[:：]\s*(?:ال)?ترجم[ةه](?:\s*و\s*(?:ال)?(?:تدقيق|تعديل|مراجع[ةه]|توقيت))?$/,
   ...EDGE_LINES_20261202,
+  // "::. Persian translation: Morteza Raki .::", "English subtitles by: X" (prod 2026-12-18): a language, then the credit.
+  /^[\s:：.=~*|-]*\p{L}+\s+(?:translation|subtitles?|subtitled|translated)(?:\s+by)?\s*[:：]\s*[^\s.:：][^.?!؟]{0,40}?[\s:：.=~*|-]*$/iu,
   new RegExp(String.raw`^(?:${FOREIGN_CREDIT_WORD}|${FOREIGN_CREDIT_VERB})(?:\s+${FOREIGN_BY})?$`,'iu'),
 ];
 /** A line of names: short, at most a few words each, no sentence punctuation ("Nameless, rcientista, tellos0"). */
@@ -626,7 +632,9 @@ function decodeEntities(text: string): string {
   });
 }
 function plainText(text: string): string {
-  return decodeEntities(text.replace(/\{[^{}]*\}/g, '').replace(/<[^<>]+>/g, ' '))
+  // An ASS line break left in an SRT line ("{\c}\N{\c&HC48338&}@wahab_94") hid the handle from every rule: one at the
+  // start of a line is dropped (later ones stay, some rules read them).
+  return decodeEntities(text.replace(/\{[^{}]*\}/g, '').replace(/<[^<>]+>/g, ' ').replace(/^(?:[ \t]*\\[Nn])+/gm, ''))
     // Arabic providers prefix credits with bidi controls (Relay uses U+202B).
     // Ignore them for detection only; retained dialogue keeps its original text.
     .replace(/[\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, '')
@@ -648,10 +656,24 @@ function cardLeftover(line: string): boolean {
   const plain = plainText(line);
   if (!plain) return false;
   // Lyrics are wrapped in notes, not a card's decoration ("♪ ستكون هناك مواجهة ♪" in an end song, 2026-12-08).
-  if (/^[♪♫🎵🎶]|[♪♫🎵🎶]$/u.test(plain)) return false;
+  if (/^[♪♫🎵🎶]|[♪♫🎵🎶]$/u.test(plain) || soundTag(line)) return false;
   if (/^([^\p{L}\p{N}\s]\S{0,2})\s*.{2,60}?\s*\1$/u.test(plain) || DECORATED_NAME.test(plain)) return true;
   return /^(?:proudly\s+)?presents?$|^brings\s+you$|^in\s+association\s+with$|^يقدم(?:ون)?(?:\s+لكم)?$/i.test(plain);
 }
+/** A sound or music caption ("[موسيقى الشارة تعزف]", "[Just Got Lucky playing]", "♪ …"): never a credit card's name. */
+function soundTag(line: string): boolean {
+  const plain = plainText(line);
+  return !!plain && isSoundOrRecap(normaliseLine(plain)) && !CREDIT_HINT.test(plain.replace(/[:：]/g, ''));
+}
+/** A quoted name under a credit heading (“يوسف فريد”), not quoted speech (“انه اثبات”: prod 2026-12-18). */
+function quotedName(plain: string): boolean {
+  const m = /^["“«]([^"“”«»]{2,40})["”»]$/.exec(plain);
+  if (!m) return false;
+  const inner = m[1]!.trim();
+  return inner.split(/\s+/).length <= 4 && !SPEECH_WORD.test(inner) && !QUOTED_SPEECH.test(inner);
+}
+/** Quoted text that opens like a sentence: a pronoun, particle or verb prefix no name starts with. */
+const QUOTED_SPEECH = new RegExp(String.raw`^(?:${ARABIC_STOP}|(?:ان|انه|انها|انك|انني|لقد|قد|سوف|ليس|ليست|لست|كنت|كنا|هل|لا|يجب|نحن|انتم|اننا|لكن|لكني|ولكن)(?:\s|$)|(?:i|i'm|it's|it|you|we|they|he|she|this|that|there|don't|can't|let's|what|how|why|where|who)\b)`, 'i');
 export function looksLikeCredit(text: string): boolean {
   // Right-to-left files often store a heading's colon first (":تمت الترجمة بواسطة").
   const t = plainText(text).replace(/^[-–—:：.،؛!\s=*×~]+/, '');
@@ -723,8 +745,13 @@ const HEADING_END=/(?:[:：]|بواسطة|من\s+قبل|\bby)\s*[=*~-]*$|^[:：]
 /** A short line that can only be the name under a heading: no sentence punctuation, no dialogue dash, few words. */
 function headingName(plain:string):boolean {
   // Brackets mark a speaker ("(كريس) ما هذا": dialogue taken as a name, 2026-12-08), not a credit name.
-  return plain.length>0&&plain.length<=40&&plain.split(/\s+/).length<=4&&!/[.?!؟…،,"()[\]]|^[-–—]/.test(plain);
+  // One letter, or one everyday word ("معا", "m" after a card: prod 2026-12-18), is speech, not a name.
+  return plain.length>0&&plain.length<=40&&plain.split(/\s+/).length<=4&&!/[.?!؟…،,"()[\]]|^[-–—]/.test(plain)&&/\p{L}.*\p{L}/u.test(plain)&&!SPEECH_WORD.test(plain);
 }
+/** A line that is one everyday word or two: dialogue, never the name on a card. Text after plainText(). */
+const SPEECH_WORDS=new RegExp(String.raw`^(?:معا|نعم|اجل|كلا|حسنا|شكرا|مرحبا|اهلا|هيا|ماذا|لماذا|اين|متى|كيف|انتظر|انتظري|توقف|توقفي|تعال|تعالي|اذهب|اذهبي|اسرع|ابي|امي|ربما|هنا|هناك|ايضا|ابدا|دائما|طبعا|بالتاكيد|اسف|اسفة|سيدي|يا\s+\S+|yes|no|nope|yeah|okay|ok|hey|hi|hello|bye|what|why|where|when|how|who|wait|stop|come|go|run|thanks|please|together|now|here|there|sorry|right|sure|well|oh|ah|wow|dad|mom|sir)[!.?]?$`,'i');
+const ARABIC_STOP_LINE=new RegExp('^'+ARABIC_STOP+'$');
+const SPEECH_WORD={test:(plain:string)=>SPEECH_WORDS.test(plain)||ARABIC_STOP_LINE.test(plain)};
 /** A name card waits this long at most after its heading cue. */
 const HEADING_NAME_GAP_SECONDS = 3;
 /** A translator card after a cold open longer than the credit window: the cue after the longest silence (≥ 5 s)
@@ -771,7 +798,10 @@ function mainScript(text:string):string|undefined {
   const counts=scriptCounts(text.replace(/\{[^{}]*\}|<[^<>]+>|-->|\d/g,'')),total=[...counts.values()].reduce((a,b)=>a+b,0);
   const top=[...counts].sort((a,b)=>b[1]-a[1])[0];return top&&total>200&&top[1]/total>=0.7?top[0]:undefined;
 }
-interface ScoreContext {edge:boolean;script?:string}
+/** card: another line of the same cue went as a credit ("NESTED" over "Proudly presents"). */
+interface ScoreContext {edge:boolean;script?:string;card?:boolean}
+/** A release group's name ("Zorblax Team", "X Fansubs", "فريق X"): with an AI flag at the edge, enough to go. */
+const TEAM_WORD=/\b(?:team|fansubs?|subs|group|crew|studios?|presents?)\b|فريق/i;
 export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:string[];learned:boolean} {
   const plain=plainText(line),reasons:string[]=[];let score=0;
   if(!plain)return {score:0,reasons,learned:false};
@@ -781,6 +811,9 @@ export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:stri
   const decision=adMemory().decision(line);
   if(decision==='allow')return {score:0,reasons:['allowed'],learned:false};
   if(decision==='block')return {score:SCORE_REMOVE,reasons:['blocked'],learned:false};
+  // A sound or song caption with no credit word or sign in it is never scored away ("[Just Got Lucky playing]",
+  // "♪ Dexter 8x07 ♪" at the edge of an Arabic file: edge, alphabet and colour added up, prod 2026-12-18).
+  if(soundTag(line)&&!SCORE_LINK.test(plain)&&!/[@#©|]/.test(plain))return {score:0,reasons:['sound'],learned:false};
   const add=(n:number,why:string)=>{score+=n;reasons.push(why);};
   const words=plain.split(/\s+/).length,spoken=words>=3&&/[.!?؟…]\s*["'”»]?\s*$/.test(plain)&&!/^[\s\S]*[|]{2}/.test(plain);
   // "Yeah, it's x@hotmail.com." and "Our website: x.com." are said; an address in a sentence is a weaker sign.
@@ -795,7 +828,9 @@ export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:stri
   // An AI translator answered this line as an ad before: as strong as learned, still needs one more sign alone.
   if(!bareSpeech&&adMemory().aiFlagged(line))add(2,'ai');
   if(ctx.edge)add(1,'edge');
-  if(SCORE_DECORATION.test(line.replace(/\{[^{}]*\}|<[^<>]+>/g,''))||SCORE_COLOUR.test(line)&&words<=4&&!/[.,?!؟،…:：]/.test(plain.replace(/[:：]\s*$/,'')))add(1,'style');
+  // Lyrics are coloured too ("The sunshine in"): a colour counts on a name or handle, not on lowercase words.
+  const colourCard=SCORE_COLOUR.test(line)&&words<=4&&!/[.,?!؟،…:：]/.test(plain.replace(/[:：]\s*$/,''))&&(words===1||/[@#©_\d]/.test(plain)||!/(?:^|\s)\p{Ll}{3,}(?:\s|$)/u.test(plain));
+  if(SCORE_DECORATION.test(line.replace(/\{[^{}]*\}|<[^<>]+>/g,''))||colourCard)add(1,'style');
   if(SCORE_NAMES.test(plain))add(1,'names');
   if(ctx.script){const counts=scriptCounts(plain),total=[...counts.values()].reduce((a,b)=>a+b,0);
     if(total>=4&&(counts.get(ctx.script)??0)/total<0.2)add(1,'script');}
@@ -803,6 +838,9 @@ export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:stri
   // Mid-file, a line seen in other files written in another alphabet is on-screen text as often as a credit
   // ("WEATHER MAKER", "BY HWANG DONG-MAN" in an Arabic file, 2026-12-08): it needs a sign of its own to go.
   if(!ctx.edge&&score>=SCORE_REMOVE&&reasons.every(r=>r==='learned'||r==='script')&&!/[@#©|_\d]/.test(plain))score=SCORE_SUSPECT;
+  // An AI translator's "ad" answer in one file is not proof for a title or sign in another ("THE WARM-UP IS OVER",
+  // "Job Quest", "Previously", "CREDITS" at the edges, prod 2026-12-18): with no credit word or sign it needs one more.
+  if(score>=SCORE_REMOVE&&!ctx.card&&reasons.includes('ai')&&reasons.every(r=>r==='ai'||r==='edge'||r==='script')&&!/[@#©|_\d]/.test(plain)&&!CREDIT_HINT.test(plain)&&!TEAM_WORD.test(plain))score=SCORE_SUSPECT;
   if(/[?؟]\s*$/.test(plain))add(-1,'question');
   if(words>=10)add(-1,'long');
   if(spoken)add(-1,'sentence');
@@ -879,6 +917,13 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
     // In the first 30 s / last 90 s, what is left of a banner or credit card goes with it: "Presents" under the
     // dvd4arab link, "^X^ Yasser Asa'ad ^X^" under a credit heading. Speech ("أي نوع من الأماكن هذا؟") stays.
     if(nearEdge&&dropped&&credits&&lines.length<=2)drop('card_leftover',line=>!cardLeftover(line));
+    // A release group's card at the edges: a short name over "(Proudly) presents" ("NESTED / Proudly presents").
+    if(nearEdge&&credits&&lines.length===2){
+      const [a,c]=lines.map(line=>plainText(line));
+      const presents=(t:string)=>/^(?:proudly\s+)?presents?$|^يقدم(?:ون)?(?:\s+لكم)?$/i.test(t);
+      const groupName=(t:string)=>t.length>=2&&t.length<=30&&t.split(/\s+/).length<=3&&cardName(t)&&!SPEECH_WORD.test(t);
+      if(a!==undefined&&c!==undefined&&(presents(c)&&groupName(a)||presents(a)&&groupName(c))){log(lines.join('\n'),'presents_card');lines=[];}
+    }
     if(anywhereCredit)drop('decorated_name',line=>!DECORATED_NAME.test(line.replace(/\{[^{}]*\}|<[^<>]+>/g,'').replace(/[؜​-‏‪-‮⁦-⁩]/g,'').trim()));
     // Outside the first 30 s / last 90 s: the whole cue must read as a credit and carry a signature (|| @ © #
     // coloured font, بواسطة). Runs before the wider credit window, so a signed card there still goes whole.
@@ -914,7 +959,7 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
       let heading=headingDropped;
       drop('edge_line',line=>{
         const plain=plainText(line).replace(/^[-–—]\s*/,'');
-        if(heading){heading=false;if(plain&&plain.length<=40&&plain.split(/\s+/).length<=4&&!/[.?!؟…،,]/.test(plain))return false;}
+        if(heading){heading=false;if(plain&&plain.length<=40&&plain.split(/\s+/).length<=4&&!/[.?!؟…،,]/.test(plain)&&!SPEECH_WORD.test(plain)&&!soundTag(line))return false;}
         if(plain&&(EDGE_CREDIT_LINES.some(pattern=>pattern.test(plain))||looksLikeCredit(line))){
           heading=/[:：]$|^[:：]/.test(plain)||/^(?:تمت\s+)?(?:ال)?ترجم[ةه](?:\s*و\s*\S+)*$/.test(plain)||/^(?:ripped|synced?|translated|subtitles?)\s+(?:(?:and|&)\s+\w+\s+)?by\s*[:：]?$/i.test(plain);
           return false;
@@ -923,12 +968,12 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
       });
       // Credit lines the first pass already took count too: their names below must still go with them.
       const creditLines=linesBefore-lines.length+dropped;
-      if(creditLines>=2&&lines.length<=2&&lines.every(line=>{const plain=plainText(line);return plain.length<=40&&!/[.?!؟…,،"]|^[-–—]/.test(plain);})){if(lines.length)log(lines.join('\n'),'card_names');lines=[];}
+      if(creditLines>=2&&lines.length<=2&&lines.every(line=>{const plain=plainText(line);return plain.length<=40&&!/[.?!؟…,،"]|^[-–—]/.test(plain)&&!soundTag(line);})){if(lines.length)log(lines.join('\n'),'card_names');lines=[];}
       // The names under a credit heading: decorated (= name =, || name ||), quoted, or joined with &.
       else if(creditLines)drop('card_names',line=>{
         const plain=plainText(line);
         return !(DECORATED_NAME.test(line.replace(/\{[^{}]*\}|<[^<>]+>/g,'').replace(/[؜​-‏‪-‮⁦-⁩]/g,'').trim())
-          ||/^["“«][^"“”«»]{2,40}["”»]$/.test(plain)||/\s&\s/.test(plain)&&plain.length<=60&&!/[.?!؟…،,]/.test(plain));
+          ||quotedName(plain)||/\s&\s/.test(plain)&&plain.length<=60&&!/[.?!؟…،,]/.test(plain));
       });
     }
     if(options.learn)for(const line of b.text.split('\n')){
@@ -937,11 +982,19 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
       // What a credit or ad could be: short lines in the credit windows, and lines that carry a sign anywhere.
       if(creditEdge&&plain.split(/\s+/).length<=10||SCORE_LINK.test(plain)||SCORE_NAMES.test(plain))learnCandidates.push(line);
     }
-    if(credits)drop('score',line=>{
-      const {score,reasons}=adScore(line,{edge:nearEdge,script});
-      if(score>=SCORE_SUSPECT)memory.suspect(line,score,reasons,score>=SCORE_REMOVE);
-      return score<SCORE_REMOVE;
-    });
+    if(credits){
+      const next:string[]=[],card=lines.length<b.text.split('\n').length;
+      let scored=lines.map(line=>({line,...adScore(line,{edge:nearEdge,script,card})}));
+      // A line this pass removes makes the cue a card for the rest ("NESTED" over a scored "Proudly presents").
+      if(!card&&scored.some(x=>x.score>=SCORE_REMOVE))scored=scored.map(x=>x.score>=SCORE_REMOVE?x:{line:x.line,...adScore(x.line,{edge:nearEdge,script,card:true})});
+      for(const {line,score,reasons} of scored){
+        if(score>=SCORE_SUSPECT&&reasons[0]!=='ai-marker')memory.suspect(line,score,reasons,score>=SCORE_REMOVE);
+        if(score<SCORE_REMOVE)next.push(line);
+        // A translator's marker ("skip:sdh") is logged as such, not as a scored credit.
+        else log(line,reasons[0]==='ai-marker'?'ai_marker':'score');
+      }
+      lines=next;
+    }
     // Drop cues with no visible text: styling only, or bare dialogue dashes.
     let visible=false;
     lines=lines.filter(line=>{

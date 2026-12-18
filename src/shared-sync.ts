@@ -12,8 +12,19 @@ import type {Config} from './config.js';
 import type {RawSubtitle,RequestExtras} from './types.js';
 import {parseRelease} from './parse/release.js';
 import {releaseAffinity} from './score/score.js';
+import {stripAds} from './shift/ads.js';
+import {convertSubtitle} from './shift/formats.js';
+import {isAssContent} from './shift/timestamps.js';
 import {compactSubtitleFilename,syncQuality,syncSourceQuality,type SyncQuality,type SyncSourceQuality} from './subtitle-filename.js';
 
+/** What the library holds and hands out: SRT (the library's downloads are .srt) with credits and ads removed, whatever
+ *  the publishing install's own settings were. Prod 2026-12-18: 13 of 143 new files were whole Aegisub scripts served
+ *  as .srt, and translator cards ("بيوري - CAPA :ترجمة") stayed in others. A file the converter cannot read stays as it is. */
+export function libraryBody(body:string):string {
+ let out=body;
+ if(isAssContent(out))try{out=convertSubtitle(out).content;}catch{return body;}
+ return stripAds(out).content;
+}
 export interface SharedSyncFile {
  id:string;mediaId:string;mediaType:'movie'|'series';videoHash:string;release:string;
  body:string;agreement:number;createdAt:number;quality?:SyncQuality;sourceQuality?:SyncSourceQuality;releaseDetails?:string;corrected?:boolean;offset?:number;rate?:number;
@@ -114,6 +125,7 @@ export class SharedSyncLibrary {
   if(fields.corrected!==true)return undefined;
   // The library holds human translations; a machine translation uploaded as one stays a normal search result.
   if(looksMachineTranslated(fields.body)){console.log(JSON.stringify({event:'shared_sync_machine_translation_skipped',mediaId:fields.mediaId}));return undefined;}
+  fields.body=libraryBody(fields.body);
   const releaseDetails=stripPath(fields.releaseDetails??fields.release),quality=syncQuality(releaseDetails),sourceQuality=syncSourceQuality(releaseDetails);
   const videoHash=fields.videoHash.toLowerCase(),id=createHash('sha256').update(JSON.stringify([fields.mediaId,fields.mediaType,videoHash,fields.body])).digest('hex');
   const file:SharedSyncFile={...fields,release:compactSubtitleFilename(fields.release),quality,sourceQuality,releaseDetails,videoHash,id,createdAt:Date.now()};if(!this.valid(file))throw Error('Invalid shared sync file');parseAISubtitles(file.body);
