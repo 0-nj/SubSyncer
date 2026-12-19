@@ -180,6 +180,17 @@ describe('download-limited sources during playback', () => {
     expect(seen.slice(0, 3).every(f => f.unchecked === true && (f.backupUrls ?? []).length === 2)).toBe(true);
     expect(result.subtitles).toHaveLength(6);
   });
+  it('takes backups from other sites first: a site that refuses one file refuses its others too', async () => {
+    mockNetwork(async () => new Response(srt()));
+    const rows = ['opensubtitles-api', 'opensubtitles-api', 'opensubtitles-api', 'subdl', 'subsource'].map((upstream, i) => row('k' + i, { upstream, downloadLimited: true, origin: 'first-party' as const }));
+    const seen: Array<{ sourceUrl?: string; backupUrls?: string[] }> = [];
+    const onSelection = (file: { sourceUrl?: string; backupUrls?: string[] }) => { seen.push(file); return 'https://subs.example/pick/' + seen.length + '.srt'; };
+    await runPipeline(rows, {}, config({ maxResults: 6, playbackDeadlineAt: Date.now() + 9000 }), { budgetScope: 'install-e|tt4', onSelection });
+    const site = (url: string) => (rows.find(r => r.url === url) as { upstream?: string }).upstream;
+    const os = seen.filter(f => site(f.sourceUrl!) === 'opensubtitles-api');
+    expect(os).toHaveLength(3);
+    for (const file of os) expect(file.backupUrls!.slice(0, 2).map(site).sort()).toEqual(['subdl', 'subsource']);
+  });
   it('shares one budget of limited checks between requests for the same install and title', async () => {
     const calls: string[] = [];
     mockNetwork(async (url: string) => { calls.push(url); return url.includes('/os') ? new Response('Error', { status: 502 }) : new Response(srt()); });

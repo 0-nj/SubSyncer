@@ -129,8 +129,8 @@ export class ProviderHub {
  private bodies=new Map<string,number>();
  private bodyBytes=0;
  private downloads=new WorkLimiter(workLimit(process.env.DOWNLOAD_CONCURRENCY,12),192);
- private loginPending=new Map<string,Promise<{expires:number,token:string,base:string}>>();
- private logins=new Map<string,{expires:number,token:string,base:string}>();
+ private loginPending=new Map<string,Promise<{at:number;expires:number;token:string;base:string}>>();
+ private logins=new Map<string,{at:number;expires:number;token:string;base:string}>();
  private subtitlecat:SubtitleCatSource;
  private cooldowns=new Map<string,ProviderError>();
  /** Search rests after an upstream 429, per source and key (see search). */
@@ -317,7 +317,7 @@ export class ProviderHub {
  private async osAuth(c:Config):Promise<{headers:Record<string,string>,base:string}> {
   const headers:Record<string,string>={'Api-Key':c.opensubtitlesApiKey!,'User-Agent':UA,Accept:'application/json'};
   if(!c.opensubtitlesUsername) return {headers,base:OS};
-  const key=createHash('sha256').update(JSON.stringify([c.opensubtitlesApiKey,c.opensubtitlesUsername,c.opensubtitlesPassword])).digest('hex');
+  const key=ProviderHub.loginKey(c);
   let login=this.logins.get(key);
   if(!login || login.expires<Date.now()) {
    let pending=this.loginPending.get(key);
@@ -327,7 +327,7 @@ export class ProviderHub {
    if(!r.token) throw Error('Login failed');
    // The API may direct VIP accounts to its alternate official API host.
    const base=r.base_url==='vip-api.opensubtitles.com' || r.base_url==='https://vip-api.opensubtitles.com'?'https://vip-api.opensubtitles.com/api/v1':OS;
-   const entry={token:r.token as string,base,expires:Date.now()+20*3600000};this.logins.set(key,entry);
+   const entry={token:r.token as string,base,at:Date.now(),expires:Date.now()+20*3600000};this.logins.set(key,entry);
    while(this.logins.size>500) this.logins.delete(this.logins.keys().next().value!);
    return entry;
     })().finally(()=>this.loginPending.delete(key));
@@ -337,6 +337,24 @@ export class ProviderHub {
   }
   headers.Authorization='Bearer '+login.token;return {headers,base:login.base};
  }
+ /** OpenSubtitles searches with a refused login but does not download (401), and a login is kept for 20 hours: on a 401
+  *  the login is made again, once. A login younger than a minute is not (then the account itself is refused). */
+ private async osDownload(c:Config,fileId:unknown):Promise<any> {
+  const key=ProviderHub.loginKey(c);
+  for(let again=false;;again=true){
+   const auth=await this.osAuth(c),used=this.logins.get(key);
+   try{
+    const answer=await this.json(auth.base+'/download',{method:'POST',headers:{...auth.headers,'Content-Type':'application/json'},body:JSON.stringify({file_id:fileId})});
+    if(again)console.log(JSON.stringify({event:'opensubtitles_login_renewed',ok:true}));
+    return answer;
+   }catch(error){
+    if(again)console.warn(JSON.stringify({event:'opensubtitles_login_renewed',ok:false}));
+    if(again||!(error instanceof ProviderError)||error.status!==401||!used||Date.now()-used.at<60000)throw error;
+    if(this.logins.get(key)===used)this.logins.delete(key);
+   }
+  }
+ }
+ private static loginKey(c:Config):string{return createHash('sha256').update(JSON.stringify([c.opensubtitlesApiKey,c.opensubtitlesUsername,c.opensubtitlesPassword])).digest('hex');}
  /** Starts the slow title search when the player asks for streams, so the subtitle request a few seconds later finds it done. */
  warm(c:Config,type:string,id:string){
   const media=parseMediaId(id);
@@ -451,7 +469,7 @@ export class ProviderHub {
    const r=await this.json(auth.base+'/subtitles?'+q,{headers:auth.headers});
    const fetchFile=async(fileId:unknown,language:string|undefined)=>{
     // Only this account's cached allowance is now stale.
-    this.accountUsage.delete(this.usageKey('opensubtitles',JSON.stringify([c.opensubtitlesApiKey,c.opensubtitlesUsername,c.opensubtitlesPassword])));const download=await this.json(auth.base+'/download',{method:'POST',headers:{...auth.headers,'Content-Type':'application/json'},body:JSON.stringify({file_id:fileId})});
+    this.accountUsage.delete(this.usageKey('opensubtitles',JSON.stringify([c.opensubtitlesApiKey,c.opensubtitlesUsername,c.opensubtitlesPassword])));const download=await this.osDownload(c,fileId);
     if(typeof download.link!=='string') throw Error('No download link');return this.text(download.link,{}, {language});
    };
    return rows(r).flatMap(s=>openSubtitlesParts(s.attributes?.files??[],!!(season&&episode)).map((part:Item[])=>{

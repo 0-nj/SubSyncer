@@ -57,7 +57,7 @@ it('keeps the bounded alternative queue encrypted and usable after restart',asyn
  const dir=mkdtempSync(join(tmpdir(),'selection-alternatives-'));try{
   const f=fixture();f.ready();const one=new SelectionRecheck(f.timing,()=>config,dir);
   const path=one.ticket({...input,original:incompatible(),alternatives:[{original:srt(5),filename:'Private.Alternative.srt',language:'ara'}]})!;
-  const bytes=readdirSync(dir).filter(f=>f.endsWith('.bin')).map(f=>readFileSync(join(dir,f)).toString()).join('');
+  const bytes=readdirSync(dir).map(f=>readFileSync(join(dir,f)).toString()).join('');
   expect(bytes).not.toContain('Private.Alternative');expect(bytes).not.toContain('حوار عربي');
   const result=await new SelectionRecheck(f.timing,()=>config,dir).download(id(path));
   expect(result).toMatchObject({fallbackUsed:true,timingStatus:'corrected',attempts:2});
@@ -67,7 +67,7 @@ it('retains encrypted selection links across restarts, scopes them to their owne
  const dir=mkdtempSync(join(tmpdir(),'selection-recheck-'));try{
   const timing=new VideoTimingService();vi.spyOn(timing,'cached').mockReturnValue(null);vi.spyOn(timing,'prepare').mockResolvedValue({extras:input.extras,reference:null,status:'unavailable'});
   const one=new SelectionRecheck(timing,()=>config,dir),path=one.ticket(input)!;
-  const serialized=readdirSync(dir).filter(f=>f.endsWith('.bin')).map(f=>readFileSync(join(dir,f))).map(b=>b.toString()).join('');expect(serialized).not.toContain(owner);expect(serialized).not.toContain('Private.Video');expect(serialized).not.toContain('حوار عربي');
+  const serialized=readdirSync(dir).map(f=>readFileSync(join(dir,f))).map(b=>b.toString()).join('');expect(serialized).not.toContain(owner);expect(serialized).not.toContain('Private.Video');expect(serialized).not.toContain('حوار عربي');
   const two=new SelectionRecheck(timing,()=>config,dir);expect(two.ticket(input)).toBe(path);expect((await two.download(id(path)))?.body).toContain('حوار عربي');
   expect(two.ticket({...input,owner:'b'.repeat(32)})).not.toBe(path);
   expect(new SelectionRecheck(timing,()=>null,dir).get(id(path))).toBeUndefined();

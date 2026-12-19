@@ -23,7 +23,7 @@ it.each([['download_quota','download_quota'],['upstream_http','rate_limited']] a
  const dir=mkdtempSync(join(tmpdir(),'selection-quota-http-'));vi.stubEnv('CONFIG_DIR',join(dir,'configs'));
  const users=new UserConfigStore(join(dir,'configs')),token=users.save(validateUserConfig({}));
  const path='/select/'+'q'.repeat(32)+'.srt';
- vi.spyOn(SelectionRecheck.prototype,'get').mockReturnValue({owner:token,mediaId:'tt1',type:'movie',extras:{},original:'',sourceUrl:'https://private.example/key',filename:'Private.srt',language:'ar',fallback:{offset:0,rate:1,flags:''},key:'private',expires:Date.now()+10000});
+ vi.spyOn(SelectionRecheck.prototype,'get').mockReturnValue({owner:token,mediaId:'tt1',type:'movie',extras:{},original:'',sourceUrl:'https://private.example/key',filename:'Private.srt',language:'ar',fallback:{offset:0,rate:1,flags:''}});
  vi.spyOn(SelectionRecheck.prototype,'download').mockRejectedValue(new ProviderError(429,code));
  const server=createServer(createApp(loadConfig({PUBLIC_MODE:'true'}),{users,syncLibrary:new SharedSyncLibrary()}));
  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+(server.address() as AddressInfo).port;

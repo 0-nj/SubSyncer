@@ -1,9 +1,10 @@
-import {createHash,randomBytes} from 'node:crypto';
+import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {readdirSync} from 'node:fs';
 import type {Config} from './config.js';
 import type {RequestExtras} from './types.js';
 import {PrivateRecords} from './private-records.js';
+import {SelectionStore} from './selection-store.js';
 import {VideoTimingService} from './video-sync/service.js';
 import {beforeDeadline} from './search-readiness.js';
 import {SELECTION_RESPONSE_MS,SELECTION_TIMING_MS,PLAYBACK_FILE_MS} from './playback-budget.js';
@@ -18,6 +19,7 @@ import {ResponseCache} from './response-cache.js';
 import {WorkLimiter} from './work-limit.js';
 import {withExternalTiming,type ExternalTimingService} from './external-timing.js';
 import type {TimingStatus} from './support-diagnostics.js';
+import {subtitleFailure} from './subtitle-failure.js';
 import {canonicalLanguage} from './languages.js';
 
 /** `shareable`: our own human row (first-party/builtin, not machine-translated, not shared AI); only then may this file's body enter the shared sync library. */
@@ -37,7 +39,8 @@ export interface SelectionInput {
  /** The backup URLs that are our own human rows; any other backup's body is never shared. */
  shareableBackups?:string[];
 }
-interface SelectionRecord extends SelectionInput {key:string;expires:number}
+/** A link as stored: its texts (the picked file, then the alternatives) are kept apart, once each. */
+interface StoredSelection extends Omit<SelectionInput,'original'|'alternatives'> {alternatives:Array<Omit<SelectionAlternative,'original'>>}
 /** What a pick taught about one provider file for one video: its words (as the list-time textHash) and whether it
  *  fit the video (`misfit`: its own check failed and another file was served in its place). */
 export interface PickedRow {hash:string;misfit:boolean}
@@ -50,12 +53,11 @@ const PICKED_TTL_MS=24*3600000,PICKED_VIDEOS=2000,PICKED_ROWS=60;
 /** `shareable` describes the delivered body (picked file, backup or alternative), not the ticket. */
 export interface SelectionResult {body:string;shareable?:boolean;timingStatus:TimingStatus;agreement?:number;offset:number;rate:number;cached:boolean;filename?:string;fallbackUsed?:boolean;attempts?:number;referenceSource?:'embedded'|'hash'|'release'|'none'}
 const originalUrl='https://selected.invalid/subtitle.srt';
-const retainedBytes=(input:SelectionInput)=>Buffer.byteLength(input.original)+Buffer.byteLength(input.sourceUrl??'')+(input.alternatives??[]).reduce((n,a)=>n+Buffer.byteLength(a.original),0)+(input.backupUrls??[]).reduce((n,u)=>n+Buffer.byteLength(u),0);
+/** Time left below which no further backup download starts when a checked file is in hand, and how long that file stands in. */
+const SELECTION_HELD_MS=9000,HELD_TTL_MS=60000;
 /** Encrypted, bounded tickets retain inspected bytes or a deferred provider URL across restarts. */
 export class SelectionRecheck {
- private records:PrivateRecords<SelectionRecord>;
- private index=new Map<string,{key:string;expires:number;bytes:number;owner:string}>();
- private byKey=new Map<string,string>();
+ private store:SelectionStore<StoredSelection>;
  private cache=new ResponseCache(100,16_000_000);
  private downloads=new ResponseCache(100,16_000_000);
  private work=new WorkLimiter(8,16);
@@ -64,14 +66,21 @@ export class SelectionRecheck {
  /** Bumped per install + video whenever a pick teaches something new, so a cached list of that video is rebuilt. */
  private pickRevisions=new Map<string,number>();
  constructor(private timing:VideoTimingService,private resolve:(owner:string)=>Config|null,dir=process.env.CONFIG_DIR?join(process.env.CONFIG_DIR,'..','selection-recheck'):undefined,private external?:ExternalTimingService,private load?:(url:string,language:string,timeoutMs:number)=>Promise<Fetched>){
-  this.records=new PrivateRecords(dir);
-  for(const file of dir?readdirSync(dir).filter(f=>/^[\w-]{32}\.bin$/.test(f)):[]){
-   const id=file.slice(0,-4);
-   try{const value=this.records.get(id);if(!value||!Number.isFinite(value.expires)||value.expires<=Date.now()||typeof value.original!=='string'||(value.video&&(!isFetchableUrl(value.video.url)||value.video.url.length>8192))||(value.sourceUrl!==undefined&&(!isFetchableUrl(value.sourceUrl)||value.sourceUrl.length>8192))||(value.alternatives?.length??0)>3||retainedBytes(value)>2_000_000||!/^[\w-]{32}$/.test(value.owner))throw Error('Invalid ticket');this.index.set(id,{key:value.key,expires:value.expires,bytes:retainedBytes(value),owner:value.owner});this.byKey.set(value.key,id);}catch{this.records.delete(id);}
+  this.store=new SelectionStore(dir);
+  // Links from before the shared store (one file each, until 2026-12): moved over once, with the time they had left.
+  const files=dir?readdirSync(dir).filter(f=>/^[\w-]{32}\.bin$/.test(f)):[];
+  if(files.length){
+   const old=new PrivateRecords<SelectionInput&{key:string;expires:number}>(dir);
+   for(const id of files.map(f=>f.slice(0,-4))){
+    try{const value=old.get(id);if(value&&value.expires>Date.now()&&typeof value.original==='string'){const {key,expires,...input}=value;this.save(key,input,expires,id);}}catch{/* An unreadable old link only means a fresh list. */}
+    old.delete(id);
+   }
   }
-  this.prune();
  }
- private prune(){let bytes=[...this.index.values()].reduce((n,x)=>n+x.bytes,0);for(const [id,row]of this.index){if(row.expires>Date.now()&&bytes<=64_000_000&&this.index.size<=1000)continue;this.records.delete(id);this.index.delete(id);this.byKey.delete(row.key);bytes-=row.bytes;}}
+ private save(key:string,input:SelectionInput,expires?:number,id?:string):string|undefined {
+  const {original,alternatives=[],...rest}=input;
+  return this.store.put(key,{...rest,alternatives:alternatives.map(({original:_text,...file})=>file)},[original,...alternatives.map(a=>a.original)],expires,id);
+ }
  ticket(input:SelectionInput):string|undefined {
   if((input.video&&(!isFetchableUrl(input.video.url)||input.video.url.length>8192))||!/^[\w-]{32}$/.test(input.owner)||Buffer.byteLength(input.original)+Buffer.byteLength(input.sourceUrl??'')>2_000_000||(input.sourceUrl!==undefined&&(!isFetchableUrl(input.sourceUrl)||input.sourceUrl.length>8192)))return;
   // Reuse only inspected bytes in the selected language. No provider downloads
@@ -87,12 +96,8 @@ export class SelectionRecheck {
   const shareableBackups=(input.shareableBackups??[]).filter(u=>backupUrls.includes(u));
   const {shareableBackups:_given,...rest}=input;
   input={...rest,alternatives,...(backupUrls.length?{backupUrls}:{}),...(shareableBackups.length?{shareableBackups}:{})};
-  this.prune();
-  const key=createHash('sha256').update(JSON.stringify(input)).digest('hex');
-  const existing=this.byKey.get(key);if(existing)return '/select/'+existing+'.srt';
-  const id=randomBytes(24).toString('base64url'),expires=Date.now()+24*3600000;
-  this.records.put(id,{...input,key,expires});this.index.set(id,{key,expires,bytes,owner:input.owner});this.byKey.set(key,id);this.prune();
-  return this.index.has(id)?'/select/'+id+'.srt':undefined;
+  const id=this.save(createHash('sha256').update(JSON.stringify(input)).digest('hex'),input);
+  return id&&'/select/'+id+'.srt';
  }
  /** Provider files picked for this video in the last day, keyed by their provider URL. */
  pickedRows(owner:string,mediaId:string,extras:RequestExtras):ReadonlyMap<string,PickedRow>|undefined {
@@ -103,7 +108,7 @@ export class SelectionRecheck {
  }
  /** Changes when a pick for this install's video taught the list something; part of the list cache key. */
  pickRevision(owner:string,extras:RequestExtras):number{const key=pickedVideoKey(owner,'',extras);return key?this.pickRevisions.get(key)??0:0;}
- private rememberPick(row:SelectionRecord,hash:string,misfit:boolean){
+ private rememberPick(row:SelectionInput,hash:string,misfit:boolean){
   const key=pickedVideoKey(row.owner,row.mediaId,row.extras);if(!key||!row.sourceUrl)return;
   const entry=this.picked.get(key)??{expires:0,rows:new Map<string,PickedRow>()};
   this.picked.delete(key);entry.expires=Date.now()+PICKED_TTL_MS;
@@ -117,11 +122,13 @@ export class SelectionRecheck {
   this.picked.set(key,entry);
   while(this.picked.size>PICKED_VIDEOS)this.picked.delete(this.picked.keys().next().value!);
  }
- ownerOf(id:string):string|undefined {const row=this.index.get(id);return row&&row.expires>Date.now()?row.owner:undefined;}
- get(id:string):SelectionRecord|undefined {
+ ownerOf(id:string):string|undefined {return this.store.value(id)?.owner;}
+ get(id:string):SelectionInput|undefined {
   if(!/^[\w-]{32}$/.test(id))return;
-  let row:SelectionRecord|undefined;try{row=this.records.get(id);}catch{return;}if(!row||row.expires<=Date.now()||!this.resolve(row.owner))return;
-  return row;
+  let link;try{link=this.store.get(id);}catch{return;}
+  if(!link||!this.resolve(link.value.owner))return;
+  const [original='',...texts]=link.texts;
+  return {...link.value,original,alternatives:link.value.alternatives.map((file,i)=>({...file,original:texts[i]!}))};
  }
  /** One provider download for a pick: the file, or an error carrying the provider's status. */
  private async loadOne(url:string,language:string,selectionDeadline:number):Promise<{body:string;ttlMs:number}> {
@@ -148,18 +155,25 @@ export class SelectionRecheck {
   const selectionDeadline=Date.now()+SELECTION_RESPONSE_MS;
   const json=await this.cache.getOrLoad(key,()=>this.work.run(async()=>{
    const preparation=cached?Promise.resolve(cached):this.timing.prepare(config,row.extras,row.type,row.mediaId);
-   let selected:SelectionRecord&{shareable?:boolean}=row;
+   let selected:SelectionInput=row,picked=true,held=false;
    if(row.sourceUrl){
     const loaded=JSON.parse(await this.downloads.getOrLoad(id,async()=>{
      // The picked file first, then the backups: a provider down (SubSource 502) still gets the viewer a subtitle.
-     const urls=[row.sourceUrl!,...(row.backupUrls??[])];let failure:unknown;
+     const urls=[row.sourceUrl!,...(row.backupUrls??[])],held=row.alternatives?.[0];let failure:unknown;
      for(const url of urls){
-      if(url!==urls[0]&&selectionDeadline-Date.now()<2500)break;
-      try{const file=await this.loadOne(url,row.language,selectionDeadline);return {body:JSON.stringify({body:file.body,shareable:url===urls[0]?row.shareable===true:row.shareableBackups?.includes(url)===true}),ttlMs:file.ttlMs};}catch(error){failure=error;}
+      // With a file already in hand, stop early: players give up on a link after about 15 s.
+      if(url!==urls[0]&&selectionDeadline-Date.now()<(held?SELECTION_HELD_MS:2500))break;
+      try{const file=await this.loadOne(url,row.language,selectionDeadline);return {body:JSON.stringify({body:file.body,picked:url===urls[0],shareable:url===urls[0]?row.shareable===true:row.shareableBackups?.includes(url)===true}),ttlMs:file.ttlMs};}catch(error){failure=error;}
      }
-     throw failure;
-    })) as {body:string;shareable:boolean};
-    selected={...row,original:loaded.body,shareable:loaded.shareable};
+     // Every download failed (OpenSubtitles 401, a provider down): a same-language file this list already checked
+     // beats no subtitle. Kept a minute only, so a later pick gets the real file once the provider answers again.
+     if(!held)throw failure;
+     const {reason,providerStatus}=subtitleFailure(failure);
+     console.warn(JSON.stringify({event:'selection_alternative_served',mediaId:row.mediaId,reason,...(providerStatus?{status:providerStatus}:{})}));
+     return {body:JSON.stringify({body:held.original,picked:false,shareable:held.shareable===true,filename:held.filename}),ttlMs:HELD_TTL_MS};
+    })) as {body:string;picked:boolean;shareable:boolean;filename?:string};
+    selected={...row,original:loaded.body,shareable:loaded.shareable,...(loaded.filename?{filename:loaded.filename}:{})};
+    picked=loaded.picked;held=loaded.filename!==undefined;
    }
    const prepared=await beforeDeadline(preparation,Math.min(selectionDeadline-1500,Date.now()+SELECTION_TIMING_MS),()=>({extras:row.extras,reference:null,status:'timeout' as const}));
    const reference=this.timing.cached(config,prepared.extras,row.type,row.mediaId)?.reference??prepared.reference;
@@ -206,11 +220,12 @@ export class SelectionRecheck {
     if(needsMore&&result.timingStatus!=='confirmed'&&result.timingStatus!=='corrected')this.timing.densifyAudio(config,prepared.extras,row.type,row.mediaId);
    }
    // A conclusive check teaches the next list of this video; a timeout or missing reference teaches nothing.
-   if(row.sourceUrl&&selected.original&&(reference||english)&&result.timingStatus!=='timeout'){
+   if(row.sourceUrl&&picked&&selected.original&&(reference||english)&&result.timingStatus!=='timeout'){
     const misfit=result.fallbackUsed===true;
     if(misfit||result.timingStatus==='confirmed'||result.timingStatus==='corrected')this.rememberPick(row,subtitleTextHash(selected.original),misfit);
    }
-   return {body:JSON.stringify(result),ttlMs:reference||english?3600000:1000};
+   if(held)result.fallbackUsed=true;
+   return {body:JSON.stringify(result),ttlMs:!(reference||english)?1000:held?HELD_TTL_MS:3600000};
   },{deadline:selectionDeadline}));
   return JSON.parse(json) as SelectionResult;
  }

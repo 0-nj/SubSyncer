@@ -605,6 +605,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
     const selection=/^\/select\/([A-Za-z0-9_-]{32})\.srt$/.exec(pathname);
     if(selection){
       const row=selections.get(selection[1]!);
+      if(!row&&req.method==='GET')console.warn(JSON.stringify({event:'selection_link_expired',userAgent:String(req.headers['user-agent']??'').slice(0,120)}));
       if(!row)return send(res,410,JSON.stringify({err:'Subtitle link expired. Refresh the subtitle list in your player.',code:'subtitle_ticket_expired'}));
       res.setHeader('Cache-Control','no-store');
       res.setHeader('Content-Disposition',subtitleDisposition(row.filename));
@@ -625,6 +626,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
         const out=playerBody(result.body,!!row.fallback?.flags?.includes('s'));return send(res,200,out,subtitleContentType(out));
       }catch(error){
         const failure=subtitleFailure(error),downloadStatus=row.sourceUrl&&!row.original?'failed' as const:'fallback' as const;
+        console.warn(JSON.stringify({event:'selection_failed',mediaId:row.mediaId,reason:failure.reason,...(failure.providerStatus?{status:failure.providerStatus}:{}),downloadStatus}));
         let report;try{report=diagnostics.record(row.owner,{event:'failure',mediaId:row.mediaId,timingStatus:'unavailable',downloadStatus,failureReason:failure.reason,providerStatus:failure.providerStatus,elapsedMs:Date.now()-started},String(req.headers['user-agent']??''),supportDetails(row.owner,req,{selection:{...selectionSource(row),error:noLinks((error instanceof Error?error.name+': '+error.message:String(error)))}}));telemetry.record({kind:'selection_recheck_failed',mediaId:row.mediaId,timingStatus:'unavailable',code:failure.reason,status:failure.providerStatus,supportCode:report?.supportCode},row.owner);}catch{}
         if(report)res.setHeader('X-SubSyncer-Support',report.supportCode);
         res.setHeader('X-SubSyncer-Timing','unavailable');res.setHeader('Access-Control-Expose-Headers','X-SubSyncer-Support, X-SubSyncer-Timing');

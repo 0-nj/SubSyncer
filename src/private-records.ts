@@ -6,8 +6,10 @@ export function privateKey(dir:string):Buffer{mkdirSync(dir,{recursive:true,mode
 /** AES-256-GCM sealing for values kept in other stores (SQLite rows). */
 export class PrivateCipher {
  constructor(private key:Buffer){}
- seal(value:unknown):Buffer{const iv=randomBytes(12),c=createCipheriv('aes-256-gcm',this.key,iv),body=Buffer.concat([c.update(JSON.stringify(value),'utf8'),c.final()]);return Buffer.concat([iv,c.getAuthTag(),body]);}
- open<T>(b:Uint8Array):T|undefined{try{const buf=Buffer.from(b),d=createDecipheriv('aes-256-gcm',this.key,buf.subarray(0,12));d.setAuthTag(buf.subarray(12,28));return JSON.parse(Buffer.concat([d.update(buf.subarray(28)),d.final()]).toString());}catch{return;}}
+ sealBytes(body:Uint8Array):Buffer{const iv=randomBytes(12),c=createCipheriv('aes-256-gcm',this.key,iv),sealed=Buffer.concat([c.update(body),c.final()]);return Buffer.concat([iv,c.getAuthTag(),sealed]);}
+ openBytes(b:Uint8Array):Buffer|undefined{try{const buf=Buffer.from(b),d=createDecipheriv('aes-256-gcm',this.key,buf.subarray(0,12));d.setAuthTag(buf.subarray(12,28));return Buffer.concat([d.update(buf.subarray(28)),d.final()]);}catch{return;}}
+ seal(value:unknown):Buffer{return this.sealBytes(Buffer.from(JSON.stringify(value)));}
+ open<T>(b:Uint8Array):T|undefined{try{const body=this.openBytes(b);return body&&JSON.parse(body.toString());}catch{return;}}
 }
 /** Private job input, owners and signed URLs are encrypted; IDs never become paths unchecked. */
 export class PrivateRecords<T> {
