@@ -1317,7 +1317,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             if(!rows.length)return undefined;
             return runPipeline(rows,parsed.extras,{...playbackConfig,ai:undefined,dualLanguage:undefined,secondaryLanguage:undefined,preferSynced:false,langPref:expandLangs([secondaryLanguage]),dropOtherLangs:true,subtitlecat:false,verifyLimit:Math.min(playbackConfig.verifyLimit,8),verifyScanLimit:Math.min(playbackConfig.verifyScanLimit??48,16),resultRankTotal:playbackConfig.maxResults},{...identity,localSubtitles,readLocal,onPreparedSubtitle,onSelection,deferTiming});
           }).catch(()=>undefined):Promise.resolve(undefined);
-          const result = await runPipeline(subs, parsed.extras, {...playbackConfig,resultRankTotal:playbackConfig.maxResults}, {...identity,localSubtitles,prefetched:await prefetched,onAutomaticSync,onPreparedSubtitle,onSelection,deferTiming,onDenserAudio:()=>{videoTiming.densifyAudio(playbackConfig,parsed.extras,parsed.type,directId);}})
+          const result = await runPipeline(subs, parsed.extras, {...playbackConfig,resultRankTotal:playbackConfig.maxResults}, {...identity,localSubtitles,prefetched:await prefetched,onAutomaticSync,onPreparedSubtitle,onSelection,deferTiming,onDenserAudio:()=>{videoTiming.densifyAudio(playbackConfig,parsed.extras,parsed.type,directId);},onTrackCheck:()=>{videoTiming.checkTrack(playbackConfig,parsed.extras,parsed.type,directId);}})
             .catch(error=>{console.warn(JSON.stringify({event:'pipeline_failed',mediaId:directId,error:error instanceof Error?error.name:'error'}));return fallbackPipeline(subs,parsed.extras,playbackConfig,identity);});
 
           // Cache the complete list so ranked installs share the same search.

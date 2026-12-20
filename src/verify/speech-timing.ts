@@ -188,26 +188,174 @@ export function fitSpeechSteps(timeline:number[],speech:SpeechTimeline&{dense?:b
  return {...base,plan:{segments,matched:fit.share},needsMore:false};
 }
 
+/**
+ * Jumps: a subtitle made for another cut (a scene missing or added, a longer recap partway through) is in sync before and
+ * after the change, at offsets many seconds apart. The step fit follows changes of at most STEP_MAX between neighbouring
+ * windows within ±NEAR; here the offset may also jump anywhere within ±FAR, at a cost, and each stretch must be held by
+ * windows that clearly prefer its offset over the neighbouring stretch's (the idea of stremio-subsync's piece support, MIT).
+ * Chance is the same subtitle moved further than FAR twice over, where no real alignment can be reached.
+ */
+const JUMP={step:.1,smallCost:3,jumpCost:5,minLevelShare:.4,minPrefer:.2,bigJump:10,minShare:.45,minMargin:.15,minGain:.12,maxLevels:5,
+ overFit:.15,tryBelow:.6,sparseGap:240,chanceShifts:[-600,-420,-300,300,420,600]};
+export interface SpeechJumps {plan:RetimePlan|null;share:number;chance:number;single:number;voices:number;windows:number;needsMore:boolean}
+function jumpCounts(starts:number[],byWindow:number[][],rate:number):{counts:Uint16Array[];bins:number}{
+ const half=Math.round(FAR/JUMP.step),bins=2*half+1;
+ const counts=byWindow.map(onsets=>{
+  const c=new Uint16Array(bins),seen=new Int32Array(bins).fill(-1);
+  onsets.forEach((o,id)=>{
+   const target=o-LEAD;
+   for(let j=lowerBound(starts,(target-FAR-TOLERANCE)/rate);j<starts.length&&starts[j]!*rate<=target+FAR+TOLERANCE;j++){
+    const centre=target-starts[j]!*rate,a=Math.max(0,Math.ceil((centre-TOLERANCE)/JUMP.step)+half),b=Math.min(bins-1,Math.floor((centre+TOLERANCE)/JUMP.step)+half);
+    for(let k=a;k<=b;k++)if(seen[k]!==id){seen[k]=id;c[k]!++;}
+   }
+  });
+  return c;
+ });
+ return {counts,bins};
+}
+/** Max of `src` over [k-r, k+r] for every k, and where it is (a monotone queue: linear in the bins). */
+function slidingMax(src:Float64Array,r:number):{value:Float64Array;at:Int32Array}{
+ const n=src.length,value=new Float64Array(n),at=new Int32Array(n),queue=new Int32Array(n);let head=0,tail=0;
+ for(let i=0;i<n+r;i++){
+  if(i<n){while(tail>head&&src[queue[tail-1]!]!<=src[i]!)tail--;queue[tail++]=i;}
+  const k=i-r;if(k<0)continue;
+  while(queue[head]!<k-r)head++;
+  value[k]=src[queue[head]!]!;at[k]=queue[head]!;
+ }
+ return {value,at};
+}
+/** Best path through the windows: voices met, minus a cost for a small move (≤ STEP_MAX) and a larger one for any jump. */
+function jumpPath(counts:Uint16Array[],bins:number):number[]{
+ const reach=Math.round(STEP_MAX/JUMP.step),still=Math.round(.3/JUMP.step);
+ let score=Float64Array.from(counts[0]!);const back:Int32Array[]=[];
+ for(let w=1;w<counts.length;w++){
+  let top=0;for(let k=1;k<bins;k++)if(score[k]!>score[top]!)top=k;
+  const small=slidingMax(score,reach);
+  const next=new Float64Array(bins),from=new Int32Array(bins);
+  for(let k=0;k<bins;k++){
+   // Staying (the nearest offset on a tie) wins ties, then a small move, then a jump.
+   let best=-Infinity,arg=k;
+   for(let j=Math.max(0,k-still);j<=Math.min(bins-1,k+still);j++){const v=score[j]!;if(v>best||v===best&&Math.abs(j-k)<Math.abs(arg-k)){best=v;arg=j;}}
+   if(small.value[k]!-JUMP.smallCost>best){best=small.value[k]!-JUMP.smallCost;arg=small.at[k]!;}
+   if(score[top]!-JUMP.jumpCost>best){best=score[top]!-JUMP.jumpCost;arg=top;}
+   next[k]=best+counts[w]![k]!;from[k]=arg;
+  }
+  score=next;back.push(from);
+ }
+ const centre=(bins-1)/2;let k=0;
+ for(let j=1;j<bins;j++)if(score[j]!>score[k]!||score[j]===score[k]&&Math.abs(j-centre)<Math.abs(k-centre))k=j;
+ const path=[k];for(let w=back.length-1;w>=0;w--){k=back[w]![k]!;path.unshift(k);}
+ return path;
+}
+function jumpShare(starts:number[],byWindow:number[][],voices:number,rate:number){
+ const {counts,bins}=jumpCounts(starts,byWindow,rate),path=jumpPath(counts,bins);
+ let single=0;for(let k=0;k<bins;k++){let t=0;for(const c of counts)t+=c[k]!;single=Math.max(single,t);}
+ return {share:sum(path.map((k,w)=>counts[w]![k]!))/voices,single:single/voices,path,counts,bins};
+}
+export function fitSpeechJumps(timeline:number[],speech:SpeechTimeline&{dense?:boolean},rates:number[]=[1]):SpeechJumps|null{
+ const starts=timeline.filter(Number.isFinite).sort((a,b)=>a-b);
+ const windows=speech.windows.map(([a,b])=>({a,b,onsets:speech.onsets.filter(o=>o>=a&&o<=b)})).filter(w=>w.onsets.length>=2).sort((x,y)=>x.a-y.a);
+ const byWindow=windows.map(w=>w.onsets),voices=sum(byWindow.map(w=>w.length));
+ if(windows.length<MIN_WINDOWS*2||voices<MIN_VOICES*3||starts.length<100)return null;
+ // Another frame rate is taken only when it meets clearly more of the voices (at speed 1 a path can follow a slow
+ // drift in small moves, and pass).
+ const plain={rate:1,...jumpShare(starts,byWindow,voices,1)},passes=(t:typeof plain)=>t.share>=JUMP.minShare&&t.share-t.single>=JUMP.minGain;
+ let fit=plain;
+ for(const rate of new Set(rates.filter(r=>r!==1))){const t={rate,...jumpShare(starts,byWindow,voices,rate)};if(passes(t)&&t.share>=plain.share+RATE_MARGIN&&t.share>fit.share+(fit===plain?-RATE_MARGIN:0))fit=t;}
+ const quick={share:fit.share,chance:0,single:fit.single,voices,windows:windows.length,plan:null,needsMore:false};
+ if(!passes(fit))return quick;
+ // Chance only for a path worth it: each costs a full pass.
+ const rate=fit.rate,chance=Math.max(...JUMP.chanceShifts.map(d=>jumpShare(starts.map(t=>t+d/rate),byWindow,voices,rate).share));
+ const base={share:fit.share,chance,single:fit.single,voices,windows:windows.length};
+ const none={...base,plan:null,needsMore:false};
+ if(fit.share-chance<JUMP.minMargin)return none;
+ const offset=(k:number)=>-FAR+k*JUMP.step;
+ // Windows on the path that met enough of their voices, grouped into stretches at one offset.
+ type Level={windows:number[];offsets:number[]};
+ const levels:Level[]=[];
+ fit.path.forEach((k,w)=>{
+  if(fit.counts[w]![k]!<Math.max(2,byWindow[w]!.length*JUMP.minLevelShare))return;
+  const last=levels.at(-1),o=offset(k);
+  if(last&&Math.abs(o-median(last.offsets))<=STEP_LEVEL){last.windows.push(w);last.offsets.push(o);}else levels.push({windows:[w],offsets:[o]});
+ });
+ if(levels.length<2||levels.length>JUMP.maxLevels)return none;
+ const at=levels.map(l=>median(l.offsets));
+ // Voices a window meets at an offset, give or take a tenth (the offset is read to a tenth).
+ const metAt=(w:number,o:number)=>{const k=Math.round((o+FAR)/JUMP.step);let m=0;for(let j=Math.max(0,k-1);j<=Math.min(fit.bins-1,k+1);j++)m=Math.max(m,fit.counts[w]![j]!);return m;};
+ for(const [i,l] of levels.entries()){
+  const others=[at[i-1],at[i+1]].filter((o):o is number=>o!==undefined);
+  // A stretch is held only by windows that prefer its offset clearly over its neighbours'; a big jump needs three.
+  const held=l.windows.filter(w=>{const own=metAt(w,at[i]!),other=Math.max(0,...others.map(o=>metAt(w,o)));return own-other>=Math.max(2,byWindow[w]!.length*JUMP.minPrefer);}).length;
+  const jump=Math.min(...others.map(o=>Math.abs(o-at[i]!)));
+  if(held<(jump>=JUMP.bigJump?3:2))return none;
+ }
+ // Each stretch's shift: the median distance between its voices and the lines that meet them.
+ const scaled=starts.map(t=>t*rate);
+ const deltas=levels.map((l,i)=>{const residuals:number[]=[];
+  for(const w of l.windows)for(const o of byWindow[w]!){const s=nearest(starts,o,rate,at[i]!);if(s!==undefined)residuals.push(o-LEAD-(s*rate+at[i]!));}
+  return Math.round((at[i]!+median(residuals))*1000)/1000;});
+ // A change goes in the longest pause in the lines between the two stretches' windows; a long unheard gap between them
+ // asks for the extra windows first, which narrow where the change can be.
+ const segments=[{from:starts[0]!,delta:deltas[0]!}];
+ for(let i=1;i<levels.length;i++){
+  const a=windows[levels[i-1]!.windows.at(-1)!]!,b=windows[levels[i]!.windows[0]!]!;
+  if(b.a-a.b>JUMP.sparseGap&&speech.dense!==true)return {...base,plan:null,needsMore:true};
+  const lo=a.b-deltas[i-1]!,hi=b.a-deltas[i]!;
+  let from:number|undefined,gap=-1;
+  for(let j=lowerBound(scaled,lo);j+1<scaled.length&&scaled[j+1]!<=hi;j++)if(scaled[j+1]!-scaled[j]!>gap){gap=scaled[j+1]!-scaled[j]!;from=starts[j+1]!;}
+  from??=starts[Math.min(starts.length-1,lowerBound(scaled,(lo+hi)/2))]!;
+  if(from<=segments.at(-1)!.from)return none;
+  segments.push({from,delta:deltas[i]!});
+ }
+ if(rate===1&&segments.every(s=>Math.abs(s.delta)<IN_PLACE))return none;
+ return {...base,plan:{segments,matched:fit.share,...(rate!==1?{rate}:{})},needsMore:false};
+}
+
+export type SpeechDecision={kind:'fit';fit:SpeechFit}|{kind:'plan';plan:RetimePlan;share:number;chance:number}|{kind:'none';needsMore:boolean};
+/** One decision per subtitle and timing: a listed row is checked, then planned again when opened. */
+const decisions=new WeakMap<object,Map<string,SpeechDecision>>();
+/** One shift (or frame rate) when it fits well; else ad-break steps; else jumps between cuts. A fair one-shift fit is
+ *  still compared with jumps: a scene missing halfway leaves only half the lines on the voices at one shift. */
+export function speechDecision(timeline:number[],speech:SpeechTimeline&{dense?:boolean}):SpeechDecision{
+ const memo=decisions.get(speech)??new Map<string,SpeechDecision>(),key=timeline.join(',');
+ const saved=memo.get(key);if(saved)return saved;
+ const decide=():SpeechDecision=>{
+  const fit=fitToSpeech(timeline,speech);
+  if(fit&&fit.share>=JUMP.tryBelow)return {kind:'fit',fit};
+  const steps=fit?null:fitSpeechSteps(timeline,speech);
+  if(steps?.plan)return {kind:'plan',plan:steps.plan,share:steps.share,chance:steps.chance};
+  // With no one-shift fit at all, a subtitle for another frame rate drifts too far for any rate-1 path: every rate is tried.
+  const jumps=fitSpeechJumps(timeline,speech,fit?(fit.rate!==1?[fit.rate]:[]):RATES);
+  if(jumps?.plan&&(!fit||jumps.share>=fit.share+JUMP.overFit))return {kind:'plan',plan:jumps.plan,share:jumps.share,chance:jumps.chance};
+  if(fit)return {kind:'fit',fit};
+  return {kind:'none',needsMore:steps?.needsMore===true||jumps?.needsMore===true};
+ };
+ const decision=decide();
+ memo.set(key,decision);while(memo.size>64)memo.delete(memo.keys().next().value!);
+ decisions.set(speech,memo);
+ return decision;
+}
+
 /** A subtitle checked against the video's voices: a clear fit confirms it (in place) or authorizes one correction; a clear
- *  step fit authorizes a retime per stretch (applied when the file is opened, like an embedded-track step retime). */
+ *  step or jump fit authorizes a retime per stretch (applied when the file is opened, like an embedded-track step retime). */
 export function withSpeechTiming(verification:Verification,timeline:number[],speech:SpeechTimeline&{dense?:boolean}):Verification{
  if(!verification.ok)return verification;
- const fit=fitToSpeech(timeline,speech);
- if(!fit){
-  const steps=fitSpeechSteps(timeline,speech);
-  if(steps?.plan){
-   const maxMovement=Math.max(...steps.plan.segments.map(s=>Math.abs(s.delta)));
-   return {...verification,offset:0,rate:1,agreement:steps.share,runnerUp:steps.chance,differentCut:false,groupConsistent:true,maxMovement,
-    timingAnchored:true,timingSource:'embedded',speechTiming:true,lineRetime:true};
-  }
-  return steps?.needsMore?{...verification,speechNeedsMore:true}:verification;
+ const decision=speechDecision(timeline,speech);
+ if(decision.kind==='none')return decision.needsMore?{...verification,speechNeedsMore:true}:verification;
+ if(decision.kind==='plan'){
+  const {plan}=decision,rate=plan.rate??1,first=Math.min(...timeline),last=Math.max(...timeline);
+  const maxMovement=Math.max(...plan.segments.map(s=>Math.max(Math.abs(s.delta+first*(rate-1)),Math.abs(s.delta+last*(rate-1)))));
+  return {...verification,offset:0,rate:1,agreement:decision.share,runnerUp:decision.chance,differentCut:false,groupConsistent:true,maxMovement,
+   timingAnchored:true,timingSource:'embedded',speechTiming:true,lineRetime:true};
  }
+ const fit=decision.fit;
  const first=Math.min(...timeline),last=Math.max(...timeline);
  const maxMovement=Math.max(Math.abs(first*(fit.rate-1)+fit.offset),Math.abs(last*(fit.rate-1)+fit.offset));
  return {...verification,offset:fit.inPlace?0:fit.offset,rate:fit.inPlace?1:fit.rate,agreement:fit.share,runnerUp:fit.runnerUp,differentCut:false,groupConsistent:true,
   maxMovement:fit.inPlace?0:maxMovement,timingAnchored:true,timingSource:'embedded',speechTiming:true,...(fit.inPlace?{withinSecond:true}:{shiftVerified:true})};
 }
-/** The per-stretch retime of a step fit, for the file served when the row is opened. */
+/** The per-stretch retime of a step or jump fit, for the file served when the row is opened. */
 export function speechRetimePlan(timeline:number[],speech:SpeechTimeline&{dense?:boolean}):RetimePlan|null{
- return fitToSpeech(timeline,speech)?null:fitSpeechSteps(timeline,speech)?.plan??null;
+ const decision=speechDecision(timeline,speech);
+ return decision.kind==='plan'?decision.plan:null;
 }

@@ -651,6 +651,8 @@ export interface RequestIdentity {
   onAutomaticSync?:(repair:{url:string;agreement:number;bodyHash:string;body:string;offset:number;rate:number})=>void;
   /** A checked file's voices hint at step-wise drift but are too few to prove it: read the extra audio windows (once). */
   onDenserAudio?:()=>void;
+  /** A listed subtitle was moved a second or more by the file's own tracks: check those tracks against the voices. */
+  onTrackCheck?:()=>void;
   /** Provider files picked for this video before (selection-recheck.ts), keyed by provider URL: their text hash, and
    *  whether their own check failed so another file was served in their place. */
   pickedRows?:ReadonlyMap<string,{hash:string;misfit:boolean}>;
@@ -745,6 +747,7 @@ export async function runPipeline(
     if(!identity.timingReference&&!identity.externalTimingReference&&identity.verifiedTimings)checked=checked.map(c=>{const remembered=identity.verifiedTimings?.get(c.raw.url);return c.verification?.ok&&identity.localSubtitles?.has(c.raw.url)&&remembered?{...c,verification:{...c.verification,...remembered}}:c;});
     inspections=checked;
     if(checked.some(c=>c.verification?.speechNeedsMore===true))identity.onDenserAudio?.();
+    if(identity.timingReference&&!identity.timingReference.speech&&!identity.timingReference.voiceChecked&&checked.some(c=>{const v=c.verification;return v?.timingSource==='embedded'&&v.speechTiming!==true&&(v.shiftVerified===true||v.lineRetime===true)&&(v.maxMovement??Math.abs(v.offset??0))>=1;}))identity.onTrackCheck?.();
 
     if (config.demoteForced) {
       // Forced tracks (signs only) are demoted; detected after verification since cue count works whatever the name.

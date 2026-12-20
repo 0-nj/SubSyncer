@@ -19,7 +19,8 @@ import {guessTorBoxFile,type GuessOptions} from './guess.js';
 import {audioSync,audioMaxMb,audioDailyGb,audioOnly,homeServer,voiceGender} from '../runtime-settings.js';
 import {sampleVoice} from './voice-pitch.js';
 import type {VoiceTrack} from '../ai/voice.js';
-import {sampleSpeech,AUDIO_DENSE_POINTS,AUDIO_DENSE_SECONDS,type SpeechReference} from './audio.js';
+import {sampleSpeech,AUDIO_DENSE_POINTS,AUDIO_DENSE_SECONDS,AUDIO_FIRST_POINTS,type SpeechReference} from './audio.js';
+import {fitToSpeech} from '../verify/speech-timing.js';
 /** `language` (normalized, e.g. en/ar) and `sdh` rank how far a track's timing is trusted; older cached references lack them. */
 export interface VideoTimingTrack {timeline:number[];cues?:CueInterval[];language?:string;sdh?:boolean}
 /** `trusted` only for TorBox-read references; only those may become shared (after a second account agrees) or publish shared syncs.
@@ -28,7 +29,34 @@ export interface VideoTimingReference extends VideoTimingTrack {alternatives?:Vi
   /** method 'audio': where voices start in the windows heard (`timeline` holds the same voice starts). */
   speech?:SpeechReference;
   /** Video frame rate from the container (MKV DefaultDuration); narrows the rate ratios alignment tries. */
-  fps?:number}
+  fps?:number;
+  /** method 'audio' read to check the file's own tracks (checkTrack): per track of the reference it checked (`checkedKey`),
+   *  the rate and shift that put it on the voices, or null where it is on them or no fit is clear. */
+  trackCheck?:Array<TrackFix|null>;checkedKey?:string;
+  /** Never stored: the file's own tracks were checked against the voices, and moved onto them where they were off. */
+  voiceChecked?:'fixed'|'ok'}
+export interface TrackFix {offset:number;rate:number}
+/** The tracks of a reference, as a track check names them. */
+export const trackCheckKey=(reference:VideoTimingReference)=>timingKey(['track-check-v1',[reference,...reference.alternatives??[]].map(t=>t.timeline)]);
+/** A track is moved only when the voices put it at least this far off, with a clear fit: some releases carry subtitles
+ *  seconds off their own audio, and every subtitle timed by such a track follows it (the idea of BttrSubs' track check). */
+export const TRACK_CHECK={minOffset:.5,minShare:.45,minMargin:.2,maxTracks:16,windowSeconds:20};
+export function trackFixes(reference:VideoTimingReference,speech:SpeechReference):Array<TrackFix|null>{
+  return [reference,...reference.alternatives??[]].slice(0,64).map((track,i)=>{
+    if(i>=TRACK_CHECK.maxTracks)return null;
+    const fit=fitToSpeech(track.timeline,speech);
+    if(!fit||fit.inPlace||fit.share<TRACK_CHECK.minShare||fit.share-fit.runnerUp<TRACK_CHECK.minMargin)return null;
+    return Math.abs(fit.offset)>=TRACK_CHECK.minOffset||fit.rate!==1?{offset:fit.offset,rate:fit.rate}:null;
+  });
+}
+/** The reference with each track moved by its fix: lines, and line spans where known. */
+export function applyTrackFixes(reference:VideoTimingReference,fixes:Array<TrackFix|null>):VideoTimingReference{
+  const at=(t:number,f:TrackFix)=>Math.round((t*f.rate+f.offset)*1000)/1000;
+  const move=(track:VideoTimingTrack,fix:TrackFix|null|undefined):VideoTimingTrack=>!fix?track:{...track,timeline:track.timeline.map(t=>at(t,fix)).filter(t=>t>=0),
+    ...(track.cues?{cues:track.cues.map(c=>({start:at(c.start,fix),end:at(c.end,fix)})).filter(c=>c.start>=0&&c.end>c.start)}:{})};
+  const [main,...rest]=[reference,...reference.alternatives??[]].map((t,i)=>move(t,fixes[i]));
+  return {...reference,...main!,...(reference.alternatives?{alternatives:rest}:{}),voiceChecked:'fixed'};
+}
 export interface VideoTimingOptions extends VideoSourceOptions {
   findFiles?:typeof findVideoFiles; reader?:(url:string,origins:string[])=>VideoReader;
   indexed?:typeof readIndexedSubtitles; sample?:typeof sampleTimings; speech?:typeof sampleSpeech; waitMs?:number; cacheDir?:string;
@@ -133,7 +161,7 @@ export class VideoTimingService {
     this.shared=new TimingCache(dir?join(dir,'references'):undefined,(value:unknown):value is VideoTimingReference=>{
       const validTrack=(t:VideoTimingTrack)=>!!t&&Array.isArray(t.timeline)&&t.timeline.length>=SAMPLE_MIN_ONSETS&&t.timeline.length<=100000&&t.timeline.every(Number.isFinite)&&(t.cues===undefined||(Array.isArray(t.cues)&&t.cues.length<=100000&&t.cues.every(c=>!!c&&Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end>c.start)))&&(t.language===undefined||(typeof t.language==='string'&&t.language.length<=16))&&(t.sdh===undefined||typeof t.sdh==='boolean');
       const validSpeech=(s:SpeechReference|undefined)=>!!s&&Number.isFinite(s.duration)&&Array.isArray(s.windows)&&s.windows.length>=3&&s.windows.length<=32&&s.windows.every(w=>Array.isArray(w)&&w.length===2&&w.every(Number.isFinite)&&w[1]>w[0])&&Array.isArray(s.onsets)&&s.onsets.length>=12&&s.onsets.length<=5000&&s.onsets.every(Number.isFinite);
-      const v=value as VideoTimingReference;return !!v&&v.source==='embedded'&&(v.trusted===undefined||typeof v.trusted==='boolean')&&(v.fps===undefined||(typeof v.fps==='number'&&v.fps>=1&&v.fps<=300))&&(v.fingerprint===undefined||(typeof v.fingerprint==='string'&&/^[a-f0-9]{64}$/.test(v.fingerprint)))&&(v.videoSize===undefined||(Number.isSafeInteger(v.videoSize)&&v.videoSize>0))&&(v.method==='audio'?validSpeech(v.speech)&&Array.isArray(v.timeline)&&v.timeline.length<=5000&&v.timeline.every(Number.isFinite)&&v.alternatives===undefined:['mkv-index','sampled'].includes(v.method)&&validTrack(v)&&v.speech===undefined)&&Number.isFinite(v.bytesRead)&&(v.alternatives===undefined||(Array.isArray(v.alternatives)&&v.alternatives.length<=63&&v.alternatives.every(validTrack)&&[v,...v.alternatives].reduce((sum,t)=>sum+t.timeline.length,0)<=100000));
+      const v=value as VideoTimingReference;return !!v&&v.source==='embedded'&&(v.trusted===undefined||typeof v.trusted==='boolean')&&(v.fps===undefined||(typeof v.fps==='number'&&v.fps>=1&&v.fps<=300))&&(v.fingerprint===undefined||(typeof v.fingerprint==='string'&&/^[a-f0-9]{64}$/.test(v.fingerprint)))&&(v.videoSize===undefined||(Number.isSafeInteger(v.videoSize)&&v.videoSize>0))&&(v.method==='audio'?validSpeech(v.speech)&&Array.isArray(v.timeline)&&v.timeline.length<=5000&&v.timeline.every(Number.isFinite)&&v.alternatives===undefined:['mkv-index','sampled'].includes(v.method)&&validTrack(v)&&v.speech===undefined)&&Number.isFinite(v.bytesRead)&&(v.alternatives===undefined||(Array.isArray(v.alternatives)&&v.alternatives.length<=63&&v.alternatives.every(validTrack)&&[v,...v.alternatives].reduce((sum,t)=>sum+t.timeline.length,0)<=100000))&&(v.trackCheck===undefined||(v.method==='audio'&&Array.isArray(v.trackCheck)&&v.trackCheck.length<=64&&v.trackCheck.every(f=>f===null||(!!f&&Number.isFinite(f.offset)&&Math.abs(f.offset)<=300&&Number.isFinite(f.rate)&&f.rate>.9&&f.rate<1.1))&&typeof v.checkedKey==='string'&&/^[a-f0-9]{64}$/.test(v.checkedKey)))&&v.voiceChecked===undefined;
     },VIDEO_REFERENCE_CACHE_POLICY);
     this.candidates=new TimingCache(dir?join(dir,'reference-candidates'):undefined,(value:unknown):value is ReferenceCandidates=>{
       const v=value as ReferenceCandidates;return !!v&&Array.isArray(v.entries)&&v.entries.length<=8&&v.entries.every(e=>!!e&&/^[a-f0-9]{64}$/.test(e.account)&&/^[a-f0-9]{64}$/.test(e.key)&&Number.isSafeInteger(e.size)&&e.size>0);
@@ -249,9 +277,25 @@ export class VideoTimingService {
     // Audio-only test: only this install's own audio timing counts; timings from subtitle tracks are passed over.
     const audio=this.shared.get(this.audioKey(config,hint));
     if(audioOnly())return audio?.method==='audio'?audio:undefined;
+    const embedded=this.storedEmbedded(config,hint);
+    return embedded?this.voiceChecked(embedded,audio):audio;
+  }
+  /** The timing read from the file's own subtitle tracks (shared or this installation's), as stored. */
+  private storedEmbedded(config:Config,hint:RequestExtras):VideoTimingReference|undefined{
     const shared=this.shared.get(this.sharedKey(hint));
     if(shared&&!(hint.videoSize&&shared.videoSize&&!matchesVideoSize(shared.videoSize,hint.videoSize)))return shared;
-    return this.shared.get(this.scopedKey(config,hint))??audio;
+    const own=this.shared.get(this.scopedKey(config,hint));
+    return own?.method==='audio'?undefined:own;
+  }
+  private fixedRefs=new Map<string,VideoTimingReference>();
+  /** The file's tracks as this installation's track check found them against the voices (checkTrack). */
+  private voiceChecked(reference:VideoTimingReference,audio:VideoTimingReference|undefined):VideoTimingReference{
+    if(audio?.method!=='audio'||!audio.trackCheck||!audio.checkedKey)return reference;
+    const key=trackCheckKey(reference);if(audio.checkedKey!==key)return reference;
+    const memo=timingKey([key,audio.trackCheck]),hit=this.fixedRefs.get(memo);if(hit)return hit;
+    const fixed:VideoTimingReference=audio.trackCheck.some(Boolean)?applyTrackFixes(reference,audio.trackCheck):{...reference,voiceChecked:'ok'};
+    this.fixedRefs.set(memo,fixed);while(this.fixedRefs.size>200)this.fixedRefs.delete(this.fixedRefs.keys().next().value!);
+    return fixed;
   }
   /** Audio timing has its own slot, so an audio-only test never replaces a timing read from the file's subtitle tracks. */
   private audioKey(config:Config,hint:RequestExtras){return timingKey(['audio-timing-v1',this.scopedKey(config,hint)]);}
@@ -587,6 +631,55 @@ export class VideoTimingService {
       // drifting subtitle needs is there by the next open (Rainmaker S01E08: 93 voices could not prove the 6-stretch retime
       // of two rows; with the extra windows, 159, it fits and 23% → 70% of lines land within 0.3 s).
       if(denser)this.densifyAudio(config,hint,type,id);
+    });
+    void this.drainAudio();
+    return true;
+  }
+  /** The file's own subtitle tracks checked against its voices, once per video and installation, after a subtitle was moved
+   *  a second or more by them: a release whose tracks are off its own audio puts every subtitle timed by them off too. A
+   *  short read (six 20-second windows); tracks found clearly off are moved onto the voices from the next list or open on.
+   *  Kept in this installation's audio slot, never shared. True when a check was queued. */
+  checkTrack(config:Config,hint:RequestExtras,type:string,id:string):boolean{
+    if(!audioSync()||audioOnly()||!config.verify||!config.autoShift||!hint.videoHash)return false;
+    const key=this.scopedKey(config,hint),slot=this.audioKey(config,hint),embedded=this.storedEmbedded(config,hint);
+    if(!embedded)return false;
+    const checkedKey=trackCheckKey(embedded);
+    if(this.shared.get(slot)?.checkedKey===checkedKey||this.audioKeys.has(key)||(this.audioFailures.get(key)??0)>Date.now())return false;
+    const skip=(code:TimingFailure['code'],source?:VideoFile['source'])=>this.report({event:'video_timing_failure',stage:'audio',operation:'track-check',mediaId:id,...(source?{source}:{}),code,retryable:false,background:true});
+    const day=new Date().toISOString().slice(0,10);if(this.audioDay.day!==day)this.audioDay={day,bytes:0};
+    if(this.audioDay.bytes>=AUDIO_SYNC.dailyBytes()){skip('read_budget');return false;}
+    if(this.audio.length>=AUDIO_SYNC.queue){skip('queue_full');return false;}
+    this.audioKeys.add(key);
+    const known=this.audioSources.get(key);
+    this.audio.push(async()=>{
+      const started=Date.now(),deadline=started+AUDIO_SYNC.deadlineMs;
+      let windows:{tried:number;heard:number;voices:number}|undefined,bytes=0,source:VideoFile['source']|undefined,found=false;
+      try{
+        const origins=known&&known.expires>Date.now()?known.origins:(config.streamAddons??[]).map(url=>new URL(url).origin);
+        const files=known&&known.expires>Date.now()?[known.file]:await (this.options.findFiles??findVideoFiles)(config,hint,type,id,{...this.options,skipImmediateRefresh:true});
+        for(const file of files.slice(0,3)){
+          const left=Math.max(1,Math.min(AUDIO_SYNC.maxBytes(),AUDIO_SYNC.dailyBytes()-this.audioDay.bytes-bytes));
+          const reader=this.reader(file,origins,id,()=>'audio',deadline,left,AUDIO_SYNC.deadlineMs);
+          try{
+            const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
+            if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase())continue;
+            source=file.source;found=true;this.rememberAudioSource(key,file,origins);
+            const speech=await (this.options.speech??sampleSpeech)(reader,head.url,head.size,deadline,{points:AUDIO_FIRST_POINTS,maxWindowSeconds:TRACK_CHECK.windowSeconds,budgetBytes:reader.remainingBytes,chunkBytes:AUDIO_SYNC.chunkBytes,onWindows:(tried,heard,voices)=>{windows={tried,heard,voices};}});
+            if(!speech){skip('no_usable_tracks',source);this.audioFailures.set(key,Date.now()+AUDIO_SYNC.retryAfterMs);break;}
+            // The tracks as stored now: a reference read again meanwhile is checked as it is.
+            const now=this.storedEmbedded(config,hint)??embedded,fixes=trackFixes(now,speech);
+            this.shared.set(slot,{timeline:speech.onsets,speech,source:'embedded',method:'audio',bytesRead:reader.bytesRead,trusted:false,fingerprint:videoFingerprint(head.size,head.bytes,tail.bytes),videoSize:head.size,trackCheck:fixes,checkedKey:trackCheckKey(now)});
+            this.report({event:'video_timing_ready',stage:'audio',operation:'track-check',mediaId:id,source,cues:speech.onsets.length,bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true,...windows});
+            const first=fixes[0];
+            console.log(JSON.stringify({event:'video_track_check',mediaId:id,tracks:Math.min(fixes.length,TRACK_CHECK.maxTracks),off:fixes.filter(Boolean).length,...(first?{offset:first.offset,rate:first.rate}:{})}));
+            break;
+          }finally{reader.close();bytes+=reader.bytesRead;}
+        }
+        if(!found)skip('no_candidates');
+      }catch(error){
+        this.audioFailures.set(key,Date.now()+AUDIO_SYNC.retryAfterMs);
+        this.report({event:'video_timing_failure',stage:'audio',operation:'track-check',mediaId:id,...(source?{source}:{}),...timingFailure(error),bytes,elapsedMs:Date.now()-started,background:true,...windows});
+      }finally{this.audioDay.bytes+=bytes;this.audioKeys.delete(key);}
     });
     void this.drainAudio();
     return true;

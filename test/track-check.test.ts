@@ -1,0 +1,81 @@
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fitSpeechSteps} from '../src/verify/speech-timing.js';
+import {retimeTimeline} from '../src/verify/line-retime.js';
+import {loadConfig} from '../src/config.js';
+import {VideoTimingService,trackFixes,applyTrackFixes,type VideoTimingReference} from '../src/video-sync/service.js';
+import {videoHash,type VideoReader} from '../src/video-sync/range.js';
+
+// The Rainmaker S01E10 voices and subtitles (see speech-steps.test.ts).
+const data=JSON.parse(readFileSync(new URL('./fixtures/speech-steps-rainmaker.json',import.meta.url),'utf8'));
+const all={windows:[...data.first.windows,...data.extra.windows].sort((a:number[],b:number[])=>a[0]!-b[0]!),onsets:[...data.first.onsets,...data.extra.onsets].sort((a:number,b:number)=>a-b),duration:data.duration as number,dense:true};
+const tl=(k:string):number[]=>data.timelines[k];
+const synced=retimeTimeline(tl('e10_right'),fitSpeechSteps(tl('e10_right'),all)!.plan!);
+const reference=(timeline:number[],alternatives:number[][]=[]):VideoTimingReference=>({timeline,source:'embedded',method:'mkv-index',bytesRead:1,
+ ...(alternatives.length?{alternatives:alternatives.map(t=>({timeline:t}))}:{})});
+
+describe('the file\'s own tracks checked against its voices',()=>{
+ it('finds a track seconds off the voices, and leaves one that is on them',()=>{
+  const fixes=trackFixes(reference(synced.map(t=>t+2.4),[synced]),all);
+  expect(fixes[0]).not.toBeNull();expect(fixes[0]!.rate).toBe(1);expect(fixes[0]!.offset).toBeCloseTo(-2.4,0);
+  expect(fixes[1]).toBeNull();
+ });
+ it('never moves a track that is another episode\'s or a little off within the voices\' scatter',()=>{
+  expect(trackFixes(reference(tl('e9_wrong')),all)).toEqual([null]);
+  expect(trackFixes(reference(synced.map(t=>t+.15)),all)).toEqual([null]);
+ });
+ it('moves the lines and line spans of the off track only',()=>{
+  const ref:VideoTimingReference={...reference([10,20,30],[[11,21]]),cues:[{start:10,end:12},{start:20,end:22},{start:30,end:31}]};
+  const fixed=applyTrackFixes(ref,[{offset:-2,rate:1},null]);
+  expect(fixed.timeline).toEqual([8,18,28]);expect(fixed.cues).toEqual([{start:8,end:10},{start:18,end:20},{start:28,end:29}]);
+  expect(fixed.alternatives).toEqual([{timeline:[11,21]}]);expect(fixed.voiceChecked).toBe('fixed');
+ });
+});
+
+describe('track check in the timing service',()=>{
+ let state:string;
+ beforeEach(()=>{state=mkdtempSync(join(tmpdir(),'track-check-'));process.env.ADMIN_STATE_DIR=state;process.env.AUDIO_SYNC='true';});
+ afterEach(()=>{delete process.env.ADMIN_STATE_DIR;delete process.env.AUDIO_SYNC;rmSync(state,{recursive:true,force:true});});
+ const head=Buffer.alloc(65536,1),tail=Buffer.alloc(65536,2),size=2_000_000;
+ const hint={filename:'Show.S01E10.WEB.mkv',videoSize:size,videoHash:videoHash(size,head,tail)};
+ const config=()=>({...loadConfig({PUBLIC_MODE:'true',AUTO_SHIFT:'true'}),torboxApiKey:'track-check-key'});
+ const track=(timeline:number[])=>({cues:timeline.map(t=>({start:Math.round(t*1000),end:Math.round(t*1000)+1500})),language:'eng',name:'English',codec:'S_TEXT/UTF8',forced:false,durationsKnown:true});
+ const service=(timeline:number[],listen:ReturnType<typeof vi.fn>,dir:string)=>new VideoTimingService({cacheDir:dir,waitMs:2000,backgroundSampling:false,
+  findFiles:async()=>[{name:hint.filename,size,url:'https://cdn.torbox.app/track-video',source:'torbox'}],
+  reader:()=>({read:async(from:number)=>({bytes:from===0?head:tail,size,url:'https://cdn.torbox.app/track-video'}),close(){},bytesRead:131072}) as unknown as VideoReader,
+  indexed:async()=>[track(timeline)] as never,sample:async()=>null,speech:listen as never});
+
+ it('moves a track that is off the voices onto them, once per video, from a short read',async()=>{
+  const listen=vi.fn(async()=>all),s=service(synced.map(t=>t+2.4),listen,join(state,'off'));
+  const before=(await s.reference(config(),hint,'series','tt1:1:10'))!;
+  expect(before.method).toBe('mkv-index');expect(before.voiceChecked).toBeUndefined();
+  expect(s.checkTrack(config(),hint,'series','tt1:1:10')).toBe(true);
+  await vi.waitFor(async()=>expect((await s.reference(config(),hint,'series','tt1:1:10'))?.voiceChecked).toBe('fixed'));
+  expect(listen.mock.calls[0]![4]).toMatchObject({points:[.1,.26,.42,.58,.74,.9],maxWindowSeconds:20});
+  const after=(await s.reference(config(),hint,'series','tt1:1:10'))!;
+  expect(after.method).toBe('mkv-index');
+  expect(after.timeline[0]!-before.timeline[0]!).toBeCloseTo(-2.4,0);
+  expect(s.checkTrack(config(),hint,'series','tt1:1:10')).toBe(false);
+  expect(listen).toHaveBeenCalledTimes(1);
+  // After a restart the check is still there.
+  const restarted=service(synced.map(t=>t+2.4),listen,join(state,'off'));
+  expect((await restarted.reference(config(),hint,'series','tt1:1:10'))?.voiceChecked).toBe('fixed');
+ });
+ it('keeps a track that is on the voices as it is',async()=>{
+  const listen=vi.fn(async()=>all),s=service(synced,listen,join(state,'on'));
+  const before=(await s.reference(config(),hint,'series','tt1:1:11'))!;
+  expect(s.checkTrack(config(),hint,'series','tt1:1:11')).toBe(true);
+  await vi.waitFor(async()=>expect((await s.reference(config(),hint,'series','tt1:1:11'))?.voiceChecked).toBe('ok'));
+  expect((await s.reference(config(),hint,'series','tt1:1:11'))!.timeline).toEqual(before.timeline);
+ });
+ it('does nothing when audio sync is off or there is no track timing',async()=>{
+  const listen=vi.fn(async()=>all),s=service(synced,listen,join(state,'none'));
+  expect(s.checkTrack(config(),hint,'series','tt1:1:12')).toBe(false);
+  await s.reference(config(),hint,'series','tt1:1:12');
+  delete process.env.AUDIO_SYNC;
+  expect(s.checkTrack(config(),hint,'series','tt1:1:12')).toBe(false);
+  expect(listen).not.toHaveBeenCalled();
+ });
+});

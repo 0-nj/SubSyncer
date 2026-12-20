@@ -51,7 +51,8 @@ export function pickedVideoKey(owner:string,mediaId:string,extras:RequestExtras)
 }
 const PICKED_TTL_MS=24*3600000,PICKED_VIDEOS=2000,PICKED_ROWS=60;
 /** `shareable` describes the delivered body (picked file, backup or alternative), not the ticket. */
-export interface SelectionResult {body:string;shareable?:boolean;timingStatus:TimingStatus;agreement?:number;offset:number;rate:number;cached:boolean;filename?:string;fallbackUsed?:boolean;attempts?:number;referenceSource?:'embedded'|'hash'|'release'|'none'}
+/** `moved`: seconds the timing check moved the served file by (most of any line), when it moved it. */
+export interface SelectionResult {moved?:number;body:string;shareable?:boolean;timingStatus:TimingStatus;agreement?:number;offset:number;rate:number;cached:boolean;filename?:string;fallbackUsed?:boolean;attempts?:number;referenceSource?:'embedded'|'hash'|'release'|'none'}
 const originalUrl='https://selected.invalid/subtitle.srt';
 /** Time left below which no further backup download starts when a checked file is in hand, and how long that file stands in. */
 const SELECTION_HELD_MS=9000,HELD_TTL_MS=60000;
@@ -151,7 +152,7 @@ export class SelectionRecheck {
   const cached=this.timing.cached(config,row.extras,row.type,row.mediaId);
   const external=this.external?.peek(row.owner,row.extras,row.type,row.mediaId,cached?.reference);
   // A richer timing (audio timing given its extra windows) is a new check, not the cached answer of the poorer one.
-  const key=id+(cached?'|ready|'+cached.reference.timeline.length:'|pending')+'|'+(external?.source??'no-english');
+  const key=id+(cached?'|ready|'+cached.reference.timeline.length+(cached.reference.voiceChecked?'|'+cached.reference.voiceChecked:''):'|pending')+'|'+(external?.source??'no-english');
   const selectionDeadline=Date.now()+SELECTION_RESPONSE_MS;
   const json=await this.cache.getOrLoad(key,()=>this.work.run(async()=>{
    const preparation=cached?Promise.resolve(cached):this.timing.prepare(config,row.extras,row.type,row.mediaId);
@@ -197,14 +198,14 @@ export class SelectionRecheck {
     if(verification.lineRetime===true){
      const plan=config.autoShift&&safe&&reference?lineRetimePlan(inspected.timeline,reference,{...timingOptions,...(inspected.cues?{cues:inspected.cues}:{}),...(verification.rate!==undefined?{rate:verification.rate}:{})}):null;
      const body=plan?retimeSubtitle(clean,plan):null;
-     if(body)return {body,timingStatus:'corrected',agreement:verification.agreement,offset:0,rate:1,cached:!!cached,filename:file.filename,referenceSource:'embedded'};
+     if(body)return {body,timingStatus:'corrected',agreement:verification.agreement,offset:0,rate:1,cached:!!cached,filename:file.filename,referenceSource:'embedded',moved:Math.max(...plan!.segments.map(s=>Math.abs(s.delta)))};
      // The file drifts in steps; without a retimed body (no plan, ASS Dialogue
      // lines, repair disabled) the served file is not in sync.
      if(!(verification.withinSecond===true||verification.shiftVerified===true))return {body:clean,timingStatus:verification.differentCut?'mismatch':'unconfirmed',offset:0,rate:1,cached:!!cached,filename:file.filename,referenceSource:referenceSource==='embedded'||referenceSource==='hash'||referenceSource==='release'?referenceSource:'none'};
      safe=timingReady({...verification,lineRetime:undefined},config.autoShift);
     }
     const corrected=config.autoShift&&safe&&(verification.withinSecond!==true||verification.shiftImproves===true)&&isShiftSafeToApply(shift,verification.agreement,{...shift,agreement:verification.agreement??0,runnerUp:verification.runnerUp,differentCut:verification.differentCut,groupConsistent:verification.groupConsistent,maxMovement:verification.maxMovement})||(!!config.autoShift&&safe&&verification.shiftVerified===true);
-    return {body:corrected?rewriteSubtitle(file.original,{...shift,url:originalUrl,flags:row.fallback.flags}):clean,timingStatus:safe?(corrected?'corrected':'confirmed'):partialTiming(verification)?'partial':verification.differentCut?'mismatch':'unconfirmed',agreement:safe?verification.agreement:undefined,offset:corrected?shift.offset:0,rate:corrected?shift.rate:1,cached:!!cached,filename:file.filename,referenceSource:referenceSource==='embedded'||referenceSource==='hash'||referenceSource==='release'?referenceSource:'none'};
+    return {body:corrected?rewriteSubtitle(file.original,{...shift,url:originalUrl,flags:row.fallback.flags}):clean,timingStatus:safe?(corrected?'corrected':'confirmed'):partialTiming(verification)?'partial':verification.differentCut?'mismatch':'unconfirmed',agreement:safe?verification.agreement:undefined,offset:corrected?shift.offset:0,rate:corrected?shift.rate:1,cached:!!cached,filename:file.filename,referenceSource:referenceSource==='embedded'||referenceSource==='hash'||referenceSource==='release'?referenceSource:'none',...(corrected?{moved:verification.maxMovement??Math.abs(shift.offset)}:{})};
     };
     result={...check(selected),attempts:1,fallbackUsed:false};
     if(result.timingStatus!=='confirmed'&&result.timingStatus!=='corrected'){
@@ -218,6 +219,8 @@ export class SelectionRecheck {
      }
     }
     if(needsMore&&result.timingStatus!=='confirmed'&&result.timingStatus!=='corrected')this.timing.densifyAudio(config,prepared.extras,row.type,row.mediaId);
+    // Moved a second or more by the file's own tracks: those tracks are checked against the voices once (service checkTrack).
+    if(reference&&!reference.speech&&!reference.voiceChecked&&result.referenceSource==='embedded'&&(result.moved??0)>=1)this.timing.checkTrack(config,prepared.extras,row.type,row.mediaId);
    }
    // A conclusive check teaches the next list of this video; a timeout or missing reference teaches nothing.
    if(row.sourceUrl&&picked&&selected.original&&(reference||english)&&result.timingStatus!=='timeout'){
