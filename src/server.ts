@@ -62,6 +62,7 @@ import {keepLogFiles} from './log-file.js';
 import {filenameYearConflict,yearNote} from './video-year.js';
 import { closeStorageIndexes } from './storage-index.js';
 import { loadConfig, type Config } from './config.js';
+import { Shield, isAddonRoute, vpnStreams, vpnSubtitles, VPN_FILE, VPN_SRT, SHIELD_NOTICE, SHIELD_ROBOTS } from './shield.js';
 import { applyUrlConfig, parseRoute } from './config-url.js';
 import { configureAssets } from './configure.js';
 import { adminStateDir, audioOnly, homeServer, lockedSelfHostSettings, selfHostLocked } from './runtime-settings.js';
@@ -186,7 +187,7 @@ function cacheFingerprint(c: Config): string {
   ].join('|')).digest('hex');
 }
 
-export function createApp(base: Config, deps: { users?: UserConfigStore; providers?: ProviderHub; ai?: AISubtitleHTTP; syncLibrary?:SharedSyncLibrary; wyzieFallback?:WyzieFallback; mediaIds?:MediaIdResolver; streamBridge?:StreamBridge; noDetails?:NoDetailsStore } = {}) {
+export function createApp(base: Config, deps: { users?: UserConfigStore; providers?: ProviderHub; ai?: AISubtitleHTTP; syncLibrary?:SharedSyncLibrary; wyzieFallback?:WyzieFallback; mediaIds?:MediaIdResolver; streamBridge?:StreamBridge; noDetails?:NoDetailsStore; shield?:Shield } = {}) {
   const users = deps.users ?? (process.env.PUBLIC_MODE === 'true' ? new UserConfigStore(process.env.CONFIG_DIR ?? './data/configs') : undefined);
   const searchBudget=new ProviderSearchBudget();
   const reserveSearch=(provider:string,key:string)=>{try{searchBudget.reserve(provider,key);return true;}catch{return false;}};
@@ -251,6 +252,8 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
     return {...(settings?{settings}:{}),client:playerClient(String(req.headers['user-agent']??''),String(req.headers.origin??'')),trail:logTrail(),
       ...extra,...(extra.providerErrors?.length?{providerErrors:extra.providerErrors.slice(0,30).map(noLinks)}:{providerErrors:undefined})};
   };
+  // Bot protection (src/shield.ts), only where the operator set it up.
+  const shield=deps.shield??(process.env.SHIELD_DIR?.trim()?new Shield(process.env.SHIELD_DIR.trim()):undefined);
   const requests=new SubtitleRequests(join(process.env.CONFIG_DIR??'./data/configs','..','subtitle-requests'));
   const workflow=new MediaWorkflow(base,providers,ai,workflowResolve,{syncLibrary,recent,readLocal,wyzieFallback});
   const requestIdentity=new ClientRequestIdentity();
@@ -398,8 +401,29 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
     if(aiInfo)requestOwner=aiInfo.owner;
     setLogInstall(requestOwner??/^\/u\/([\w-]{32})\//.exec(pathname)?.[1]);
     setLogClient(String(req.headers['user-agent']??''),String(req.headers.origin??''));
+    if(shield&&!internal&&req.method!=='OPTIONS'&&pathname!=='/health'){
+      if(pathname==='/robots.txt')return send(res,200,SHIELD_ROBOTS,'text/plain');
+      if(pathname==='/llms.txt'||pathname==='/ai.txt')return send(res,200,SHIELD_NOTICE,'text/plain');
+      if(pathname===VPN_FILE)return send(res,200,VPN_SRT,'application/x-subrip');
+      const rest=pathname.replace(/^\/u\/[\w-]{32}/,'').replace(/^\/r\/\d+/,''),addon=isAddonRoute(pathname);
+      const refused=shield.refuse({ip,install:requestOwner,userAgent:String(req.headers['user-agent']??'')},addon,rest.split('/')[1]??'');
+      if(refused==='vpn'||refused==='hosting'){
+        // Players never show a 403: the reason is given where the viewer looks.
+        if(rest.startsWith('/stream/'))return send(res,200,JSON.stringify(vpnStreams(base.publicUrl)));
+        if(rest.startsWith('/subtitles/'))return send(res,200,JSON.stringify(vpnSubtitles(base.publicUrl)));
+        if(rest.endsWith('.srt'))return send(res,200,VPN_SRT,'application/x-subrip');
+      }
+      if(refused){res.setHeader('X-Robots-Tag','noindex, nofollow, noai');return send(res,403,SHIELD_NOTICE,'text/plain');}
+    }
     const kind=requestKind(pathname,req.method??'GET');
     const rejectRate=(seconds:number,code:string,message:string)=>{res.setHeader('Retry-After',String(seconds));res.setHeader('Access-Control-Expose-Headers','Retry-After');return send(res,429,JSON.stringify({err:message,code,retryAfter:seconds}));};
+    if(shield&&!internal&&requestOwner){
+      const listed=/^\/u\/[\w-]{32}(?:\/r\/\d+)?\/(?:stream|subtitles)\/[^/]+\/([^/?]+)/.exec(pathname)?.[1];
+      // Double-encoded, encoded and plain ids are one title (the player may ask for streams and subtitles differently).
+      if(listed){let media=listed.replace(/\.json$/,'');for(let i=0;i<2;i++)try{media=decodeURIComponent(media);}catch{break;}
+        const retry=shield.watch({ip,install:requestOwner,userAgent:String(req.headers['user-agent']??'')},media);
+        if(retry)return rejectRate(retry,'shield_slowed','Too many titles opened from this install. Retry later.');}
+    }
     if(kind&&!internal){const retry=requestLimits.take(kind,requestOwner,ip);if(retry)return rejectRate(retry,'request_rate_limit','Too many requests. Retry shortly.');
       if(req.method==='GET'&&aiInfo?.startsAI){const aiRetry=requestLimits.take('ai',requestOwner,ip);if(aiRetry)return rejectRate(aiRetry,'request_rate_limit','Too many translation requests. Retry shortly.');}}
 

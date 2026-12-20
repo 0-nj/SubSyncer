@@ -19,6 +19,7 @@ Every variable SubSyncer reads, with its default. Most are tuning knobs with sen
 | `TRUSTED_UPSTREAM_HOSTS` | — | Your own subtitle hosts that may sit on private addresses (ports 80/443 only). |
 | `SHIFT_SIGNING_KEY` | generated, saved | Signs repaired-subtitle links. |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | — | Sign-in for `/admin` (password 6+ characters; longer is safer on a public server). An `auth.json` in the admin state directory takes precedence. |
+| `SHIELD_DIR` | off | Bot protection for a public server: a folder with `rules.json` (`ips`, `installs`, `agents`, `allow`, `allowInstalls`, `relays`; `vpn`, `hosting`, `scripts`, `suspects`: `true`, `false` or `"log"`) and `nets.json` (`vpn` and `hosting` address ranges). Scripts, AI crawlers, VPN and hosting addresses are refused on the addon routes, and an install opening over 60 titles an hour is slowed. Refusals are kept in `suspects.json` (addresses, 30 days). |
 | `KOFI_URL` / `SOCIAL_X_URL` | — | Optional `https://ko-fi.com/…` link in the header and `https://x.com/…` link in the footer. |
 | `HEADER_ADMIN_LINK` | on when `KOFI_URL` is unset | A person icon in the header that opens the admin login (`/admin/login`). `true` always shows it, `false` hides it. |
 | `OWNER_NAME` / `OWNER_AVATAR_FILE` | — | Optional name and picture (`.webp`, `.png`, `.jpg` path) on the footer's admin link. |
