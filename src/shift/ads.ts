@@ -68,6 +68,19 @@ const SITE_AD_LINES = [
   /^please\s+rate\s+this\s+subtitle\s+at\b/i,
   /^watch\s+online\s+movies\s+and\s+series\s+for\s+free\b/i,
   ...SITE_LINES_20261204(),
+  // Left in stored files (replay of 4,026 files, 2026-12-20): download sites, spaced banners, rip groups' pages.
+  /\b(?:moviesmod\.[a-z]{2,5}|msmoviesbd\.com|bird-hd\.info|upasirasi\.com|sharepirate\.com|napiprojekt\.pl|napisy\.info|y2flix\.\w+)\b/i,
+  /\bo\s+p\s+e\s+n\s+s\s+u\s+b\s+t\s+i\s+t\s+l\s+e\s+s\b/i,
+  /\bsubscene\b/i,
+  /^captions?\s+by\s+vitac\b/i,
+  // "Visit bird-hd.info for more 720p Movies", "Official Movie downloading site: x.com": a site that offers films.
+  /(?:visit|acesse|check\s+out|download|apoie|support)\b.{0,40}\b[\w-]+\.(?:com|net|org|info|lol|plus|cc|to|me|in|xyz|site|bz|mx)\b.{0,60}\b(?:movies?|series|films?|flicks?|subs|subtitles|torrents?|\d{3,4}p|encoded)\b/i,
+  /\b(?:movies?|films?)\s+(?:downloading|download)\s+site\s*[:：]?\s*[\w-]+\.[a-z]{2,5}\b/i,
+  // Arabic forum pages: "لا تنس زيارة قسمنا في منتديات سهم الغرام", a lone ": زورونا في"
+  /(?:زيار[ةه]|زورونا).{0,30}(?:قسمنا|موقعنا|منتدانا|منتديات|صفحتنا|قناتنا)/,
+  /^[:：]?\s*زورونا\s*(?:في|على)?\s*[:：]?$/,
+  // A betting brand alone on its line ("1XBET!" in the middle of a film)
+  /^[\s!.*~-]*(?:1\s?x\s?bet|melbet|mostbet|betwinner|linebet|22bet|parimatch)[\s!.*~-]*$/i,
 ];
 /** Credit lines no character says, removed wherever they are (seen mid-file in 2,413 cached Arabic files, 2026-10-31):
  *  rip/sync/quote credits, team pages, handles, rights notices and decorated sign-offs. Text after plainText(). */
@@ -387,7 +400,9 @@ function CREDIT_LINES_20261116():RegExp[] {
     /^العنوان\s+الفرعي\s+(?:هو\s+ترجم[ةه]|(?:ال)?مزامن[ةه])/,
     /^ترجمات\s+(?:بواسطة\s+\S|من\s+شرك[ةه])|^[*\s]*ترجمات\s+بواسطة\s+\S/,
     /^(?:طبعت\s+)?(?:ال)?ترجم[ةه]\s+(?:في\s+)?استو?د[يو]|^تمت\s+(?:ال)?ترجم[ةه]\s+في\s+استو?ديو/,
-    /^(?:"?(?:ال)?مترجم\s*[:：]\s*\S|مترجم\s+(?:ال)?(?:فيلم|مسلسل|حلق[ةه])\s+\S)|^[\w.@ -]+[:：]\s*مترجم$/,
+    // "المترجم: name", not a speaker label ("المترجم: اه ،", an interpreter in the film) or a translator's note
+    // ("المترجم: (ريكو) تعني قضايا الجريمة المنظمة"): a name of up to four words, no sentence or bracket (prod 2026-12-20).
+    new RegExp(String.raw`^"?(?:ال)?مترجم\s*[:：]\s*(?!${ARABIC_STOP}|(?:اه|اوه|ايه|امم?|هاه|حسنا|نعم|كلا|لا|انه|انها)(?:\s|$|[،,.!?؟…]))[^\s.،,?!؟…()]+(?:\s+[^\s.،,?!؟…()]+){0,3}\s*["”»]?$|^مترجم\s+(?:ال)?(?:فيلم|مسلسل|حلق[ةه])\s+\S|^[\w.@ -]+[:：]\s*مترجم$`),
     /^قام\s+ب(?:ترجم[ةه]|سحب)\s+(?:هذا\s+(?:ال)?(?:فيلم|مسلسل)|(?:ال)?ترجم[ةه])$|^سحب\s+(?:ال)?ترجم[ةه]\s+[A-Za-z0-9_.@-]+$/,
     /^تمت?\s+تعديل\s+(?:ال)?ترجم[ةه]\s+(?:بوسط[ةه]|بواسط[ةه])|^تم\s+تعديل\s+(?:ال)?ترجم[ةه]\s+لتتناسب|^تم\s+تحسين\s+توقيت\s+هذه\s+(?:ال)?ترجم|^تم\s+استخراج\s+و\s*تعديل\s+(?:ال)?ترجم/,
     /تمت\s+(?:ال)?ترجم[ةه]\s+من\s+طرف|^\(?\s*تمت\s+(?:ال)?ترجم[ةه]\s+بواسط[ةه]/,
@@ -450,10 +465,13 @@ function CREDIT_LINES_20261113():RegExp[] {
  *  signatures written name-first ("Mr-Tea :سحب وتعيدل"), role lists ("ترجمة، توقيت، تدقيق، مراجعة: iTesla"),
  *  sign-offs, social pages, spaced links and machine-translated credits. Text is plainText() (no diacritics/tatweel). */
 const LEAD=String.raw`^[\s:：.،,"“«(\[*~=|-]*`;
-const ROLE=String.raw`(?:ال)?(?:ترجم[ةه]|تعديل|تعيدل|توقيت|تدقيق|مراجع[ةه]|تنقيح|استخراج|سحب|ضبط|مزامن[ةه]|تحرير|تنسيق|توفير)`;
+const ROLE=String.raw`(?:ال)?(?:ترجم[ةه]|تعريب|تعديل|تعيدل|توقيت|تدقيق|مراجع[ةه]|تنقيح|استخراج|سحب|ضبط|مزامن[ةه]|تحرير|تنسيق|توفير)`;
 const ROLE_TAIL=String.raw`(?:\s+(?:ال)?(?:خام|ترجم[ةه]|توقيت|وقت|اصلي[ةه]|لغوي[ةه]|نهائي[ةه]|شار[ةه]|بداي[ةه]|نهاي[ةه]|للنسخ[ةه]|سلسل[ةه]|مستخرج[ةه]))*`;
 const ROLES=String.raw`(?:تمت?\s+)?${ROLE}${ROLE_TAIL}(?:\s*(?:[،,]|و)\s*${ROLE}${ROLE_TAIL})*`;
-const EDGE_LINES_20261202:RegExp[]=[
+/** One everyday verbal noun with nothing after it is speech ("تمّ الضبط" = "Set." in Interstellar's last minutes, prod
+ *  2026-12-20): as a credit it has a colon, a second job, "التوقيت" after it or a name. */
+const BARE_JOB_WORD=/^(?:تمت?\s+)?(?:ال)?(?:ضبط|سحب|تحرير|تنسيق|استخراج|توفير|تعديل|تدقيق|مراجع[ةه]|تنقيح)\.?$/;
+const EDGE_LINES_20261202:Array<{test(text:string):boolean}>=[
   // a Latin signature, then the work it did: "Mr-Tea سحب", "ilovetv :ترجمة وتنقيح", "b r k a n :تدقيق", "\"B-KING\" تم تعديل الوقت"
   new RegExp(String.raw`${LEAD}(?:[A-Za-z](?:\s[A-Za-z]){2,11}|[A-Za-z0-9][\w.!$@/'-]*(?:\s+[A-Za-z0-9][\w.!$@/'-]*){0,3})["”»]?\s*[:：/|.]*\s*(?:تم\s+)?${ROLE}(?=\s|$|[:：،,/.]|و)(?![^\n]*[?؟!]$)`),
   // the work, then a name after a mark: "ترجمة، توقيت، تدقيق، مراجعة: iTesla", "ضبط التوقيت/ Alsharif", "ترجمه :: فهم", ": تعديل وتوقيت \N|| X ||"
@@ -461,7 +479,7 @@ const EDGE_LINES_20261202:RegExp[]=[
   // the work, then a Latin or @ name (maybe after an Arabic one): "تعديل الترجمة Zery3a", "ترجمة شريف @sharifUTD", "(ترجمة (سائد smcopra"
   new RegExp(String.raw`${LEAD}${ROLES}(?:\s+[("“«]?[ء-ي]+[)"”»]?){0,3}\s+[("“«]?[A-Za-z@][\w.@!$'-]*(?![^\n]*[?؟!]$)`),
   // only the work: ":تعديل", "مراجعة لغوية وضبط التوقيت", "تعديل توقيت ترجمة شبيه توم كروز الثاني" (two roles in a row)
-  new RegExp(String.raw`${LEAD}${ROLES}[\s:：.]*$`),
+  ((only:RegExp)=>({test:(text:string)=>only.test(text)&&!BARE_JOB_WORD.test(text.trim())}))(new RegExp(String.raw`${LEAD}${ROLES}[\s:：.]*$`)),
   new RegExp(String.raw`${LEAD}(?:تمت?\s+)?${ROLE}\s+(?:و\s*)?${ROLE}\s+(?:و\s*)?${ROLE}(?=\s|$)`),
   /ترجم[ةه]\s*\\N/,
   // sign-offs and notes from the translator
@@ -507,6 +525,36 @@ const EDGE_LINES_20261202:RegExp[]=[
   /فيس\s*بوك\s*\.\s*كوم/,
   /^by\s*[:：]\s*@\w+|^(?:twitter|instagram|facebook|telegram)\b.{0,10}@\w+|^(?:twitter|instagram|facebook|telegram)$|\b(?:twitt?er|ansta|insta|instagram)\s*[:：]\s*@?\w{3,}/i,
 ];
+/** Credits that stayed at the edges of stored files (replay of 4,026 files, 2026-12-20). Text after plainText(). */
+const EDGE_LINES_20261220:RegExp[]=[
+  // a heading alone, colon first in right-to-left files: ":مترجم" over "PHoeniX"
+  /^[:：]?\s*(?:ال)?مترجم(?:ين|ون|ان)?\s*[:：]?$/,
+  // "ترجمةاحمد سلام": the name glued to the word (no Arabic word starts with ة)
+  /^ترجم[ةه](?=[ء-ي])[ء-ي]+(?:\s+[ء-ي.]+){0,3}$/,
+  // "إعادة-مزامنة & تحرير" and the letters of its typewriter animation ("إعادة-مزامنة & تح")
+  /^اعاد[ةه][\s-]+(?:ال)?مزامن[ةه](?:\s*[&و]\s*\S*)?$/,
+  // machine-translated rip credits: "تمت مزامنته وتمزيقه بواسطة bozxphd", "ترجمات من قبل X", "ترجم من قبل - X"
+  /^تمت?\s+(?:مزامنت|تمزيق|تصحيح|ترجمت|تعديل|سحب|رفع|استخراج|ترميز|تشفير)(?:ه|ها)?(?:\s+و\s*\S+)?\s+بواسط[ةه]\s+\S/,
+  /^ترجم(?:ات|ت|ها)?\s+من\s+قبل\s*[-–:：]?\s*\S/,
+  // "سحب الترجمة د. محمد حباله", "تعديل الترجمة - حيدر مدلول", "(تعديل توقيت لترجمة شبيه توم كروز الثاني)"
+  /^\(?(?:سحب|تعديل|توقيت|تدقيق)\s+(?:ال)?ترجم[ةه]\s*(?:[-–:：]\s*)?(?:د\.\s*)?[ء-يA-Za-z][\p{L}.]*(?:\s+[\p{L}.]+){0,3}\)?$/u,
+  /^\(?(?:تعديل|ضبط)\s+(?:ال)?توقيت\s+ل(?:ل)?ترجم[ةه]\s/,
+  // a team or name around it: "█ Seraj_Alomari ∞ ترجمة وتعديل م.حسين هليبص█"
+  // ...but not a sentence ("ترجمة و تعديل هذا الكتاب يستغرق وقتًا.")
+  new RegExp(String.raw`(?:^|\s)ترجم[ةه]\s+و\s*(?:تعديل|تدقيق|مراجع[ةه]|تعريب)\s+(?!${ARABIC_STOP}|هذا|هذه|هذي)\S(?![^\n]*[.?!؟…]$)`),
+  // translator's notes and sign-offs
+  /^هذه\s+(?:هي\s+)?ترجمت[يى]\s/,
+  /(?:تنال|تحوز|نالت)\s+(?:على\s+)?اعجابكم/,
+  /^ترجم[ةه]\s+(?:عامي[ةه]|عاميه|فصحى|فصيح[ةه]|خليجي[ةه]|مصري[ةه])(?:\s|$|[،,.])/,
+  /اعذروني\s+على\s+(?:ال)?اخطاء/,
+  /(?:الى\s+اللقاء|نلقاكم|نراكم)\s+(?:في|فى)\s+ترجمات?\s/,
+  /ان\s+تكون\s+(?:ال)?ترجم[ةه]\s+(?:قد\s+)?(?:مناسب|نالت|اعجبت)/,
+  /من\s+ترجم[ةه]\s*[:：]\s*\S/,
+  // "Sync by" / "English Subtitles by" over the name, "Improved Captions by X", "Fixed & Synced by X. Enjoy The Flick"
+  /^(?:\p{L}+\s+)?(?:sync|synced|subtitles?|captions?|captioning)(?:\s+sync)?\s+by\s*[:：]?$/iu,
+  /^(?:improved\s+)?(?:captions?|subtitles?)\s+(?:sync\s+|resync\s+)?by\s*[:：]?\s*(?!(?:default|the|a|an|me|you|us|him|her|them)\b)\S+(?:\s+\S+)?$/i,
+  /^(?:fixed|synced|ripped|corrected|encoded)\s*(?:&|and)\s*(?:fixed|synced|ripped|corrected|encoded)\s+by\s+\S+/i,
+];
 /** Inside the credit windows only: line shapes that are credits there but could be speech or screen text mid-film. */
 const EDGE_CREDIT_LINES = [
   /^[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|tv|me|cc|info|co)\/?$/i,
@@ -534,6 +582,7 @@ const EDGE_CREDIT_LINES = [
   // (first and last cues of shared files, prod 2026-12-18).
   /^(?=.{0,60}$)[^:：.?!؟\n]{2,40}?\s*[:：]\s*(?:ال)?ترجم[ةه](?:\s*و\s*(?:ال)?(?:تدقيق|تعديل|مراجع[ةه]|توقيت))?$/,
   ...EDGE_LINES_20261202,
+  ...EDGE_LINES_20261220,
   // "::. Persian translation: Morteza Raki .::", "English subtitles by: X" (prod 2026-12-18): a language, then the credit.
   /^[\s:：.=~*|-]*\p{L}+\s+(?:translation|subtitles?|subtitled|translated)(?:\s+by)?\s*[:：]\s*[^\s.:：][^.?!؟]{0,40}?[\s:：.=~*|-]*$/iu,
   new RegExp(String.raw`^(?:${FOREIGN_CREDIT_WORD}|${FOREIGN_CREDIT_VERB})(?:\s+${FOREIGN_BY})?$`,'iu'),
@@ -579,7 +628,7 @@ const CREDIT_HINT=/ترجم|توقيت|تعديل|مزامن|تزامن|تدقي
 const CREDIT_PATTERNS: RegExp[] = [
   SOCIAL_CREDIT,
   TIMING_CREDIT,
-  /\bsync(?:ed|hroni[sz]ed)?\s+(and\s+)?correct(ed|ions)?\s+by\b/i,
+  /\bsync(?:ed|hroni[sz]ed)?\s*[,&]?\s+(and\s+)?correct(ed|ions)?\s+by\b/i,
   RELEASE_TIMING_CREDIT,
   // Observed bare-name translator signature; avoid treating arbitrary Arabic dialogue as a credit.
   /^ترجمة\s+عنان\s+خضر[.!]?$/,
@@ -591,7 +640,7 @@ const CREDIT_PATTERNS: RegExp[] = [
   new RegExp(String.raw`^(?![^\n]*[.?!؟…]\s*(?:\n|$))(?:${anyCase('ripped')}|${anyCase('downloaded')})[ \t]+(?:${anyCase('from')}|${anyCase('by')})\b(?![ \t]*${LATIN_STOP})`),
   new RegExp(String.raw`^(?:${anyCase('taken')}|${anyCase('copied')})[ \t]+${anyCase('from')}[ \t]+[^\s.]*(?:www\.|\.(?:com|net|org|tv|me|cc|info|co)\b)`),
   /^(?:please\s+)?support\s+(?:this\s+(?:subtitle|translation)|the\s+translator|our\s+subtitles)\b/i,
-  /^(?:ترجمة(?:\s*و\s*(?:تعديل|تدقيق|مراجعة|تنسيق|توقيت))?|ترجم(?:ة|ها)|تمت\s+الترجمة|اعداد\s+وترجمة)(?:\s*[:：|\-=*×]|[ \t]*\r?\n|\s*$|\s+(?:د\.|الدكتور|بواسطة|من\s+قبل))/i,
+  /^(?:ترجمة(?:\s*و\s*(?:تعديل|تدقيق|مراجعة|تنسيق|توقيت|تعريب))?|ترجم(?:ة|ها)|تمت\s+الترجمة|اعداد\s+وترجمة)(?:\s*[:：|\-=*×]|[ \t]*\r?\n|\s*$|\s+(?:د\.|الدكتور|بواسطة|من\s+قبل))/i,
   /^(?:مسحوب[هة]?|منقول[هة]?|مأخوذ[هة]?)\s+من\s+قبل(?:\s|$|[:：])/i,
   // Official end credits (Netflix/OSN): a quoted or bare translator name, the quality supervisor.
   /^["“«]?ترجمة\s*[:：]?\s*["“«][^"”»\n]{2,40}["”»]?\s*$/,
@@ -631,6 +680,8 @@ function decodeEntities(text: string): string {
     return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
   });
 }
+/** The second byte of a UTF-8 "é" read as cp1252/cp1250/cp1256 ("Ã©", "Ă©", "أ©"). "louis_cypher©" is a real sign. */
+const MOJIBAKE_COPYRIGHT=/(?<=[ÃĂأ])©/gu;
 function plainText(text: string): string {
   // An ASS line break left in an SRT line ("{\c}\N{\c&HC48338&}@wahab_94") hid the handle from every rule: one at the
   // start of a line is dropped (later ones stay, some rules read them).
@@ -638,13 +689,15 @@ function plainText(text: string): string {
     // Arabic providers prefix credits with bidi controls (Relay uses U+202B).
     // Ignore them for detection only; retained dialogue keeps its original text.
     .replace(/[\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, '')
+    // A mis-decoded é ("inquiأ©tez", "JonBenĂ©t": prod 2026-12-20) is not a copyright sign.
+    .replace(MOJIBAKE_COPYRIGHT, '')
     .replace(/[\u064b-\u065f\u0670\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/[ \t]+/g, ' ')
     // Ignore #/| heading marks at line edges (e.g. "# ترجمة #") when identifying a credit line.
     .replace(/^[ \t#|]+|[ \t#|]+$/gm, '').replace(/^[#|\s]+|[#|\s]+$/g, '').trim();
 }
 /** A cue that reads as a credit and carries a signature (|| @ © # coloured font, بواسطة). */
 function signedCard(text: string): boolean {
-  return (CREDIT_SIGNATURE.test(text) || CREDIT_SIGNATURE_WORDS.test(plainText(text))) && looksLikeCredit(text);
+  return (CREDIT_SIGNATURE.test(text.replace(MOJIBAKE_COPYRIGHT, '')) || CREDIT_SIGNATURE_WORDS.test(plainText(text))) && looksLikeCredit(text);
 }
 /** A line that can only be a name on a credit card: short, no dialogue dash, no question or sentence ending. */
 function cardName(line: string): boolean {
@@ -749,7 +802,7 @@ function headingName(plain:string):boolean {
   return plain.length>0&&plain.length<=40&&plain.split(/\s+/).length<=4&&!/[.?!؟…،,"()[\]]|^[-–—]/.test(plain)&&/\p{L}.*\p{L}/u.test(plain)&&!SPEECH_WORD.test(plain);
 }
 /** A line that is one everyday word or two: dialogue, never the name on a card. Text after plainText(). */
-const SPEECH_WORDS=new RegExp(String.raw`^(?:معا|نعم|اجل|كلا|حسنا|شكرا|مرحبا|اهلا|هيا|ماذا|لماذا|اين|متى|كيف|انتظر|انتظري|توقف|توقفي|تعال|تعالي|اذهب|اذهبي|اسرع|ابي|امي|ربما|هنا|هناك|ايضا|ابدا|دائما|طبعا|بالتاكيد|اسف|اسفة|سيدي|يا\s+\S+|yes|no|nope|yeah|okay|ok|hey|hi|hello|bye|what|why|where|when|how|who|wait|stop|come|go|run|thanks|please|together|now|here|there|sorry|right|sure|well|oh|ah|wow|dad|mom|sir)[!.?]?$`,'i');
+const SPEECH_WORDS=new RegExp(String.raw`^(?:معا|نعم|اجل|كلا|حسنا|شكرا|مرحبا|اهلا|هيا|ماذا|لماذا|اين|متى|كيف|انتظر|انتظري|توقف|توقفي|تعال|تعالي|اذهب|اذهبي|اسرع|ابي|امي|ربما|هنا|هناك|ايضا|ابدا|دائما|طبعا|بالتاكيد|اسف|اسفة|سيدي|يا\s+\S+|باشه|بله|اره|نه|مرسی|ممنون|چی|کجا|yes|no|nope|yeah|okay|ok|hey|hi|hello|bye|what|why|where|when|how|who|wait|stop|come|go|run|thanks|please|together|now|here|there|sorry|right|sure|well|oh|ah|wow|dad|mom|sir)[!.?]?$`,'i');
 const ARABIC_STOP_LINE=new RegExp('^'+ARABIC_STOP+'$');
 const SPEECH_WORD={test:(plain:string)=>SPEECH_WORDS.test(plain)||ARABIC_STOP_LINE.test(plain)};
 /** A name card waits this long at most after its heading cue. */
@@ -802,6 +855,16 @@ function mainScript(text:string):string|undefined {
 interface ScoreContext {edge:boolean;script?:string;card?:boolean}
 /** A release group's name ("Zorblax Team", "X Fansubs", "فريق X"): with an AI flag at the edge, enough to go. */
 const TEAM_WORD=/\b(?:team|fansubs?|subs|group|crew|studios?|presents?)\b|فريق/i;
+/** Speech words inside a line: an Arabic particle or pronoun, or an English pronoun or verb form. */
+const ARABIC_STOP_IN=new RegExp(String.raw`(?:^|\s)${ARABIC_STOP}`);
+const LATIN_SPEECH_IN=/\b(?:i|i'm|i'll|you|you're|we|we're|they|he|she|it's|don't|can't|won't|let's|what|how|why)\b/i;
+/** A line learned from many titles that is still speech: no sign of a credit or ad in it, and a speech word, a comma
+ *  between words or one everyday word ("ما زلت منقلب على ظهري", "خلامع، انا بغاية اللمعانس", "باشه": learned from one
+ *  song or show and removed at the edges of other files, prod 2026-12-20). */
+function learnedSpeech(plain:string):boolean {
+  if(SCORE_LINK.test(plain)||/[@#©|_\d]/.test(plain)||CREDIT_HINT.test(plain)||TEAM_WORD.test(plain))return false;
+  return SPEECH_WORD.test(plain)||ARABIC_STOP_IN.test(plain)||LATIN_SPEECH_IN.test(plain)||/\p{L}[،,]\s*\p{L}/u.test(plain);
+}
 export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:string[];learned:boolean} {
   const plain=plainText(line),reasons:string[]=[];let score=0;
   if(!plain)return {score:0,reasons,learned:false};
@@ -824,7 +887,7 @@ export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:stri
   // "Now!"; prod 2026-12-05: learned or flagged once by an AI translator, then removed at the edges of every file).
   // Right-to-left lines can carry their full stop at the start.
   const bareSpeech=words<=6&&/^[-–—\s]*[.!?؟…]|[.!?؟…]\s*["'”»]?\s*$/.test(plain)&&!SCORE_LINK.test(plain)&&!/[@#©|\d]/.test(plain)&&!CREDIT_HINT.test(plain);
-  const learned=!bareSpeech&&adMemory().learned(line);if(learned)add(2,'learned');
+  const learned=!bareSpeech&&!learnedSpeech(plain)&&adMemory().learned(line);if(learned)add(2,'learned');
   // An AI translator answered this line as an ad before: as strong as learned, still needs one more sign alone.
   if(!bareSpeech&&adMemory().aiFlagged(line))add(2,'ai');
   if(ctx.edge)add(1,'edge');
@@ -840,11 +903,34 @@ export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:stri
   if(!ctx.edge&&score>=SCORE_REMOVE&&reasons.every(r=>r==='learned'||r==='script')&&!/[@#©|_\d]/.test(plain))score=SCORE_SUSPECT;
   // An AI translator's "ad" answer in one file is not proof for a title or sign in another ("THE WARM-UP IS OVER",
   // "Job Quest", "Previously", "CREDITS" at the edges, prod 2026-12-18): with no credit word or sign it needs one more.
-  if(score>=SCORE_REMOVE&&!ctx.card&&reasons.includes('ai')&&reasons.every(r=>r==='ai'||r==='edge'||r==='script')&&!/[@#©|_\d]/.test(plain)&&!CREDIT_HINT.test(plain)&&!TEAM_WORD.test(plain))score=SCORE_SUSPECT;
+  if(score>=SCORE_REMOVE&&!ctx.card&&reasons.includes('ai')&&reasons.every(r=>r==='ai'||r==='edge'||r==='script')&&!/[@#©|_]/.test(plain)&&!CREDIT_HINT.test(plain)&&!TEAM_WORD.test(plain))score=SCORE_SUSPECT;
   if(/[?؟]\s*$/.test(plain))add(-1,'question');
   if(words>=10)add(-1,'long');
   if(spoken)add(-1,'sentence');
   return {score,reasons,learned};
+}
+/** How far into a file a translator's card (heading and names only) still goes: anime openings end by 4-5 minutes. */
+const EARLY_CARD_SECONDS=600;
+/** "ترجمة :", ":ترجمة", "ترجمة وتدقيق", "الترجمة والتعديل للعربية", "ترجمة فريق كلكامش". Text after plainText(). */
+const TRANSLATION_HEADING=/^[:：]?\s*(?:ال)?ترجم[ةه](?:\s*و\s*(?:ال)?(?:تعديل|تدقيق|مراجع[ةه]|تعريب|توقيت))?(?:\s+(?:لل|ال)?عربي[ةه])?\s*[:：]?$|^(?:ال)?ترجم[ةه]\s+فريق\s+[\p{L}\d_.-]+$/u;
+/** A name written before a right-to-left heading: "@N_Almoammar و neutral 84 :ترجمة". */
+const RTL_NAME_TRANSLATION=/^(?=.{0,60}$)[^:：.?!؟\n]{2,40}?\s*[:：]\s*(?:ال)?ترجم[ةه](?:\s*و\s*(?:ال)?(?:تدقيق|تعديل|مراجع[ةه]|توقيت))?$/;
+/** The names on such a card: one name, a quoted or decorated one, or a list ("( حسن اعرجي ! اكرم ناصر )"). */
+function earlyCardName(plain:string):boolean {
+  // "هذه ترجمة سيئة" under "ترجمة" is a reply, not a name.
+  if(ARABIC_STOP_IN.test(plain)||CREDIT_HINT.test(plain.replace(/[:：]/g,'')))return false;
+  if(headingName(plain)||quotedName(plain)||DECORATED_NAME.test(plain))return true;
+  const list=plain.replace(/[()]/g,' ').replace(/\s*!\s*/g,', ').trim();
+  return list.length>0&&!SPEECH_WORD.test(list)&&!ARABIC_STOP_IN.test(list)&&foreignNames(list);
+}
+/** A sentence, then a link or handle at the end of the same line: the sentence without it, else the line as it is.
+ *  The sentence must end like one and carry no credit word (prod 2026-12-19: the whole line went, speech and all). */
+const LINK_TAIL=/^(.*?\S)\s+((?:https?:\/\/|www\.|t\.me\/|@)[^\s<>]+)\s*((?:<\/[^<>]+>)*)\s*$/i;
+function speechBeforeLink(line:string):string {
+  const m=LINK_TAIL.exec(line);if(!m)return line;
+  const head=plainText(m[1]!);
+  if(head.split(/\s+/).length<2||!/[.!?؟…]["'”»]?$|^[.!?؟…]/.test(head)||CREDIT_HINT.test(head.replace(/[:：]/g,''))||SCORE_LINK.test(head)||looksLikeCredit(m[1]!))return line;
+  return m[1]!+m[3]!;
 }
 /** learn: the media id of a provider download; its lines then teach ad-memory.ts which lines repeat across titles. */
 export function stripAds(content: string, options: { removeCredits?: boolean; partial?: boolean; learn?: string } = {}): { content: string; removed: number } {
@@ -895,7 +981,12 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
     }
     const hasSocialCredit=creditEdge&&credits&&b.text.split('\n').some(line=>SOCIAL_CREDIT.test(plainText(line).replace(/^[-–—]\s*/,'')));
     let anywhereCredit=false,dropped=0,headingDropped=false,foreignHeading=false;
-    let lines=b.text.split('\n').filter(line=>{
+    // A sentence with a link or handle glued after it keeps the sentence ("يا لقلبي الرقيق هذا. t.me/TurkiiSub").
+    let lines=b.text.split('\n').map(line=>{
+      const kept=credits?speechBeforeLink(line):line;
+      if(kept!==line)log(line.slice(kept.replace(/(?:<\/[^<>]+>)+$/,'').length),'link_tail');
+      return kept;
+    }).filter(line=>{
       const plain=plainText(line);
       // The names under a label in another language ("Legenda:" / "The_Tozz | Lola"), anywhere in the file.
       if(foreignHeading){
@@ -936,6 +1027,17 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
       lines=[];
      }
     }
+    // A translator's card a few minutes in, after an opening song or a long cold open ("ترجمة : / Tamodo_Egypt" at
+    // 4:00, "الترجمة والتعديل للعربية / ADNAN SH.BEDFORD" at 2:51): a translation heading and names only.
+    if(credits&&!creditEdge&&start<=EARLY_CARD_SECONDS){
+      const shown=lines.filter(line=>plainText(line)),plains=shown.map(line=>plainText(line));
+      if(shown.length&&shown.length<=3){
+        const heads=plains.filter(p=>TRANSLATION_HEADING.test(p)).length;
+        const signedName=shown.length===1&&RTL_NAME_TRANSLATION.test(plains[0]!)&&/[A-Za-z@]/.test(plains[0]!);
+        const card=heads>0&&plains.every(p=>TRANSLATION_HEADING.test(p)||earlyCardName(p))&&(heads<plains.length||plains.some(p=>/[:：]/.test(p)));
+        if(signedName||card){log(lines.join('\n'),'early_card');lines=[];}
+      }
+    }
     if(creditEdge&&credits){
       const linesBefore=lines.length;
       const timingCredit=lines.some(line=>TIMING_CREDIT.test(plainText(line)));
@@ -961,7 +1063,7 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
         const plain=plainText(line).replace(/^[-–—]\s*/,'');
         if(heading){heading=false;if(plain&&plain.length<=40&&plain.split(/\s+/).length<=4&&!/[.?!؟…،,]/.test(plain)&&!SPEECH_WORD.test(plain)&&!soundTag(line))return false;}
         if(plain&&(EDGE_CREDIT_LINES.some(pattern=>pattern.test(plain))||looksLikeCredit(line))){
-          heading=/[:：]$|^[:：]/.test(plain)||/^(?:تمت\s+)?(?:ال)?ترجم[ةه](?:\s*و\s*\S+)*$/.test(plain)||/^(?:ripped|synced?|translated|subtitles?)\s+(?:(?:and|&)\s+\w+\s+)?by\s*[:：]?$/i.test(plain);
+          heading=/[:：]$|^[:：]|\sby$/i.test(plain)||/^(?:تمت\s+)?(?:ال)?ترجم[ةه](?:\s*و\s*\S+)*$/.test(plain)||/^(?:ripped|synced?|translated|subtitles?)\s+(?:(?:and|&)\s+\w+\s+)?by\s*[:：]?$/i.test(plain);
           return false;
         }
         return true;
