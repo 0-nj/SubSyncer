@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {fitSpeechSteps} from '../src/verify/speech-timing.js';
 import {retimeTimeline} from '../src/verify/line-retime.js';
 import {loadConfig} from '../src/config.js';
-import {VideoTimingService,trackFixes,applyTrackFixes,type VideoTimingReference} from '../src/video-sync/service.js';
+import {VideoTimingService,trackDecided,trackFixes,applyTrackFixes,type VideoTimingReference} from '../src/video-sync/service.js';
 import {videoHash,type VideoReader} from '../src/video-sync/range.js';
 
 // The Rainmaker S01E10 voices and subtitles (see speech-steps.test.ts).
@@ -62,6 +62,36 @@ describe('track check in the timing service',()=>{
   // After a restart the check is still there.
   const restarted=service(synced.map(t=>t+2.4),listen,join(state,'off'));
   expect((await restarted.reference(config(),hint,'series','tt1:1:10'))?.voiceChecked).toBe('fixed');
+ });
+ // The voices split as the two reads hear them: too few windows to place anything, then the rest.
+ const part=(from:number,to?:number)=>{const windows=all.windows.slice(from,to);return {windows,onsets:all.onsets.filter((o:number)=>windows.some(([a,b]:number[])=>o>=a!&&o<=b!)),duration:all.duration};};
+ it('reads the extra windows once when the short read cannot place the track',async()=>{
+  // Sounds at a steady beat: they fit no line better than another.
+  const thin={...part(0,3),onsets:part(0,3).windows.flatMap(([a]:number[])=>Array.from({length:6},(_,i)=>a!+1+i*2.7))};
+  expect(trackDecided(reference(synced.map(t=>t+2.4)),thin)).toBe(false);
+  const listen=vi.fn().mockResolvedValueOnce(thin).mockResolvedValueOnce(part(3)),s=service(synced.map(t=>t+2.4),listen,join(state,'more'));
+  const before=(await s.reference(config(),hint,'series','tt1:1:13'))!;
+  expect(s.checkTrack(config(),hint,'series','tt1:1:13')).toBe(true);
+  await vi.waitFor(async()=>expect((await s.reference(config(),hint,'series','tt1:1:13'))?.voiceChecked).toBe('fixed'));
+  expect(listen).toHaveBeenCalledTimes(2);
+  expect(listen.mock.calls[1]![4].points).toHaveLength(12);
+  expect((await s.reference(config(),hint,'series','tt1:1:13'))!.timeline[0]!-before.timeline[0]!).toBeCloseTo(-2.4,0);
+ });
+ it('reads the extra windows when the short read heard too little to report',async()=>{
+  const listen=vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(all),s=service(synced.map(t=>t+2.4),listen,join(state,'silent'));
+  await s.reference(config(),hint,'series','tt1:1:15');
+  s.checkTrack(config(),hint,'series','tt1:1:15');
+  await vi.waitFor(async()=>expect((await s.reference(config(),hint,'series','tt1:1:15'))?.voiceChecked).toBe('fixed'));
+  expect(listen).toHaveBeenCalledTimes(2);
+ });
+ it('moves nothing when both reads together stay undecided, and does not read again',async()=>{
+  const listen=vi.fn().mockResolvedValueOnce(part(0,3)).mockResolvedValue(null),s=service(tl('e9_wrong'),listen,join(state,'quiet'));
+  const before=(await s.reference(config(),hint,'series','tt1:1:14'))!;
+  s.checkTrack(config(),hint,'series','tt1:1:14');
+  await vi.waitFor(async()=>expect((await s.reference(config(),hint,'series','tt1:1:14'))?.voiceChecked).toBe('ok'));
+  expect((await s.reference(config(),hint,'series','tt1:1:14'))!.timeline).toEqual(before.timeline);
+  expect(s.checkTrack(config(),hint,'series','tt1:1:14')).toBe(false);
+  expect(listen).toHaveBeenCalledTimes(2);
  });
  it('keeps a track that is on the voices as it is',async()=>{
   const listen=vi.fn(async()=>all),s=service(synced,listen,join(state,'on'));

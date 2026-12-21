@@ -41,11 +41,20 @@ export const trackCheckKey=(reference:VideoTimingReference)=>timingKey(['track-c
 /** A track is moved only when the voices put it at least this far off, with a clear fit: some releases carry subtitles
  *  seconds off their own audio, and every subtitle timed by such a track follows it (the idea of BttrSubs' track check). */
 export const TRACK_CHECK={minOffset:.5,minShare:.45,minMargin:.2,maxTracks:16,windowSeconds:20};
+/** Voices with those of the extra windows added; marked dense either way, so those windows are read once. */
+const mergeDense=(speech:SpeechReference,extra:SpeechReference|null):SpeechReference=>({...speech,dense:true,...(extra?.windows.length?{
+  windows:[...speech.windows,...extra.windows].sort((a,b)=>a[0]-b[0]).slice(0,32),onsets:[...speech.onsets,...extra.onsets].sort((a,b)=>a-b).slice(0,5000)}:{})});
+const clearFit=(timeline:number[],speech:SpeechReference)=>{
+  const fit=fitToSpeech(timeline,speech);
+  return fit&&fit.share>=TRACK_CHECK.minShare&&fit.share-fit.runnerUp>=TRACK_CHECK.minMargin?fit:null;
+};
+/** The voices say clearly where the main track belongs (on them or off). When not, the check reads more of the audio. */
+export const trackDecided=(reference:VideoTimingReference,speech:SpeechReference)=>!!clearFit(reference.timeline,speech);
 export function trackFixes(reference:VideoTimingReference,speech:SpeechReference):Array<TrackFix|null>{
   return [reference,...reference.alternatives??[]].slice(0,64).map((track,i)=>{
     if(i>=TRACK_CHECK.maxTracks)return null;
-    const fit=fitToSpeech(track.timeline,speech);
-    if(!fit||fit.inPlace||fit.share<TRACK_CHECK.minShare||fit.share-fit.runnerUp<TRACK_CHECK.minMargin)return null;
+    const fit=clearFit(track.timeline,speech);
+    if(!fit||fit.inPlace)return null;
     return Math.abs(fit.offset)>=TRACK_CHECK.minOffset||fit.rate!==1?{offset:fit.offset,rate:fit.rate}:null;
   });
 }
@@ -664,14 +673,27 @@ export class VideoTimingService {
             const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
             if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase())continue;
             source=file.source;found=true;this.rememberAudioSource(key,file,origins);
-            const speech=await (this.options.speech??sampleSpeech)(reader,head.url,head.size,deadline,{points:AUDIO_FIRST_POINTS,maxWindowSeconds:TRACK_CHECK.windowSeconds,budgetBytes:reader.remainingBytes,chunkBytes:AUDIO_SYNC.chunkBytes,onWindows:(tried,heard,voices)=>{windows={tried,heard,voices};}});
+            const listen=(points:number[],maxWindowSeconds:number)=>{
+              const before=windows;
+              return (this.options.speech??sampleSpeech)(reader,head.url,head.size,deadline,{points,maxWindowSeconds,budgetBytes:reader.remainingBytes,chunkBytes:AUDIO_SYNC.chunkBytes,
+                onWindows:(tried,heard,voices)=>{windows={tried:tried+(before?.tried??0),heard:heard+(before?.heard??0),voices:voices+(before?.voices??0)};}});
+            };
+            // Too few voices to place the main track (or to report at all): the extra windows are read too, once (Dexter
+            // Resurrection S02E01, 2026-12-21: 29 voices showed nothing, 64 placed it exactly). Quiet shows may stay
+            // undecided, and then nothing is moved.
+            const short=await listen(AUDIO_FIRST_POINTS,TRACK_CHECK.windowSeconds);
+            let speech=short;
+            if(!short||!trackDecided(this.storedEmbedded(config,hint)??embedded,short)){
+              const extra=await listen(AUDIO_DENSE_POINTS,AUDIO_DENSE_SECONDS);
+              speech=short?mergeDense(short,extra):extra&&mergeDense(extra,null);
+            }
             if(!speech){skip('no_usable_tracks',source);this.audioFailures.set(key,Date.now()+AUDIO_SYNC.retryAfterMs);break;}
             // The tracks as stored now: a reference read again meanwhile is checked as it is.
             const now=this.storedEmbedded(config,hint)??embedded,fixes=trackFixes(now,speech);
             this.shared.set(slot,{timeline:speech.onsets,speech,source:'embedded',method:'audio',bytesRead:reader.bytesRead,trusted:false,fingerprint:videoFingerprint(head.size,head.bytes,tail.bytes),videoSize:head.size,trackCheck:fixes,checkedKey:trackCheckKey(now)});
             this.report({event:'video_timing_ready',stage:'audio',operation:'track-check',mediaId:id,source,cues:speech.onsets.length,bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true,...windows});
             const first=fixes[0];
-            console.log(JSON.stringify({event:'video_track_check',mediaId:id,tracks:Math.min(fixes.length,TRACK_CHECK.maxTracks),off:fixes.filter(Boolean).length,...(first?{offset:first.offset,rate:first.rate}:{})}));
+            console.log(JSON.stringify({event:'video_track_check',mediaId:id,tracks:Math.min(fixes.length,TRACK_CHECK.maxTracks),off:fixes.filter(Boolean).length,decided:trackDecided(now,speech),extraRead:speech.dense===true,...(first?{offset:first.offset,rate:first.rate}:{})}));
             break;
           }finally{reader.close();bytes+=reader.bytesRead;}
         }
@@ -727,8 +749,8 @@ export class VideoTimingService {
         // Not found at all: left as it is, so a later play can try again.
         const now=this.shared.get(slot);
         if(source&&now?.method==='audio'&&now.speech){
-          const speech=now.speech as SpeechReference,add=extra?.windows.length?extra:undefined;
-          const merged:SpeechReference={...speech,dense:true,...(add?{windows:[...speech.windows,...add.windows].sort((a,b)=>a[0]-b[0]).slice(0,32),onsets:[...speech.onsets,...add.onsets].sort((a,b)=>a-b).slice(0,5000)}:{})};
+          const add=extra?.windows.length?extra:undefined;
+          const merged=mergeDense(now.speech as SpeechReference,extra);
           this.shared.set(slot,{...now,speech:merged,timeline:merged.onsets,...(add?{bytesRead:(now.bytesRead??0)+bytes}:{})});
         }
       }
