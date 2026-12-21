@@ -46,6 +46,13 @@ const SCHEMA=2;
  *  Rows stored before owners were recorded (no owner digest) count as already corroborated. */
 /** Durable subtitle files and indexed metadata; only a bounded text LRU lives in RAM. */
 const stripPath=(release:string)=>release.replace(/.*[\\/]/,'').slice(0,300);
+/** Which field keeps a file out of the library, for the log (never its text or name). */
+function invalidField(v:SharedSyncFile):string {
+ if(!Number.isFinite(v.agreement)||v.agreement<.5||v.agreement>1)return 'agreement '+v.agreement;
+ if(!/^tt\d+(?::\d+:\d+)?$/.test(v.mediaId)||(v.mediaType==='movie')===v.mediaId.includes(':'))return 'media id';
+ if(!/^[a-f0-9]{16}$/.test(v.videoHash))return 'video hash';
+ return Buffer.byteLength(v.body)>2_000_000?'size':'record';
+}
 export class SharedSyncLibrary {
  private db:DatabaseSync;private dir:string;private salt:string;private bodies:SubtitleBodyCache;private maxBytes:number;
  constructor(dir=process.env.CONFIG_DIR?join(process.env.CONFIG_DIR,'..','shared-sync'):undefined,options:{maxBytes?:number;cache?:SubtitleBodyCache}={}){
@@ -128,7 +135,7 @@ export class SharedSyncLibrary {
   fields.body=libraryBody(fields.body);
   const releaseDetails=stripPath(fields.releaseDetails??fields.release),quality=syncQuality(releaseDetails),sourceQuality=syncSourceQuality(releaseDetails);
   const videoHash=fields.videoHash.toLowerCase(),id=createHash('sha256').update(JSON.stringify([fields.mediaId,fields.mediaType,videoHash,fields.body])).digest('hex');
-  const file:SharedSyncFile={...fields,release:compactSubtitleFilename(fields.release),quality,sourceQuality,releaseDetails,videoHash,id,createdAt:Date.now()};if(!this.valid(file))throw Error('Invalid shared sync file');parseAISubtitles(file.body);
+  const file:SharedSyncFile={...fields,release:compactSubtitleFilename(fields.release),quality,sourceQuality,releaseDetails,videoHash,id,createdAt:Date.now()};if(!this.valid(file))throw Error('Invalid shared sync file: '+invalidField(file));parseAISubtitles(file.body);
   const me={ownerDigest:this.digest('owner',owner),accountDigest:account?this.digest('account',account):null};
   type Owner={o:string;a:string|null};
   // A pending row lists every install that published the same file while it waited (identical bodies share one row).

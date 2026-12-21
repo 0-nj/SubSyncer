@@ -66,8 +66,47 @@ const ARABIC_DUAL = /(?:انتما|هما|كما|تما)(?![ء-ي])|[ء-ي]{2,}(
 /** English words an Arabic line should not keep: lowercase words (names, brands and acronyms are capitalised). */
 const LATIN_LEFTOVER = /(?<![A-Za-z])[a-z][a-z'-]{2,}(?![A-Za-z])/;
 
-/** Letters of a script that never belongs in an Arabic line (Haiku wrote غريتا أبشتراイター, 2026-12-08). */
-const OTHER_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Cyrillic}\p{Script=Hebrew}\p{Script=Greek}\p{Script=Thai}\p{Script=Devanagari}\u30fc]+/u;
+/** Letters of any script that never belongs in an Arabic line: everything but Arabic and Latin
+ *  (Haiku wrote غريتا أبشتراイター, 2026-12-08; Georgian, Bengali and Armenian letters turned up too). */
+const OTHER_SCRIPTS = /(?:(?=[\p{L}\p{M}])[^\p{Script=Arabic}\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]|\u30fc)+/gu;
+/** The first run of another alphabet in an Arabic line. A run the source itself shows beside Latin or Arabic text (a sign,
+ *  a quoted word) belongs there; a source wholly in that alphabet excuses nothing. */
+export function strayLetters(source: string, arabic: string): string | undefined {
+  if (arabic === source) return undefined;
+  const mixed = /[\p{Script=Latin}\p{Script=Arabic}]/u.test(visibleText(source));
+  return (visibleText(arabic).match(OTHER_SCRIPTS) ?? []).find(run => !(mixed && source.includes(run)));
+}
+const visibleText = (text: string) => text.replace(/<[^<>]*>|\{[^{}]*\}/g, ' ');
+const letterMap = (from: string, to: string) => { const list = to.split(' '); return [...from].map((c, i): [string, string] => [c, list[i] === '-' ? '' : list[i]!]); };
+/** Letter for letter, for the alphabets a name can be spelled over from. */
+const LETTERS = new Map([
+  ...letterMap('אבגדהוזחטיכךלמםנןסעפףצץקרשת', 'ا ب غ د ه و ز ح ت ي ك ك ل م م ن ن س ع ف ف تس تس ك ر ش ت'),
+  ...letterMap('абвгдеёжзийклмнопрстуфхцчшщъыьэюяіїєґ', 'ا ب ف غ د ي يو ج ز ي ي ك ل م ن و ب ر س ت و ف خ تس تش ش ش - ي - ي يو يا ي ي ي غ'),
+  ...letterMap('αβγδεζηθικλμνξοπρσςτυφχψω', 'ا ف غ د ي ز ي ث ي ك ل م ن كس و ب ر س س ت ي ف خ بس و'),
+]);
+/**
+ * The last word on letters of another alphabet: the model is asked again first (provider.ts), and what still has them is
+ * respelled in Arabic letters (דרגונסטון → درغونستون), or loses them where no letter map exists. Hebrew hints left Hebrew
+ * letters in 37 of 114 files (2026-12-20/21), against 1 of 167 without them.
+ */
+export function arabicLettersOnly(source: string, text: string): string {
+  if (!strayLetters(source, text)) return tidyMarks(source, text);
+  const mixed = /[\p{Script=Latin}\p{Script=Arabic}]/u.test(visibleText(source));
+  const out = text.replace(/(<[^<>]*>|\{[^{}]*\})|((?:(?=[\p{L}\p{M}])[^\p{Script=Arabic}\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]|\u30fc|(?<=\p{Script=Hebrew})['׳](?=\p{Script=Hebrew}|(?![\p{L}])))+)/gu, (all: string, tag: string | undefined, run: string, at: number, whole: string) => {
+    if (tag || (mixed && source.includes(run))) return all;
+    const plain = run.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+      .replace(/ג['׳]/g, 'ج').replace(/צ['׳]|ץ['׳]/g, 'تش').replace(/ז['׳]/g, 'ج').replace(/וו/g, 'ו').replace(/יי/g, 'י').replace(/['׳]/g, '');
+    // a closing ה spells the "a" of a name (נורה → نورا), unless the word goes on in Arabic letters
+    const ends = !/^[\p{L}\p{M}]/u.test(whole.slice(at + run.length));
+    return [...plain].map((c, i, list) => ends && c === 'ה' && i === list.length - 1 && i > 0 ? 'ا' : /\p{Script=Arabic}/u.test(c) ? c : LETTERS.get(c) ?? '').join('');
+  }).replace(/[ \t]{2,}/g, ' ').replace(/ +(?=\n|$)/g, '');
+  // nothing readable left: the line stays as it was rather than vanish
+  return /[\p{L}\p{N}]/u.test(visibleText(out)) ? tidyMarks(source, out) : text;
+}
+/** A vowel sign of another alphabet sitting on an Arabic letter (بּوبي) and Hebrew punctuation (جو هو־جين). */
+const FOREIGN_MARK = /(?<=^|[\p{Script=Arabic}\p{Script=Common}\p{Script=Inherited}])(?:(?=\p{M})[^\p{Script=Arabic}\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}])+/gu;
+const tidyMarks = (source: string, text: string) => text === source || /\p{Script=Hebrew}/u.test(text.replace(/[־׳״]|\p{M}/gu, '')) ? text
+  : text.replace(FOREIGN_MARK, '').replace(/־/g, '-').replace(/״/g, '"').replace(/׳/g, "'");
 /** An acronym copied from the source in Latin letters (CIA, MI6, FBI). */
 const LATIN_ACRONYM = /(?<![A-Za-z0-9])[A-Z][A-Z0-9]{1,5}(?![A-Za-z0-9])/g;
 
@@ -373,10 +412,12 @@ function latinProblems(source: string, plain: string, characters: string | undef
 }
 
 /** Short English reasons for the repair pass; empty when the line looks right. */
+const strayProblem = (run: string) => `letters of another alphabet ("${run}") inside the Arabic: write the whole word in Arabic letters`;
 export function arabicProblems(source: string, arabic: string, options: ProblemOptions = {}): string[] {
   const out: string[] = [], plain = arabic.replace(/<[^<>]*>|\{[^{}]*\}/g, ' '), folded = foldArabic(plain);
   // a line with no Arabic at all is the untranslated pass's business (or a line kept in its source text on purpose)
-  if (!/[\u0621-\u064a]/.test(plain)) return [];
+  const stray = strayLetters(source, arabic);
+  if (!/[\u0621-\u064a]/.test(plain)) return stray ? [strayProblem(stray)] : [];
   if (!options.dialect) {
     const words = folded.split(/[^ء-ي]+/).filter(Boolean).map(w => w.replace(/^(?:و|ف)(?=..)/, ''));
     const found = [...new Set(words.filter(w => DIALECT_WORDS.has(w)))];
@@ -396,8 +437,7 @@ export function arabicProblems(source: string, arabic: string, options: ProblemO
   // only a word copied from the source counts: anything else may be a name the model wrote in lower case
   if (latin && new RegExp(`(?<![A-Za-z])${latin[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z])`, 'i').test(source)) out.push(`English word "${latin[0]}" left in the Arabic: translate it`);
   else out.push(...latinProblems(source, plain, options.characters));
-  const other = OTHER_SCRIPT.exec(plain);
-  if (other && !OTHER_SCRIPT.test(source)) out.push(`letters of another alphabet ("${other[0]}") inside the Arabic: write the whole word in Arabic letters`);
+  if (stray) out.push(strayProblem(stray));
   const acronyms = [...new Set([...plain.matchAll(LATIN_ACRONYM)].map(m => m[0]).filter(word => word !== 'OK' && new RegExp(`(?<![A-Za-z0-9])${word}(?![A-Za-z0-9])`).test(source)))];
   if (acronyms.length) out.push(`acronym ${acronyms.join(', ')} left in Latin letters: write it in Arabic, by meaning or spelled out in Arabic letters`);
   out.push(...genderProblems(source, arabic, options.gender, options.characters), ...titleProblems(source, plain), ...voiceProblems(options.voice, options.gender, options.to));

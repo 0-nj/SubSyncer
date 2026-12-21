@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {markSourceBusy,NO_SOURCE_MESSAGE} from '../src/ai/source-timing.js';
 import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -134,6 +135,25 @@ describe('AI subtitle HTTP integration', () => {
     expect(fallback).toHaveBeenCalledTimes(1);expect(fallback).toHaveBeenCalledWith(c,{mediaId:'tt123',type:'movie',extras:{filename:'Example.mkv'}});
     expect(translate.mock.calls[0]![0].config.sourceLanguage).toBe('auto');
     expect(translate.mock.calls[0]![0].metadata?.release).toBe('Example.mkv');
+  });
+
+  it('tries a job without a source again when a source was down, and gives up after two more tries',async()=>{
+    // 2026-12-21: 54 jobs in two days ended here for good, some only because TorBox answered 500 or a source timed out.
+    for(const busy of [false,true]){
+      const {handler,current}=await fixture();
+      const conf={...config(),torboxApiKey:'private-video-key'};current.set(owner,conf);
+      vi.spyOn(handler as any,'loadEmbedded').mockRejectedValue(Error('No text tracks'));
+      const search=vi.fn(async()=>{const none=Error(NO_SOURCE_MESSAGE);throw busy?markSourceBusy(none):none;});handler.setQueueResolver(search);
+      handler.setSourceTimingService({prepare:vi.fn(async()=>({extras:{},reference:null,status:'unavailable' as const}))});
+      const offer=()=>handler.offerExternalPreferred(owner,conf,{filename:'Example.mkv'},{id:'tt123',type:'movie',title:'Example',originalLanguage:'ko'});
+      const path=new URL(offer()[0]!.url).pathname;await call(handler,path);
+      await vi.waitFor(async()=>expect((await call(handler,path.replace('.srt','.json'))).json().status).toBe('failed'));
+      expect(offer()).toHaveLength(busy?1:0);
+      if(!busy)continue;
+      const job=[...(handler as any).jobs.values()].find((j:any)=>j.status==='failed');
+      for(let i=0;i<2;i++){expect(job.retryAt).toBeGreaterThan(Date.now());job.retryAt=0;await (handler as any).run(job).catch(()=>{});}
+      expect(search).toHaveBeenCalledTimes(3);expect(offer()).toEqual([]);
+    }
   });
 
   it('uses embedded text only when no external subtitle loads, even when the external timing does not fit',async()=>{

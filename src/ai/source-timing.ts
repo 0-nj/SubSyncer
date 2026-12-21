@@ -55,6 +55,9 @@ export class SourceMismatchError extends Error {
 }
 /** No subtitle in another language exists yet (often a new episode): nothing to translate from. */
 export const NO_SOURCE_MESSAGE='No external subtitle found to translate yet. Try again in a few hours, or upload a subtitle.';
+/** Nothing found while a source did not answer, or the video's own text could not be read for a passing reason: worth another try soon. */
+export const markSourceBusy=(error:unknown)=>error instanceof Error?Object.assign(error,{sourceBusy:true}):error;
+export const isSourceBusy=(error:unknown)=>(error as {sourceBusy?:unknown}|undefined)?.sourceBusy===true;
 /** Also matches the older wording saved on unfinished jobs. */
 export const isNoSourceMessage=(message:string|undefined)=>/^No (usable source|external subtitle found)/.test(message??'');
 /** The no-source answer as one full-length cue, so the player shows why instead of an empty track. */

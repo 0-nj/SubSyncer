@@ -1,5 +1,5 @@
 import { arabicDialect } from '../arabic-dialects.js';
-import { arabicProblems, conversationFlips } from './arabic-qa.js';
+import { arabicProblems, conversationFlips, strayLetters } from './arabic-qa.js';
 import type { Term } from './terms/genre-terms.js';
 import { geminiKeys, geminiModelChain, markGeminiModelGone } from '../ai-models.js';
 import type { AIConfig } from './types.js';
@@ -376,7 +376,7 @@ ${arabicStyle}- Diacritics: none, except one mark on a word-final ت or ك where
 - Acronyms and abbreviations are written in Arabic too, never in Latin letters: by meaning when Arabic viewers know it that way (CIA = المخابرات الأمريكية، FBI = المباحث الفيدرالية، TV = التلفاز), otherwise spelled out in Arabic letters (MI6 = إم آي 6).
 ${arabicInterjections}- context.terms, when present, explains film and TV terms used in these cues: translate that sense with one of the Arabic renderings given after →, never with the words after "not:".
 - context.names, when present, gives the spelling already used for these names in earlier episodes: write each name exactly that way.
-- A cue may carry "hint": the same moment in a Hebrew, Polish, Russian, Ukrainian, Croatian, Serbian or Czech subtitle made by someone who watched the video. These languages mark gender where English does not, so use the hint only to tell the gender and number of the speaker and of whoever is addressed: Hebrew "you" and present tense (את / אתה, יודעת / יודע, אתן / אתם), Slavic past tense (zrobiłaś / zrobiłeś, знала / знал, rekla / rekao, udělala / udělal). Take the meaning from text and never translate the hint. The polite "you" (Russian/Ukrainian Вы/Ви, Croatian/Serbian Vi, Czech Vy, Polish Pan/Pani) usually speaks to ONE person: it never makes a line plural. Take the number from the English (you two, you guys, all of you, a group present).
+- A cue may carry "hint": the same moment in a Hebrew, Polish, Russian, Ukrainian, Croatian, Serbian or Czech subtitle made by someone who watched the video. These languages mark gender where English does not, so use the hint only to tell the gender and number of the speaker and of whoever is addressed: Hebrew "you" and present tense (את / אתה, יודעת / יודע, אתן / אתם), Slavic past tense (zrobiłaś / zrobiłeś, знала / знал, rekla / rekao, udělala / udělal). Take the meaning from text, never translate the hint and never copy a word or letter of it: every word of the Arabic is in Arabic letters. The polite "you" (Russian/Ukrainian Вы/Ви, Croatian/Serbian Vi, Czech Vy, Polish Pan/Pani) usually speaks to ONE person: it never makes a line plural. Take the number from the English (you two, you guys, all of you, a group present).
 - A cue may carry "who": who speaks it and to whom, from a reading of the whole episode before translation. It is a careful guess: prefer it to guessing yourself, but the line's own words, a hint or a voice win when they clearly disagree. "two people: A and B" means exactly two are addressed: "you" and orders take the dual (أنتما، لكما، اذهبا، عودا).
 - A cue may carry "voice": how the voice of the person speaking this line sounds, measured from the video's audio: "low" (almost always a man) or "high" (a woman, or a child). It is given only on lines where the speaker talks about themself (I'm sure, I was scared), so use it for the speaker's own adjectives and nouns (متأكد / متأكدة). It never tells who is addressed: never let it decide "you".
 - A cue may carry "to": the voice of the person who spoke just before or just after this line, a man ("low") or a woman ("high"), in what sounds like a back-and-forth. It is probably the person addressed: use it for "you" (أنتَ / أنتِ, ـكَ / ـكِ) when the words do not show it. A name called in the line, a hint, or words showing someone else is addressed win over it.
@@ -420,7 +420,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
 - Do not include timestamps, explanations, notes, markdown, additional cues, or numbering within translated text.
 - Preserve line breaks inside JSON strings using escaped \\n.`;
   const context=boundedContext(options.context);
-  const cueInput = (list: AICue[]) => list.map(cue => ({ id: cue.id, text: cue.text, ...(cue.hint ? { hint: cue.hint.slice(0, 160) } : {}), ...(cue.who ? { who: cue.who.slice(0, 160) } : {}), ...(cue.voice ? { voice: cue.voice } : {}), ...(cue.to ? { to: cue.to } : {}) }));
+  const cueInput = (list: AICue[], bare = new Set<number>()) => list.map(cue => ({ id: cue.id, text: cue.text, ...(cue.hint && !bare.has(cue.id) ? { hint: cue.hint.slice(0, 160) } : {}), ...(cue.who ? { who: cue.who.slice(0, 160) } : {}), ...(cue.voice ? { voice: cue.voice } : {}), ...(cue.to ? { to: cue.to } : {}) }));
   const input = JSON.stringify({ context, cues: cueInput(cues) });
   const gemini = config.provider === 'gemini';
   // `auto` walks this chain as a ring, moving on once a model's daily quota is used up on every key; a model skipped
@@ -489,7 +489,20 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
   };
   // Flips are only logged since 2026-12-09: their repairs fixed none of five in Breaking Bad 1x01 and cost a request.
   const problemsOf = (cue: AICue, text: string, gender = acceptedGender.get(cue.id)) => qualityOptions ? arabicProblems(cue.text, text, { ...qualityOptions, gender, voice: cue.voice, to: cue.to, hint: cue.hint }) : [];
-  let qualityCheck = !!qualityOptions, repairingQuality = false, qualityRetried = false;
+  let qualityCheck = !!qualityOptions, repairingQuality = false, qualityRetried = false, lettersRetried = false;
+  /** Accepted lines that hold letters of another alphabet: asked again without their hint, where most of those letters come from. */
+  const strayCues = (list: AICue[]) => qualityOptions ? list.filter(cue => strayLetters(cue.text, accepted.get(cue.id) ?? '')).map(cue => cue.id) : [];
+  /** One more request for the lines the quality pass left with such letters (service.ts respells whatever is left after it). */
+  const startLetters = (): boolean => {
+    if (lettersRetried || (options.deadlineAt ?? Infinity) - Date.now() < 15000) return false;
+    lettersRetried = true;
+    const left = new Set(strayCues(cues));
+    if (!left.size) return false;
+    activeCues = cues.filter(cue => left.has(cue.id));
+    qualityIssues.clear();
+    for (const cue of activeCues) qualityIssues.set(cue.id, problemsOf(cue, accepted.get(cue.id) ?? ''));
+    return true;
+  };
   const qualityIssues = new Map<number, string[]>();
   const startQuality = (): boolean => {
     if (!qualityCheck || !qualityOptions) return false;
@@ -534,7 +547,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
     try {
       const repairPrompt = prompt + '\nRepair the requested cue IDs from their original source text. Your previous response left them out, repeated them, put another cue\'s text under their ID, used empty text without a valid SDH omission marker, or an invalid skip field. Translate every spoken line into the target language. For a cue containing ONLY accessibility annotations, return {"id":ID,"text":"","skip":"sdh"}; for a cue that is only an ad or subtitle credit, {"id":ID,"text":"","skip":"ad"}. For dialogue, return {"id":ID,"text":"translated dialogue"} without any skip field. Never omit dialogue to fix a formatting error. sourceContext is reference only; return results only for cues.';
       const leftoverPrompt = prompt + `\nYour previous response left the requested cue IDs untranslated, still in the source language. Translate each of them fully into ${config.targetLanguage} now. Keep only proper names, brands and acronyms as they are. sourceContext is reference only; return results only for cues.`;
-      const repairInput = JSON.stringify({ context, sourceContext: nearby(activeCues), cues: cueInput(activeCues), ...(repairingQuality ? { fix: activeCues.map(cue => ({ id: cue.id, previous: accepted.get(cue.id) ?? '', problem: (qualityIssues.get(cue.id) ?? []).join('; ') })) } : {}) });
+      const repairInput = JSON.stringify({ context, sourceContext: nearby(activeCues), cues: cueInput(activeCues, new Set(repairingQuality ? strayCues(activeCues) : [])), ...(repairingQuality ? { fix: activeCues.map(cue => ({ id: cue.id, previous: accepted.get(cue.id) ?? '', problem: (qualityIssues.get(cue.id) ?? []).join('; ') })) } : {}) });
       const qualityPrompt = prompt + `\nYour previous translation of the requested cue IDs has a problem, named for each cue in fix (its previous text and the problem). Translate each of these cues again from its source text and fix that problem; keep what was already right. sourceContext is reference only; return results only for cues.`;
       const fixPrompt = repairingQuality ? qualityPrompt : repairingLeftovers ? leftoverPrompt : repairPrompt;
       const requestBody = repairingOmissions || repairingLeftovers || repairingQuality ? (gemini ? {
@@ -621,7 +634,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
       // A leftover repair may improve a line but never blank it: a spoken line kept in the source language beats a lost one.
       let improved = 0;
       activeCues.forEach((cue,index)=>{
-        if (repairingQuality) { const text = translated[index]; if (text?.trim() && problemsOf(cue, text, genders.get(cue.id) ?? acceptedGender.get(cue.id)).length < (qualityIssues.get(cue.id)?.length ?? 0)) { accepted.set(cue.id, text); improved++; } return; }
+        if (repairingQuality) { const text = translated[index]; const cleaned = !!text && !!strayLetters(cue.text, accepted.get(cue.id) ?? '') && !strayLetters(cue.text, text) && /[\u0621-\u064a]/.test(text); if (text?.trim() && (cleaned || problemsOf(cue, text, genders.get(cue.id) ?? acceptedGender.get(cue.id)).length < (qualityIssues.get(cue.id)?.length ?? 0))) { accepted.set(cue.id, text); improved++; } return; }
         if (!repairingLeftovers || translated[index]) accepted.set(cue.id,translated[index]!);
       });
       if (repairingQuality) {
@@ -636,6 +649,7 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
         if (left.size) { activeCues = cues.filter(cue => left.has(cue.id)); repairingLeftovers = left.size; repairingOmissions = false; continue; }
       }
       if (!repairingQuality && startQuality()) continue;
+      if (repairingQuality && startLetters()) { attempt = -1; continue; }
       options.onModel?.(model);
       return cues.map(cue=>accepted.get(cue.id)!);
     } catch (error) {
@@ -645,6 +659,8 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
         const momentary = error instanceof AIProviderError && (error.status === 503 || (error.status === 429 && !error.daily));
         if (momentary && !qualityRetried && (options.deadlineAt ?? Infinity) - Date.now() > 15000) { qualityRetried = true; await sleep(2000); continue; }
         console.log(JSON.stringify({ event: 'ai_quality_repair_failed', target: config.targetLanguage, cues: activeCues.length, error: error instanceof Error ? error.message : String(error) }));
+        // Letters of another alphabet are worth one more request; every other flaw keeps its first answer.
+        if (momentary && startLetters()) { await sleep(4000); attempt = -1; continue; }
         return cues.map(cue=>accepted.get(cue.id)!);
       }
       if (repairingLeftovers) {

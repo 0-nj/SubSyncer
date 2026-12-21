@@ -24,11 +24,32 @@ const BAD_CERT=/CERT_|certificate|UNABLE_TO_VERIFY|SELF_SIGNED|ERR_TLS|DEPTH_ZER
 /** The site's address in use now: https, or http while its certificate is bad. */
 export const tvsubtitlesBase=()=>Date.now()<httpUntil?TVSUBTITLES_BASE.replace(/^https:/,'http:'):TVSUBTITLES_BASE;
 /** Tests: a fresh site (https again, no pages kept). */
-export const _resetTvsubtitlesTls=()=>{httpUntil=0;_resetTvsubtitlesPages();};
+export const _resetTvsubtitlesTls=()=>{httpUntil=0;failures=0;restUntil=0;_resetTvsubtitlesPages();};
 // 2026-12-18: every page took 7-12 s to answer, so with 8 s a page 62% of searches (6,036 of 11,249 in a day) timed out
 // on the second or third page. A page may take 20 s now, and season, episode and download pages are kept (a search
 // abandoned by the source budget still fills them for the next viewer of that show).
-const PAGE_TIMEOUT_MS=20_000;
+// 2026-12-21: pages still took 8-17 s and 226 of 280 failed downloads in two days were our own 15-20 s limit. The site gets
+// 40 s in the background (a viewer waits 5 s at most), so the file is stored for the next pick.
+export const TVSUBTITLES_TIMEOUT_MS=40_000;
+/** After this many network failures in a row the site rests: searches use stored lists, and a pick goes straight to its backup. */
+const REST_AFTER=4,REST_MS=3*60_000;
+let failures=0,restUntil=0;
+const RESET=/ECONNRESET|socket hang up|EPIPE/i,NETWORK=/ECONN|ETIMEDOUT|EPIPE|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|UND_ERR|socket hang up/i;
+const described=(err:any)=>[err?.name,err?.code,err?.cause?.code,err?.message].join(' ');
+/** One exchange with the site: a dropped connection is tried once more, and a site that keeps failing is left alone a while. */
+export async function tvsubtitlesTried<T>(run:()=>Promise<T>):Promise<T> {
+ if(Date.now()<restUntil)throw Error('TVsubtitles is resting after repeated failures');
+ try{
+  let out:T;
+  try{out=await run();}catch(err){if(!RESET.test(described(err)))throw err;out=await run();}
+  failures=0;return out;
+ }catch(err:any){
+  if(err?.name==='TimeoutError'||err?.name==='AbortError'||NETWORK.test(described(err))){
+   if(++failures>=REST_AFTER){failures=0;restUntil=Date.now()+REST_MS;console.warn(JSON.stringify({event:'tvsubtitles_resting',until:new Date(restUntil).toISOString()}));}
+  }
+  throw err;
+ }
+}
 const PAGE_TTL_MS=6*3600_000,PAGE_BUDGET_BYTES=16*1024*1024;
 const pages=new Map<string,{at:number;text:Promise<string>;bytes:number}>();
 let pageBytes=0;
@@ -47,8 +68,9 @@ function page(fetcher:typeof fetch,path:string):Promise<string>{
  },()=>{if(pages.get(path)===entry)pages.delete(path);});
  return entry.text;
 }
-const get=async(fetcher:typeof fetch,path:string,init:RequestInit={}):Promise<string>=>{
- const ask=(base:string)=>fetcher(base+path,{...init,headers:{...TVSUBTITLES_HEADERS,...init.headers},signal:AbortSignal.timeout(PAGE_TIMEOUT_MS)});
+const get=(fetcher:typeof fetch,path:string,init:RequestInit={}):Promise<string>=>tvsubtitlesTried(()=>getOnce(fetcher,path,init));
+const getOnce=async(fetcher:typeof fetch,path:string,init:RequestInit={}):Promise<string>=>{
+ const ask=(base:string)=>fetcher(base+path,{...init,headers:{...TVSUBTITLES_HEADERS,...init.headers},signal:AbortSignal.timeout(TVSUBTITLES_TIMEOUT_MS)});
  let r:Response;
  try{r=await ask(tvsubtitlesBase());}
  catch(err:any){

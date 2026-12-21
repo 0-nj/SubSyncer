@@ -14,7 +14,7 @@ import {timingFailure,TimingError} from './video-sync/diagnostics.js';
 import {findVideoFiles} from './video-sync/sources.js';
 import {VideoReader,videoHash} from './video-sync/range.js';
 import {hasVideoConnection,videoFingerprint,VideoTimingService,webdavReader} from './video-sync/service.js';
-import {checkAISource,isNoSourceMessage,mismatchSubtitle,noSourceSubtitle,SourceMismatchError} from './ai/source-timing.js';
+import {checkAISource,isNoSourceMessage,isSourceBusy,markSourceBusy,mismatchSubtitle,noSourceSubtitle,SourceMismatchError} from './ai/source-timing.js';
 import {problemOf,nextPacificMidnight,providerProblemSubtitle,type ProviderProblem} from './ai/provider-problem.js';
 import {filenameYearConflict} from './video-year.js';
 import type {RequestExtras} from './types.js';
@@ -135,6 +135,7 @@ export const MAX_JOB_RESTARTS = 6;
 const FAILED_RESTART_AFTER_MS = 24 * 3600_000;
 /** Embedded tracks: lines read first so their first batch can translate while the rest is read (one batch plus a margin). */
 const EMBEDDED_PREFIX_CUES = 200;
+const SOURCE_BUSY_RESTARTS = 2;
 const RETRY_BASE_MS = 15000, RETRY_MAX_MS = 3600000;
 const MAX_JOBS = 4000, MAX_JOB_BYTES = 32_000_000;
 const EMBEDDED_TEXT_MAX_ENTRIES = 20000;
@@ -572,6 +573,10 @@ export class AISubtitleHTTP {
       catch(embeddedError){console.warn(JSON.stringify({event:'ai_embedded_unavailable',mediaId:target.media.id,reason:'no_external',...timingFailure(embeddedError)}));
         // No external source and a video whose text cannot be read: automatic restarts would only repeat both.
         const noSource=error instanceof Error&&isNoSourceMessage(error.message);
+        // A source that did not answer, or a passing fault of the video's host (TorBox HTTP 500, a timeout): run() tries again
+        // shortly, and the row stays in the list. Prod 2026-12-20/21: 54 jobs ended here, many of them for good.
+        const down=timingFailure(embeddedError),embeddedBusy=down.retryable&&['http_error','rate_limited','network_error','timeout','queue_full'].includes(down.code);
+        if(noSource&&(job.failures??0)<SOURCE_BUSY_RESTARTS&&(embeddedBusy||isSourceBusy(error)))throw markSourceBusy(error);
         if(noSource){this.noSource.set(target.media.id+'|'+(job.config.ai?.targetLanguage??''),Date.now()+NO_SOURCE_HIDE_MS);while(this.noSource.size>5000)this.noSource.delete(this.noSource.keys().next().value!);}
         if(embeddedError instanceof TimingError&&!embeddedError.retryable&&(error instanceof SourceMismatchError||noSource))Object.assign(error,{sourceExhausted:true});
         throw error;}
@@ -755,7 +760,9 @@ export class AISubtitleHTTP {
       this.persist(job);
       // A busy provider or a per-minute limit passes on its own: resume from the saved batches at retryAt instead of
       // waiting for the viewer to pick the subtitle again (still bounded by MAX_JOB_RESTARTS).
-      if((job.problem==='busy'||job.problem==='quota')&&!job.cancelled&&job.retryAt&&job.failures<MAX_JOB_RESTARTS){
+      // No source found while something was down gets SOURCE_BUSY_RESTARTS more tries the same way.
+      const sourceBusy=isSourceBusy(err)&&job.failures<=SOURCE_BUSY_RESTARTS;
+      if((job.problem==='busy'||job.problem==='quota'||sourceBusy)&&!job.cancelled&&job.retryAt&&job.failures<MAX_JOB_RESTARTS){
         const restart=setTimeout(()=>{if(this.jobs.get(job.id!)===job&&job.status==='failed'&&!job.pending&&!job.cancelled)void this.run(job).catch(()=>{});},Math.max(1000,job.retryAt-Date.now()+50));restart.unref();
       }
       throw Error(job.error);

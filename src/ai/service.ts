@@ -9,7 +9,7 @@ import { AI_PROMPT_VERSION, AIOmissionError, AITimeoutError, AITruncatedError, e
 import { publicRejection } from './public-filter.js';
 import { MAX_SUBTITLE_BYTES, parseAISubtitles, renderAISrt, sha256, timingHash, type AICue } from './subtitles.js';
 import type { AIArtifact, AIConfig, AILatestPage, AILatestQuery, AIMetadata, AITranslateRequest } from './types.js';
-import { balanceLines, persianLetters } from './arabic-qa.js';
+import { arabicLettersOnly, balanceLines, persianLetters } from './arabic-qa.js';
 import { learnNames, nameWords, namesIn, showOf, ShowNames } from './names.js';
 import { pickOracle } from './oracle.js';
 import { cardSpeakers, cardText, mergeCharacters, mergeNames, showCard, SHOW_CARD_TIMEOUT_MS } from './show-card.js';
@@ -24,7 +24,7 @@ type JobContext = { title?: string; characters?: string; terms?: Term[]; names?:
 /** AI Arabic lines: Persian letters fixed and long lines split in two (arabic-qa.ts); other languages unchanged. */
 const finishLine = (config: AIConfig, text: string) => /^ar(?:-|$)/i.test(config.targetLanguage) && text ? balanceLines(persianLetters(text)) : text;
 /** A cue that is only a sound description is dropped even when the model translated it (Haiku kept all 72, 2026-12-08). */
-const finishCue = (config: AIConfig, source: AICue, text: string) => soundOnlyCue(source.text) ? '' : finishLine(config, text);
+const finishCue = (config: AIConfig, source: AICue, text: string) => soundOnlyCue(source.text) ? '' : finishLine(config, /^ar(?:-|$)/i.test(config.targetLanguage) && text ? arabicLettersOnly(source.text, text) : text);
 export type { AIArtifact, AIConfig, AITranslateRequest, AILatestPage, AILatestQuery, AIMetadata, AIProvider } from './types.js';
 
 /** What another SubSyncer server sends for one AI subtitle (ai/share.ts): no keys, no installation, no address. */

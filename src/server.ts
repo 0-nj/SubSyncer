@@ -11,6 +11,7 @@ import {RequestIdentity as ClientRequestIdentity,RequestRateLimits,requestKind,i
 import {INTERNAL_LOOPBACK_HEADER,INTERNAL_LOOPBACK_TOKEN} from './public-fetch.js';
 import {AdminAuth} from './admin-auth.js';
 import {fetchAndInspect,DEFAULT_FETCH_OPTIONS} from './verify/fetch.js';
+import {errorDetail} from './video-sync/diagnostics.js';
 import {SupportDiagnostics,type SupportDetails} from './support-diagnostics.js';
 import {supportSettings} from './support-settings.js';
 import {subtitleFailure,subtitleFailureMessage} from './subtitle-failure.js';
@@ -202,6 +203,11 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
     const token=/^\/file\/([\w-]{32})[.]srt$/.exec(url.pathname)?.[1];if(!token)return false;
     return wyzieFallback.hasTicket(token)?wyzieFallback.isStored(token):providers.isStored(token);
   };
+  /** The source behind a subtitle link, for the log: our own ticket's source, else the link's host. */
+  const sourceOfUrl=(value:string):string=>{
+    try{const url=new URL(value),token=/^\/file\/([\w-]{32})[.]srt$/.exec(url.pathname)?.[1];
+      return token?providers.sourceOf(token)??(wyzieFallback.hasTicket(token)?'wyzie-fallback':'expired'):url.hostname;}catch{return 'unknown';}
+  };
   const readLocal=async(value:string,timeoutMs:number):Promise<string|undefined>=>{
     if(!base.publicUrl)return;
     const url=new URL(value);if(url.origin!==new URL(base.publicUrl).origin)return;
@@ -304,7 +310,10 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
   const externalTiming=new ExternalTimingService();
   const verifiedSubtitleTiming=new VerifiedSubtitleTiming();
   const selections=new SelectionRecheck(videoTiming,workflowResolve,undefined,externalTiming,async(url,language,timeoutMs)=>{
-    return fetchAndInspect(url,{...DEFAULT_FETCH_OPTIONS,readLocal,languageHint:language,timeoutMs});
+    const started=Date.now(),fetched=await fetchAndInspect(url,{...DEFAULT_FETCH_OPTIONS,readLocal,languageHint:language,timeoutMs}),v=fetched.verification;
+    // Which source let a pick down, and how (215 picks ended in a bare 504 on 2026-12-20/21).
+    if(!v.ok)console.warn(JSON.stringify({event:'selection_file_failed',source:sourceOfUrl(url),...(v.status!==null?{status:v.providerStatus??v.status}:{}),...(v.failureCode?{code:v.failureCode}:{}),...(v.error?{detail:String(v.error).slice(0,80)}:{}),waitedMs:Date.now()-started}));
+    return fetched;
   });
   const playbackHints=new PlaybackHints();
   const repairedCache = new ResponseCache(500,32_000_000);
@@ -645,7 +654,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
         if(result.timingStatus==='corrected'&&/[ء-ي]/.test(result.body)){
           const config=workflowResolve(row.owner),cached=config?videoTiming.cached(config,row.extras,row.type,row.mediaId):null;
           // The delivered body decides (a backup or alternative may be another source's file); the library waits for a second install.
-          if(cached?.extras.videoHash&&cached.reference.trusted===true&&row.machineTranslated!==true&&result.shareable===true)try{syncLibrary.publish({owner:row.owner,...(config?.torboxApiKey?{account:config.torboxApiKey}:{}),mediaId:row.mediaId,mediaType:row.type,videoHash:cached.extras.videoHash.toLowerCase(),release:row.extras.filename?.slice(0,300)||row.filename,body:result.body,agreement:result.agreement!,corrected:true,offset:result.offset,rate:result.rate});}catch{console.warn(JSON.stringify({event:'automatic_sync_publish_failed',stage:'selection'}));}
+          if(cached?.extras.videoHash&&cached.reference.trusted===true&&row.machineTranslated!==true&&result.shareable===true)try{syncLibrary.publish({owner:row.owner,...(config?.torboxApiKey?{account:config.torboxApiKey}:{}),mediaId:row.mediaId,mediaType:row.type,videoHash:cached.extras.videoHash.toLowerCase(),release:row.extras.filename?.slice(0,300)||row.filename,body:result.body,agreement:result.agreement!,corrected:true,offset:result.offset,rate:result.rate});}catch(error){console.warn(JSON.stringify({event:'automatic_sync_publish_failed',stage:'selection',mediaId:row.mediaId,reason:errorDetail(error)}));}
         }
         const out=playerBody(result.body,!!row.fallback?.flags?.includes('s'));return send(res,200,out,subtitleContentType(out));
       }catch(error){

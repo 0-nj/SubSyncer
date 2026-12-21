@@ -149,3 +149,18 @@ it('ignores a saved synced-only choice: every result stays listed',async()=>{
   expect(await list()).toHaveLength(2);
  }finally{await new Promise<void>(r=>server.close(()=>r()));rmSync(dir,{recursive:true,force:true});}
 });
+
+it('logs which source let a pick down, and how (2026-12-21: 215 picks ended in a bare 504)',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'selection-failed-http-'));vi.stubEnv('CONFIG_DIR',join(dir,'configs'));
+ const users=new UserConfigStore(join(dir,'configs')),token=users.save(validateUserConfig({}));
+ vi.spyOn(SelectionRecheck.prototype,'get').mockReturnValue({owner:token,mediaId:'tt1',type:'movie',extras:{},original:'',sourceUrl:'https://cdn.example/private-key.srt',filename:'Private.srt',language:'ar',fallback:{offset:0,rate:1,flags:''}});
+ vi.spyOn(outbound,'remoteFetch').mockImplementation(async()=>new Response('down',{status:503}));
+ const warn=vi.spyOn(console,'warn').mockImplementation(()=>{}),server=createServer(createApp(loadConfig({PUBLIC_MODE:'true'}),{users,syncLibrary:new SharedSyncLibrary()}));
+ try{
+  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
+  const response=await fetch('http://127.0.0.1:'+(server.address() as AddressInfo).port+'/select/'+'q'.repeat(32)+'.srt');expect(response.status).toBeGreaterThanOrEqual(500);
+  const line=warn.mock.calls.map(c=>String(c[0])).find(l=>l.includes('selection_file_failed'))!;
+  expect(JSON.parse(line)).toMatchObject({event:'selection_file_failed',source:'cdn.example',status:503,waitedMs:expect.any(Number)});
+  expect(line).not.toMatch(/private-key|Private\.srt/);expect(line).not.toContain(token);
+ }finally{await new Promise<void>(r=>server.close(()=>r()));rmSync(dir,{recursive:true,force:true});}
+},15000);

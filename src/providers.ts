@@ -22,7 +22,7 @@ import { providerSaysAi } from './provider-ai.js';
 import { validateSources, type SourceValidation } from './source-validation.js';
 import { SubtitleCatSource, SUBTITLECAT_HEADERS } from './subtitlecat.js';
 import { gestdownSearch } from './gestdown.js';
-import { tvsubtitlesSearch, tvsubtitlesZipUrl, TVSUBTITLES_HEADERS } from './tvsubtitles.js';
+import { tvsubtitlesSearch, tvsubtitlesTried, tvsubtitlesZipUrl, TVSUBTITLES_HEADERS, TVSUBTITLES_TIMEOUT_MS } from './tvsubtitles.js';
 import { moviesubtitlesSearch, MOVIESUBTITLES_HEADERS } from './moviesubtitles.js';
 import { subtitulamosSearch } from './subtitulamos.js';
 import { altyazidbSearch, altyazidbDownload } from './altyazidb.js';
@@ -98,7 +98,7 @@ export interface ProviderResult {subtitles:RawSubtitle[];errors:string[];stableE
 /** Each adapter enters the same ranking/verification pipeline; credentials never enter a result URL. */
 /** Sources not waited for when the others already answered (see enough in search). */
 const SEARCH_REST_MS=120000;
-const LATE_SOURCES=new Set(['AnimeTosho','AltyaziDB','TsukiHime']);
+const LATE_SOURCES=new Set(['AnimeTosho','AltyaziDB','TsukiHime','TVsubtitles']);
 type SearchPart={name:string;subtitles:RawSubtitle[];error:string|null;latencyMs:number};
 type SearchState=SearchBatch<SearchPart>;
 export class ProviderHub {
@@ -226,14 +226,14 @@ export class ProviderHub {
   this.tickets.delete(token);
  }
  /** A provider's own server error (502/503/504) is usually momentary: one more try a second later. */
- private async fetchRetry(url:string,init:RequestInit):Promise<Response> {
-  const r=await this.fetchImpl(url,{...init,signal:AbortSignal.timeout(15000)});
+ private async fetchRetry(url:string,init:RequestInit,timeoutMs=15000):Promise<Response> {
+  const r=await this.fetchImpl(url,{...init,signal:AbortSignal.timeout(timeoutMs)});
   if(r.status!==502&&r.status!==503&&r.status!==504)return r;
   await r.arrayBuffer().catch(()=>{});await new Promise(done=>setTimeout(done,1000));
-  return this.fetchImpl(url,{...init,signal:AbortSignal.timeout(15000)});
+  return this.fetchImpl(url,{...init,signal:AbortSignal.timeout(timeoutMs)});
  }
- private async text(url:string,headers:Record<string,string>={}, archive: ArchiveOptions = {}):Promise<string> {
-  const r=await this.fetchRetry(url,{headers});if(!r.ok) throw await providerError(r);
+ private async text(url:string,headers:Record<string,string>={}, archive: ArchiveOptions = {},timeoutMs?:number):Promise<string> {
+  const r=await this.fetchRetry(url,{headers},timeoutMs);if(!r.ok) throw await providerError(r);
   // readBoundedBody already refuses anything over the limit.
   const b=new Uint8Array(await readBoundedBody(r,10_000_000));
   if(isArchive(b)) return extractFromPack(b,archive);
@@ -303,6 +303,8 @@ export class ProviderHub {
    throw error;
   }).finally(()=>{t.pending=undefined;});return t.pending;
  }
+ /** The source a link's file comes from; undefined once its ticket is gone. */
+ sourceOf(token:string):string|undefined{return this.tickets.get(token)?.source;}
  /** The file behind this link is already held here (memory or disk): reading it spends no download. */
  async isStored(token:string):Promise<boolean>{
   const t=this.tickets.get(token);
@@ -399,7 +401,7 @@ export class ProviderHub {
   }]);
   if(imdb && type==='series' && season && episode) jobs.push(['TVsubtitles',async()=>{
    const list=await this.library.list('tvsubtitles',[type,imdb,season,episode,asked],()=>tvsubtitlesSearch(this.fetchImpl,type,imdb,season,episode,asked));
-   return list.map(s=>this.ticket(c,'tvsubtitles',s.id,s.language,s.release,async()=>this.text(await tvsubtitlesZipUrl(this.fetchImpl,s.id),TVSUBTITLES_HEADERS,{...ep,language:s.language}),id));
+   return list.map(s=>this.ticket(c,'tvsubtitles',s.id,s.language,s.release,async()=>{const zip=await tvsubtitlesZipUrl(this.fetchImpl,s.id);return tvsubtitlesTried(()=>this.text(zip,TVSUBTITLES_HEADERS,{...ep,language:s.language},TVSUBTITLES_TIMEOUT_MS));},id));
   }]);
   // Keyless sites added 2026-12-02 (from USS's source list): Moviesubtitles.org (films, many languages incl. Arabic and
   // Brazilian Portuguese), Subtitulamos.tv (series: English, Spanish, French, Catalan, Galician), AltyaziDB (Turkish, English).
@@ -569,6 +571,7 @@ export class ProviderHub {
   }
   // Stremio receives a single response; late background rows cannot update its picker.
   // Plenty of rows already in: stop waiting for the slow sources (after SearchBatch's short grace).
+  // TVsubtitles joined them on 2026-12-21: 8-17 s for one page, p90 12 s.
   // Slow sources that rarely add a row (prod 2026-12-08: AnimeTosho p90 8 s on anime with rows 8% of the time, AltyaziDB
   // over 3 s in 1,168 searches with rows 6%) are not waited for once every other source has answered with something:
   // they finish in the background and the next request (same search, kept 5 minutes) has their rows.

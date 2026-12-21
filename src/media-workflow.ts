@@ -1,5 +1,5 @@
 import { ORACLE_LANGUAGES } from './ai/oracle.js';
-import {checkAISource,SourceMismatchError,NO_SOURCE_MESSAGE} from './ai/source-timing.js';
+import {checkAISource,SourceMismatchError,NO_SOURCE_MESSAGE,markSourceBusy} from './ai/source-timing.js';
 import {chooseSource,compareEnglishSources,scoreEnglishSource,CLEAN_SOURCE,type SourceCandidate,type SourceQuality} from './ai/source-quality.js';
 import {readJsonBody} from './request-body.js';
 import {ACTIVITY_PAGE_LIMIT,effectiveDailyLimit,queueLimit} from './runtime-settings.js';
@@ -185,7 +185,7 @@ export class MediaWorkflow {
   const media=await beforeDeadline(this.metadata.resolve({mediaId:target.mediaId.split(':')[0],mediaType:target.type},'en').catch(()=>null),Math.min(deadline,Date.now()+5000),()=>null);
   const preferred=['en',media?.originalLanguage].filter((v):v is string=>!!v&&canonicalLanguage(v)!==targetOf(config)).filter((v,i,all)=>all.findIndex(other=>canonicalLanguage(other)===canonicalLanguage(v))===i);
   const searchOrder=[...preferred,''];
-  let mismatched=0,unaligned:{subtitle:string;trusted:boolean}|undefined;
+  let mismatched=0,unanswered=false,unaligned:{subtitle:string;trusted:boolean}|undefined;
   const parts=target.mediaId.split(':');
   for(const language of searchOrder){
    if(Date.now()>=deadline)break;
@@ -195,6 +195,7 @@ export class MediaWorkflow {
    const params=Object.entries({...extras,...(language?{langs:stremioLanguage(language)}:{})}).filter(([,value])=>value!==undefined).map(([key,value])=>encodeURIComponent(key)+'='+encodeURIComponent(String(value))).join('&');
    const path=base+(params?'/'+params:'')+'.json';
    const [merged,direct]=await this.searchSources(c,target.type,target.mediaId,extras,path,phaseDeadline);
+   if(merged.failed.length||direct.errors.length)unanswered=true;
    const sources=[...merged.subtitles,...direct.subtitles].filter(s=>(!language||canonicalLanguage(s.lang)===canonicalLanguage(language))&&canonicalLanguage(s.lang)!==targetOf(config)&&!s.machineTranslated&&!/community/i.test(s.source||s.upstream||''));
    if(!sources.length)continue;
    const prepared=await beforeDeadline(timing,Math.min(deadline-3000,Date.now()+10000),()=>null);
@@ -225,7 +226,7 @@ export class MediaWorkflow {
    if(unaligned)return unaligned;
   }
   if(mismatched)throw new SourceMismatchError();
-  throw Error(NO_SOURCE_MESSAGE);
+  throw unanswered?markSourceBusy(Error(NO_SOURCE_MESSAGE)):Error(NO_SOURCE_MESSAGE);
  }
  /** The best-written of the top English candidates, among those that fit the video equally well. They load together, so
   *  a slow or dead first file costs no extra time; once one is good enough the others only get a moment to arrive. */
