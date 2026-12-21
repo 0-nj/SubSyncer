@@ -84,6 +84,25 @@ describe('track check in the timing service',()=>{
   await vi.waitFor(async()=>expect((await s.reference(config(),hint,'series','tt1:1:15'))?.voiceChecked).toBe('fixed'));
   expect(listen).toHaveBeenCalledTimes(2);
  });
+ it('stores no answer when the host refused the reads that would have decided',async()=>{
+  const {TimingError}=await import('../src/video-sync/diagnostics.js');
+  const dir=join(state,'refused');
+  let refuse=false;
+  const listen=vi.fn(async(reader:{read(from:number,to:number):Promise<unknown>})=>{refuse=true;await reader.read(500000,500100).catch(()=>{});refuse=false;return null;});
+  const s=new VideoTimingService({cacheDir:dir,waitMs:2000,backgroundSampling:false,
+   findFiles:async()=>[{name:hint.filename,size,url:'https://cdn.torbox.app/track-video',source:'torbox'}],
+   reader:()=>({read:async(from:number)=>{if(refuse)throw new TimingError('refused','rate_limited',true);return {bytes:from===0?head:tail,size,url:'https://cdn.torbox.app/track-video'};},close(){},bytesRead:131072}) as unknown as VideoReader,
+   indexed:async()=>[track(tl('e9_wrong'))] as never,sample:async()=>null,speech:listen as never});
+  await s.reference(config(),hint,'series','tt1:1:16');
+  expect(s.checkTrack(config(),hint,'series','tt1:1:16')).toBe(true);
+  await vi.waitFor(()=>expect(listen).toHaveBeenCalledTimes(2));
+  await new Promise(r=>setTimeout(r,50));
+  expect((await s.reference(config(),hint,'series','tt1:1:16'))?.voiceChecked).toBeUndefined();
+  // After the pause (a restart forgets it) the check runs again.
+  const later=service(tl('e9_wrong'),vi.fn(async()=>all),dir);
+  await later.reference(config(),hint,'series','tt1:1:16');
+  expect(later.checkTrack(config(),hint,'series','tt1:1:16')).toBe(true);
+ });
  it('moves nothing when both reads together stay undecided, and does not read again',async()=>{
   const listen=vi.fn().mockResolvedValueOnce(part(0,3)).mockResolvedValue(null),s=service(tl('e9_wrong'),listen,join(state,'quiet'));
   const before=(await s.reference(config(),hint,'series','tt1:1:14'))!;

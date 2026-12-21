@@ -673,9 +673,13 @@ export class VideoTimingService {
             const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
             if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase())continue;
             source=file.source;found=true;this.rememberAudioSource(key,file,origins);
+            // A window whose read was refused only counts as unheard there, so the refusal is kept here.
+            let refused:unknown;
+            const watched={get remainingBytes(){return reader.remainingBytes;},read:async(...args:Parameters<typeof reader.read>)=>{
+              try{return await reader.read(...args);}catch(error){if(timingFailure(error).retryable)refused??=error;throw error;}}};
             const listen=(points:number[],maxWindowSeconds:number)=>{
               const before=windows;
-              return (this.options.speech??sampleSpeech)(reader,head.url,head.size,deadline,{points,maxWindowSeconds,budgetBytes:reader.remainingBytes,chunkBytes:AUDIO_SYNC.chunkBytes,
+              return (this.options.speech??sampleSpeech)(watched,head.url,head.size,deadline,{points,maxWindowSeconds,budgetBytes:reader.remainingBytes,chunkBytes:AUDIO_SYNC.chunkBytes,
                 onWindows:(tried,heard,voices)=>{windows={tried:tried+(before?.tried??0),heard:heard+(before?.heard??0),voices:voices+(before?.voices??0)};}});
             };
             // Too few voices to place the main track (or to report at all): the extra windows are read too, once (Dexter
@@ -687,6 +691,8 @@ export class VideoTimingService {
               const extra=await listen(AUDIO_DENSE_POINTS,AUDIO_DENSE_SECONDS);
               speech=short?mergeDense(short,extra):extra&&mergeDense(extra,null);
             }
+            // Undecided because the host refused reads (TorBox 429): not an answer, so not stored; tried again later.
+            if(refused&&(!speech||!trackDecided(this.storedEmbedded(config,hint)??embedded,speech)))throw refused;
             if(!speech){skip('no_usable_tracks',source);this.audioFailures.set(key,Date.now()+AUDIO_SYNC.retryAfterMs);break;}
             // The tracks as stored now: a reference read again meanwhile is checked as it is.
             const now=this.storedEmbedded(config,hint)??embedded,fixes=trackFixes(now,speech);
