@@ -53,7 +53,7 @@ describe('track check in the timing service',()=>{
   expect(before.method).toBe('mkv-index');expect(before.voiceChecked).toBeUndefined();
   expect(s.checkTrack(config(),hint,'series','tt1:1:10')).toBe(true);
   await vi.waitFor(async()=>expect((await s.reference(config(),hint,'series','tt1:1:10'))?.voiceChecked).toBe('fixed'));
-  expect(listen.mock.calls[0]![4]).toMatchObject({points:[.1,.26,.42,.58,.74,.9],maxWindowSeconds:20});
+  expect((listen.mock.calls as unknown[][])[0]![4]).toMatchObject({points:[.1,.26,.42,.58,.74,.9],maxWindowSeconds:20});
   const after=(await s.reference(config(),hint,'series','tt1:1:10'))!;
   expect(after.method).toBe('mkv-index');
   expect(after.timeline[0]!-before.timeline[0]!).toBeCloseTo(-2.4,0);
