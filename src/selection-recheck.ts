@@ -235,7 +235,10 @@ export class SelectionRecheck {
       const near=closeness(next);
       if(near>=own+CLOSER&&near>(best?.closeness??0))best={result:next,closeness:near};
      }
-     if(best)result={...best.result,attempts:result.attempts,fallbackUsed:true,closer:true};
+     if(best){
+      result={...best.result,attempts:result.attempts,fallbackUsed:true,closer:true};
+      console.log(JSON.stringify({event:'selection_closer',mediaId:row.mediaId,picked:Math.round(own*100)/100,served:Math.round(best.closeness*100)/100,reference:track?'track':'voices'}));
+     }
     }
     if(result.timingStatus!=='confirmed'&&result.timingStatus!=='corrected'){
      for(const alternative of row.alternatives??[]){
@@ -252,7 +255,10 @@ export class SelectionRecheck {
     if(result.fallbackUsed===true&&result.closer!==true&&!held&&synced(result)&&Date.now()<selectionDeadline){
      const clean=rewriteSubtitle(selected.original,{url:originalUrl,offset:0,rate:1,flags:row.fallback.flags});
      const plan=planByWords(clean,result.body),body=plan?retimeSubtitle(clean,plan):null;
-     if(plan&&body)result={...result,body,timingStatus:plan.segments.every(s=>Math.abs(s.delta)<.05)&&(plan.rate??1)===1?'confirmed':'corrected',shareable:false,filename:selected.filename,fallbackUsed:false,wordTimed:true,offset:0,rate:1,moved:Math.max(...plan.segments.map(s=>Math.abs(s.delta)))};
+     if(plan&&body){
+      result={...result,body,timingStatus:plan.segments.every(s=>Math.abs(s.delta)<.05)&&(plan.rate??1)===1?'confirmed':'corrected',shareable:false,filename:selected.filename,fallbackUsed:false,wordTimed:true,offset:0,rate:1,moved:Math.max(...plan.segments.map(s=>Math.abs(s.delta)))};
+      console.log(JSON.stringify({event:'selection_word_timed',mediaId:row.mediaId,steps:plan.segments.length,rate:plan.rate??1,matched:Math.round(plan.matched*100)/100,moved:Math.round(result.moved!*100)/100}));
+     }else console.log(JSON.stringify({event:'selection_word_timing_skipped',mediaId:row.mediaId,reason:plan?'retime_failed':'no_plan'}));
     }
     if(needsMore&&result.timingStatus!=='confirmed'&&result.timingStatus!=='corrected')this.timing.densifyAudio(config,prepared.extras,row.type,row.mediaId);
     // Moved a second or more by the file's own tracks: those tracks are checked against the voices once (service checkTrack).
