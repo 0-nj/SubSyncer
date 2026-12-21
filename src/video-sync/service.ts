@@ -98,6 +98,16 @@ export const AUDIO_SYNC={
   dailyBytes:()=>audioDailyGb()*1024**3,
   deadlineMs:4*60000,chunkBytes:2*1024*1024,queue:8,retryAfterMs:6*3600000,
 };
+/** Tries at the extra windows when the host refuses reads; after the last, what was heard is kept as final. */
+export const DENSE_TRIES=3;
+/** Wait before audio is read again after a failure: a rate limit (TorBox 429, about 5 minutes) passes soon. */
+const audioPause=(error:unknown)=>{const f=timingFailure(error);return f.code==='rate_limited'?Math.min(AUDIO_SYNC.retryAfterMs,Math.max(10*60000,f.retryAfterMs??0)):AUDIO_SYNC.retryAfterMs;};
+/** The reader, keeping the first temporary refusal: a window whose read was refused only counts as unheard in sampleSpeech. */
+const watchReader=(reader:VideoReader)=>{
+  const watch={refused:undefined as unknown,get remainingBytes(){return reader.remainingBytes;},read:async(...args:Parameters<VideoReader['read']>)=>{
+    try{return await reader.read(...args);}catch(error){if(timingFailure(error).retryable)watch.refused??=error;throw error;}}};
+  return watch;
+};
 /** Daily video bytes read through one installation's own stream addons or links. */
 export const UNTRUSTED_DAILY_BYTES=envBytes('VIDEO_UNTRUSTED_DAILY_BYTES',2*1024**3);
 /** Poll interval while waiting for the player to add the file to TorBox. Each poll lists the account (three to four API calls). */
@@ -154,6 +164,8 @@ export class VideoTimingService {
   /** Voice pitch per video and installation (voiceTrack), kept 24 h; a running read is shared. */
   private voices=new Map<string,{track:Promise<VoiceTrack|null>;expires:number}>();
   private audioFailures=new Map<string,number>();
+  /** Extra windows the host refused: when a later play may ask for them again, and the tries so far (DENSE_TRIES). */
+  private denseRetry=new Map<string,{at:number;tries:number}>();
   /** The file each audio timing was read from, so the extra windows (densifyAudio) read the same file. */
   private audioSources=new Map<string,{file:VideoFile;origins:string[];expires:number}>();
   private audioRunning=false;
@@ -331,12 +343,13 @@ export class VideoTimingService {
       if(hit&&hit.expires>Date.now())extras={...hint,...hit.extras};
     }
     const reference=this.peek(config,extras,type,id);
+    if(reference)this.resumeDense(config,extras,type,id,reference);
     return reference?{extras,reference,status:'ready'}:null;
   }
   async reference(config:Config,hint:RequestExtras,type:string,id:string):Promise<VideoTimingReference|null> {
     if(!config.verify||!config.autoShift||!hint.videoHash||!/^[0-9a-f]{16}$/i.test(hint.videoHash))return null;
     const key=this.key(config,hint,type,id);
-    const stored=this.stored(config,hint);if(stored)return stored;
+    const stored=this.stored(config,hint);if(stored){this.resumeDense(config,hint,type,id,stored);return stored;}
     if(!hasVideoConnection(config))return null;
     const hit=this.cache.get(key);if(hit&&hit.expires>Date.now())return hit.value;
     // Work is shared only between requests whose results may be shared.
@@ -624,14 +637,18 @@ export class VideoTimingService {
       try{
         const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
         if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase())throw Object.assign(new Error('hash mismatch'),{code:'hash_mismatch'});
-        const speech=await (this.options.speech??sampleSpeech)(reader,head.url,head.size,deadline,{budgetBytes:reader.remainingBytes,onBudget:bytes=>{estimate=bytes;},chunkBytes:AUDIO_SYNC.chunkBytes,onWindows:(tried,heard,voices)=>{windows={tried,heard,voices};}});
+        const watched=watchReader(reader);
+        const speech=await (this.options.speech??sampleSpeech)(watched,head.url,head.size,deadline,{budgetBytes:reader.remainingBytes,onBudget:bytes=>{estimate=bytes;},chunkBytes:AUDIO_SYNC.chunkBytes,onWindows:(tried,heard,voices)=>{windows={tried,heard,voices};}});
         if(estimate!==undefined)throw Object.assign(new Error('audio budget'),{code:'read_budget'});
+        if(!speech&&watched.refused)throw watched.refused;
         if(!speech)throw Object.assign(new Error('no speech'),{code:'no_usable_tracks'});
         this.shared.set(this.audioKey(config,hint),{timeline:speech.onsets,speech,source:'embedded',method:'audio',bytesRead:reader.bytesRead,trusted:false,fingerprint:videoFingerprint(head.size,head.bytes,tail.bytes),videoSize:head.size});
         this.report({event:'video_timing_ready',stage:'audio',mediaId:id,source:file.source,cues:speech.onsets.length,bytes:reader.bytesRead,elapsedMs:Date.now()-started,background:true,...windows});
         denser=!speech.dense&&speech.onsets.length<AUDIO_EAGER_DENSE_VOICES;
+        // The host is refusing reads now: the extra windows wait for a later play.
+        if(denser&&watched.refused){denser=false;this.retryDenseLater(key,watched.refused,0);}
       }catch(error){
-        this.audioFailures.set(key,Date.now()+AUDIO_SYNC.retryAfterMs);
+        this.audioFailures.set(key,Date.now()+audioPause(error));
         while(this.audioFailures.size>1000)this.audioFailures.delete(this.audioFailures.keys().next().value!);
         const code=(error as {code?:string}).code;
         this.report({event:'video_timing_failure',stage:'audio',mediaId:id,source:file.source,...(code==='hash_mismatch'||code==='no_usable_tracks'||code==='read_budget'?{code,retryable:false}:timingFailure(error)),bytes:estimate??reader.bytesRead,elapsedMs:Date.now()-started,background:true,...windows});
@@ -673,10 +690,7 @@ export class VideoTimingService {
             const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
             if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase())continue;
             source=file.source;found=true;this.rememberAudioSource(key,file,origins);
-            // A window whose read was refused only counts as unheard there, so the refusal is kept here.
-            let refused:unknown;
-            const watched={get remainingBytes(){return reader.remainingBytes;},read:async(...args:Parameters<typeof reader.read>)=>{
-              try{return await reader.read(...args);}catch(error){if(timingFailure(error).retryable)refused??=error;throw error;}}};
+            const watched=watchReader(reader);
             const listen=(points:number[],maxWindowSeconds:number)=>{
               const before=windows;
               return (this.options.speech??sampleSpeech)(watched,head.url,head.size,deadline,{points,maxWindowSeconds,budgetBytes:reader.remainingBytes,chunkBytes:AUDIO_SYNC.chunkBytes,
@@ -692,7 +706,7 @@ export class VideoTimingService {
               speech=short?mergeDense(short,extra):extra&&mergeDense(extra,null);
             }
             // Undecided because the host refused reads (TorBox 429): not an answer, so not stored; tried again later.
-            if(refused&&(!speech||!trackDecided(this.storedEmbedded(config,hint)??embedded,speech)))throw refused;
+            if(watched.refused&&(!speech||!trackDecided(this.storedEmbedded(config,hint)??embedded,speech)))throw watched.refused;
             if(!speech){skip('no_usable_tracks',source);this.audioFailures.set(key,Date.now()+AUDIO_SYNC.retryAfterMs);break;}
             // The tracks as stored now: a reference read again meanwhile is checked as it is.
             const now=this.storedEmbedded(config,hint)??embedded,fixes=trackFixes(now,speech);
@@ -705,7 +719,7 @@ export class VideoTimingService {
         }
         if(!found)skip('no_candidates');
       }catch(error){
-        this.audioFailures.set(key,Date.now()+AUDIO_SYNC.retryAfterMs);
+        this.audioFailures.set(key,Date.now()+audioPause(error));
         this.report({event:'video_timing_failure',stage:'audio',operation:'track-check',mediaId:id,...(source?{source}:{}),...timingFailure(error),bytes,elapsedMs:Date.now()-started,background:true,...windows});
       }finally{this.audioDay.bytes+=bytes;this.audioKeys.delete(key);}
     });
@@ -722,7 +736,7 @@ export class VideoTimingService {
   densifyAudio(config:Config,hint:RequestExtras,type:string,id:string):boolean{
     if(!audioSync()||!hint.videoHash)return false;
     const key=this.scopedKey(config,hint),slot=this.audioKey(config,hint),current=this.shared.get(slot),known=this.audioSources.get(key);
-    if(current?.method!=='audio'||!current.speech||(current.speech as SpeechReference).dense||this.audioKeys.has(key))return false;
+    if(current?.method!=='audio'||!current.speech||(current.speech as SpeechReference).dense||this.audioKeys.has(key)||(this.denseRetry.get(key)?.at??0)>Date.now())return false;
     const skip=(code:TimingFailure['code'],source?:VideoFile['source'])=>this.report({event:'video_timing_failure',stage:'audio',operation:'dense',mediaId:id,...(source?{source}:{}),code,retryable:false,background:true});
     const day=new Date().toISOString().slice(0,10);if(this.audioDay.day!==day)this.audioDay={day,bytes:0};
     if(this.audioDay.bytes>=AUDIO_SYNC.dailyBytes()){skip('read_budget');return false;}
@@ -730,7 +744,7 @@ export class VideoTimingService {
     this.audioKeys.add(key);
     this.audio.push(async()=>{
       const started=Date.now(),deadline=started+AUDIO_SYNC.deadlineMs;
-      let windows:{tried:number;heard:number;voices:number}|undefined,extra:SpeechReference|null=null,bytes=0,source:VideoFile['source']|undefined;
+      let windows:{tried:number;heard:number;voices:number}|undefined,extra:SpeechReference|null=null,bytes=0,source:VideoFile['source']|undefined,refused:unknown;
       try{
         const origins=known&&known.expires>Date.now()?known.origins:(config.streamAddons??[]).map(url=>new URL(url).origin);
         const files=known&&known.expires>Date.now()?[known.file]:await (this.options.findFiles??findVideoFiles)(config,hint,type,id,{...this.options,skipImmediateRefresh:true});
@@ -741,20 +755,27 @@ export class VideoTimingService {
             const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
             if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase())continue;
             source=file.source;this.rememberAudioSource(key,file,origins);
-            extra=await (this.options.speech??sampleSpeech)(reader,head.url,head.size,deadline,{points:AUDIO_DENSE_POINTS,maxWindowSeconds:AUDIO_DENSE_SECONDS,budgetBytes:reader.remainingBytes,chunkBytes:AUDIO_SYNC.chunkBytes,onWindows:(tried,heard,voices)=>{windows={tried,heard,voices};}});
+            const watched=watchReader(reader);
+            extra=await (this.options.speech??sampleSpeech)(watched,head.url,head.size,deadline,{points:AUDIO_DENSE_POINTS,maxWindowSeconds:AUDIO_DENSE_SECONDS,budgetBytes:reader.remainingBytes,chunkBytes:AUDIO_SYNC.chunkBytes,onWindows:(tried,heard,voices)=>{windows={tried,heard,voices};}});
+            refused=watched.refused;
             break;
           }finally{reader.close();bytes+=reader.bytesRead;}
         }
-        if(extra)this.report({event:'video_timing_ready',stage:'audio',operation:'dense',mediaId:id,...(source?{source}:{}),cues:extra.onsets.length,bytes,elapsedMs:Date.now()-started,background:true,...windows});
+        if(refused)this.report({event:'video_timing_failure',stage:'audio',operation:'dense',mediaId:id,...(source?{source}:{}),...timingFailure(refused),bytes,elapsedMs:Date.now()-started,background:true,...windows});
+        else if(extra)this.report({event:'video_timing_ready',stage:'audio',operation:'dense',mediaId:id,...(source?{source}:{}),cues:extra.onsets.length,bytes,elapsedMs:Date.now()-started,background:true,...windows});
         else skip(source?'no_usable_tracks':'no_candidates',source);
       }catch(error){
+        if(timingFailure(error).retryable)refused=error;
         this.report({event:'video_timing_failure',stage:'audio',operation:'dense',mediaId:id,...(source?{source}:{}),...timingFailure(error),bytes,elapsedMs:Date.now()-started,background:true,...windows});
       }finally{
         this.audioDay.bytes+=bytes;this.audioKeys.delete(key);
         // Marked dense once the file was read (or found to have no speech): one extra read per video, never a loop.
-        // Not found at all: left as it is, so a later play can try again.
+        // Not found at all: left as it is, so a later play can try again. Refused by the host (TorBox 429): what was heard is
+        // left out and all of the extra windows are read again on a later play, a few times at most.
+        const tries=(this.denseRetry.get(key)?.tries??0)+1,again=!!refused&&tries<DENSE_TRIES;
+        if(again)this.retryDenseLater(key,refused,tries);else this.denseRetry.delete(key);
         const now=this.shared.get(slot);
-        if(source&&now?.method==='audio'&&now.speech){
+        if(!again&&source&&now?.method==='audio'&&now.speech){
           const add=extra?.windows.length?extra:undefined;
           const merged=mergeDense(now.speech as SpeechReference,extra);
           this.shared.set(slot,{...now,speech:merged,timeline:merged.onsets,...(add?{bytesRead:(now.bytesRead??0)+bytes}:{})});
@@ -763,6 +784,14 @@ export class VideoTimingService {
     });
     void this.drainAudio();
     return true;
+  }
+  private retryDenseLater(key:string,error:unknown,tries:number){
+    this.denseRetry.delete(key);this.denseRetry.set(key,{at:Date.now()+audioPause(error),tries});
+    while(this.denseRetry.size>1000)this.denseRetry.delete(this.denseRetry.keys().next().value!);
+  }
+  /** Extra windows refused earlier are asked for again once their pause is over (called when a play uses the timing). */
+  private resumeDense(config:Config,hint:RequestExtras,type:string,id:string,reference:VideoTimingReference){
+    if(reference.speech&&this.denseRetry.has(this.scopedKey(config,hint)))this.densifyAudio(config,hint,type,id);
   }
   private async drainAudio():Promise<void>{
     if(this.audioRunning)return;this.audioRunning=true;

@@ -11,6 +11,7 @@ import type {Candidate} from '../src/types.js';
 import {speechSegments,detectSpeech} from '../src/video-sync/speech.js';
 import {loadConfig} from '../src/config.js';
 import {VideoTimingService,type VideoTimingReference} from '../src/video-sync/service.js';
+import {TimingError} from '../src/video-sync/diagnostics.js';
 import {videoHash,type VideoReader} from '../src/video-sync/range.js';
 import {audioSync,audioOnly,saveRuntimeSettings} from '../src/runtime-settings.js';
 
@@ -201,6 +202,64 @@ describe('audio sync in the timing service',()=>{
   expect(restarted.densifyAudio(config(),hint,'series','tt1:1:4')).toBe(true);
   await vi.waitFor(async()=>expect((await restarted.reference(config(),hint,'series','tt1:1:4'))?.speech).toMatchObject({dense:true}));
   expect((await restarted.reference(config(),hint,'series','tt1:1:4'))!.speech!.onsets).toHaveLength(many.onsets.length+3);
+ });
+ describe('when the host refuses reads (TorBox 429)',()=>{
+  const extra={windows:[[250,270],[550,570]] as Array<[number,number]>,onsets:[251,255,260,551,556,562],duration:900};
+  type Reader={read(from:number,to:number):Promise<unknown>};
+  /** `refuse` per audio read, in order: whether a window's read is refused, as sampleSpeech swallows it. */
+  const refusing=(refuse:boolean[],answer:(dense:boolean)=>unknown,dir:string)=>{
+   let now=false,n=0;
+   const listen=vi.fn(async(reader:Reader,_u:string,_s:number,_d:number,options:{points?:number[]})=>{
+    now=refuse[n++]??false;await reader.read(500000,500100).catch(()=>{});now=false;return answer(!!options.points);});
+   const s=new VideoTimingService({cacheDir:dir,waitMs:2000,backgroundSampling:false,
+    findFiles:async()=>[{name:hint.filename,size,url:'https://cdn.torbox.app/audio-video',source:'torbox'}],
+    reader:()=>({read:async(from:number)=>{if(now)throw new TimingError('refused','rate_limited',true,429,300000);return {bytes:from===0?head:tail,size,url:'https://cdn.torbox.app/audio-video'};},close(){},bytesRead:131072}) as unknown as VideoReader,
+    indexed:async()=>[],sample:async()=>null,speech:listen as never});
+   return {s,listen};
+  };
+  const wait=()=>new Promise(r=>setTimeout(r,50));
+  let clock:ReturnType<typeof vi.spyOn>|undefined;
+  const later=(ms:number)=>{clock?.mockRestore();const real=Date.now.bind(Date);clock=vi.spyOn(Date,'now').mockImplementation(()=>real()+ms);};
+  beforeEach(()=>{process.env.AUDIO_SYNC='true';});
+  afterEach(()=>{clock?.mockRestore();clock=undefined;});
+
+  it('leaves refused extra windows unread, and reads them on a play after the pause',async()=>{
+   const {s,listen}=refusing([false,true,false],dense=>dense?extra:speech,join(state,'refused-dense'));
+   const ask=()=>s.reference(config(),hint,'series','tt1:1:5');
+   await ask();await vi.waitFor(()=>expect(listen).toHaveBeenCalledTimes(2));await wait();
+   const partial=(await ask())!;
+   expect(partial.speech).not.toHaveProperty('dense');expect(partial.speech!.windows).toHaveLength(3);
+   expect(s.densifyAudio(config(),hint,'series','tt1:1:5')).toBe(false);expect(listen).toHaveBeenCalledTimes(2);
+   later(11*60000);
+   s.cached(config(),hint,'series','tt1:1:5');
+   await vi.waitFor(async()=>expect((await ask())?.speech).toMatchObject({dense:true}));
+   expect(listen).toHaveBeenCalledTimes(3);expect((await ask())!.speech!.windows).toHaveLength(5);
+  });
+  it('keeps what was heard after three refused tries, and stops',async()=>{
+   const {s,listen}=refusing([false,true,true,true,true],dense=>dense?extra:speech,join(state,'refused-always'));
+   const ask=()=>s.reference(config(),hint,'series','tt1:1:6');
+   await ask();await vi.waitFor(()=>expect(listen).toHaveBeenCalledTimes(2));await wait();
+   later(11*60000);await ask();await vi.waitFor(()=>expect(listen).toHaveBeenCalledTimes(3));await wait();
+   expect((await ask())!.speech).not.toHaveProperty('dense');
+   later(22*60000);await ask();await vi.waitFor(()=>expect(listen).toHaveBeenCalledTimes(4));await wait();
+   expect((await ask())!.speech).toMatchObject({dense:true});
+   later(60*60000);await ask();await wait();expect(listen).toHaveBeenCalledTimes(4);
+  });
+  it('a refused first read keeps its voices and leaves the extra windows for a later play',async()=>{
+   const {s,listen}=refusing([true,false],dense=>dense?extra:speech,join(state,'refused-first'));
+   const ask=()=>s.reference(config(),hint,'series','tt1:1:7');
+   await ask();await vi.waitFor(()=>expect(listen).toHaveBeenCalledTimes(1));await wait();
+   expect((await ask())!.speech!.onsets).toHaveLength(30);expect(listen).toHaveBeenCalledTimes(1);
+   later(11*60000);await ask();await vi.waitFor(()=>expect(listen).toHaveBeenCalledTimes(2));
+  });
+  it('a first read refused altogether is tried again after minutes, not hours',async()=>{
+   let heard:unknown=null;
+   const {s,listen}=refusing([true,false],()=>heard,join(state,'refused-all'));
+   const ask=()=>s.reference(config(),hint,'series','tt1:1:8');
+   await ask();await vi.waitFor(()=>expect(listen).toHaveBeenCalledTimes(1));await wait();
+   heard=many;later(11*60000);
+   await ask();await vi.waitFor(async()=>expect(await ask()).toMatchObject({method:'audio'}));
+  });
  });
  it('does not listen when audio sync is off',async()=>{
   const listen=vi.fn(async()=>speech),s=service(listen,join(state,'cache-off'));
