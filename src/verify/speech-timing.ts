@@ -311,7 +311,7 @@ export function fitSpeechJumps(timeline:number[],speech:SpeechTimeline&{dense?:b
  return {...base,plan:{segments,matched:fit.share,...(rate!==1?{rate}:{})},needsMore:false};
 }
 
-export type SpeechDecision={kind:'fit';fit:SpeechFit}|{kind:'plan';plan:RetimePlan;share:number;chance:number}|{kind:'none';needsMore:boolean};
+export type SpeechDecision={kind:'fit';fit:SpeechFit;needsMore?:boolean}|{kind:'plan';plan:RetimePlan;share:number;chance:number}|{kind:'none';needsMore:boolean};
 /** One decision per subtitle and timing: a listed row is checked, then planned again when opened. */
 const decisions=new WeakMap<object,Map<string,SpeechDecision>>();
 /** One shift (or frame rate) when it fits well; else ad-break steps; else jumps between cuts. A fair one-shift fit is
@@ -327,7 +327,8 @@ export function speechDecision(timeline:number[],speech:SpeechTimeline&{dense?:b
   // With no one-shift fit at all, a subtitle for another frame rate drifts too far for any rate-1 path: every rate is tried.
   const jumps=fitSpeechJumps(timeline,speech,fit?(fit.rate!==1?[fit.rate]:[]):RATES);
   if(jumps?.plan&&(!fit||jumps.share>=fit.share+JUMP.overFit))return {kind:'plan',plan:jumps.plan,share:jumps.share,chance:jumps.chance};
-  if(fit)return {kind:'fit',fit};
+  // A fair fit whose voices hint at a jump they are too few to place: kept for now, and the extra windows are asked for.
+  if(fit)return {kind:'fit',fit,...(jumps?.needsMore?{needsMore:true}:{})};
   return {kind:'none',needsMore:steps?.needsMore===true||jumps?.needsMore===true};
  };
  const decision=decide();
@@ -348,11 +349,11 @@ export function withSpeechTiming(verification:Verification,timeline:number[],spe
   return {...verification,offset:0,rate:1,agreement:decision.share,runnerUp:decision.chance,differentCut:false,groupConsistent:true,maxMovement,
    timingAnchored:true,timingSource:'embedded',speechTiming:true,lineRetime:true};
  }
- const fit=decision.fit;
+ const fit=decision.fit,more=decision.needsMore?{speechNeedsMore:true}:{};
  const first=Math.min(...timeline),last=Math.max(...timeline);
  const maxMovement=Math.max(Math.abs(first*(fit.rate-1)+fit.offset),Math.abs(last*(fit.rate-1)+fit.offset));
  return {...verification,offset:fit.inPlace?0:fit.offset,rate:fit.inPlace?1:fit.rate,agreement:fit.share,runnerUp:fit.runnerUp,differentCut:false,groupConsistent:true,
-  maxMovement:fit.inPlace?0:maxMovement,timingAnchored:true,timingSource:'embedded',speechTiming:true,...(fit.inPlace?{withinSecond:true}:{shiftVerified:true})};
+  maxMovement:fit.inPlace?0:maxMovement,timingAnchored:true,timingSource:'embedded',speechTiming:true,...(fit.inPlace?{withinSecond:true}:{shiftVerified:true}),...more};
 }
 /** The per-stretch retime of a step or jump fit, for the file served when the row is opened. */
 export function speechRetimePlan(timeline:number[],speech:SpeechTimeline&{dense?:boolean}):RetimePlan|null{

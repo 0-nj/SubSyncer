@@ -65,8 +65,12 @@ export function planByWords(body:string,synced:string):RetimePlan|null{
  const ordered=inOrder(anchors);
  if(ordered.length<WORDS.minAnchors)return null;
  const count=(levels:Level[])=>levels.reduce((n,l)=>n+l.anchors.length,0);
- const plain={rate:1,levels:levelsAt(ordered,1)};let best=plain;
- for(const rate of RATES.slice(1)){const levels=levelsAt(ordered,rate);if(count(levels)>=count(plain.levels)*(1+WORDS.rateMargin)&&count(levels)>count(best.levels))best={rate,levels};}
+ // Another rate must anchor clearly more than none; between rates that anchor about as much, the one needing the fewest
+ // stretches is the true one (24/25 and 23.976/25 differ by a second an hour, which a near rate makes up in steps).
+ const plain={rate:1,levels:levelsAt(ordered,1)};
+ const others=RATES.slice(1).map(rate=>({rate,levels:levelsAt(ordered,rate)})).filter(o=>count(o.levels)>=count(plain.levels)*(1+WORDS.rateMargin));
+ const most=Math.max(0,...others.map(o=>count(o.levels)));
+ const best=others.filter(o=>count(o.levels)>=most*.95).sort((a,b)=>a.levels.length-b.levels.length||count(b.levels)-count(a.levels))[0]??plain;
  const {rate,levels}=best,anchored=count(levels);
  if(!levels.length||levels.length>WORDS.maxLevels||anchored<WORDS.minAnchors||anchored<sub.starts.length*WORDS.minCover)return null;
  const starts=[...sub.starts].sort((a,b)=>a-b);
