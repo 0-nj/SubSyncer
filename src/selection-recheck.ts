@@ -14,6 +14,7 @@ import {fetchAndInspect,DEFAULT_FETCH_OPTIONS,type Fetched,inspectContent,subtit
 import {timingReady,partialTiming} from './label/timing.js';
 import {withVideoTiming,lineRetimePlan} from './verify/video-timing.js';
 import {retimeSubtitle} from './verify/line-retime.js';
+import {planByWords} from './verify/word-timing.js';
 import {isShiftSafeToApply} from './shift/rewrite.js';
 import {ResponseCache} from './response-cache.js';
 import {WorkLimiter} from './work-limit.js';
@@ -52,10 +53,21 @@ export function pickedVideoKey(owner:string,mediaId:string,extras:RequestExtras)
 const PICKED_TTL_MS=24*3600000,PICKED_VIDEOS=2000,PICKED_ROWS=60;
 /** `shareable` describes the delivered body (picked file, backup or alternative), not the ticket. */
 /** `moved`: seconds the timing check moved the served file by (most of any line), when it moved it. */
-export interface SelectionResult {moved?:number;body:string;shareable?:boolean;timingStatus:TimingStatus;agreement?:number;offset:number;rate:number;cached:boolean;filename?:string;fallbackUsed?:boolean;attempts?:number;referenceSource?:'embedded'|'hash'|'release'|'none'}
+/** `closer`: the picked file fit loosely and a same-language file fit clearly closer; `wordTimed`: the picked file was
+ *  timed by the words it shares with a file that synced. */
+export interface SelectionResult {closer?:boolean;wordTimed?:boolean;moved?:number;body:string;shareable?:boolean;timingStatus:TimingStatus;agreement?:number;offset:number;rate:number;cached:boolean;filename?:string;fallbackUsed?:boolean;attempts?:number;referenceSource?:'embedded'|'hash'|'release'|'none'}
 const originalUrl='https://selected.invalid/subtitle.srt';
 /** Time left below which no further backup download starts when a checked file is in hand, and how long that file stands in. */
 const SELECTION_HELD_MS=9000,HELD_TTL_MS=60000;
+/** A picked file that syncs but starts fewer than LOOSE of its lines within NEAR seconds of the video's (or, timed by voices,
+ *  meets fewer of them) is compared with the same-language files after it; one CLOSER takes its place (the idea of BttrSubs'
+ *  closest subtitle). A synced translation still starts ~45-60% of its lines that close to an English track. */
+const LOOSE=.45,CLOSER=.15,NEAR=.3;
+function nearShare(starts:number[],track:number[]):number{
+ const sorted=[...starts].sort((a,b)=>a-b);let j=0,hits=0;
+ for(const t of sorted){while(j<track.length&&track[j]!<t-NEAR)j++;if(j<track.length&&Math.abs(track[j]!-t)<=NEAR)hits++;}
+ return sorted.length?hits/sorted.length:0;
+}
 /** Encrypted, bounded tickets retain inspected bytes or a deferred provider URL across restarts. */
 export class SelectionRecheck {
  private store:SelectionStore<StoredSelection>;
@@ -208,6 +220,23 @@ export class SelectionRecheck {
     return {body:corrected?rewriteSubtitle(file.original,{...shift,url:originalUrl,flags:row.fallback.flags}):clean,timingStatus:safe?(corrected?'corrected':'confirmed'):partialTiming(verification)?'partial':verification.differentCut?'mismatch':'unconfirmed',agreement:safe?verification.agreement:undefined,offset:corrected?shift.offset:0,rate:corrected?shift.rate:1,cached:!!cached,filename:file.filename,referenceSource:referenceSource==='embedded'||referenceSource==='hash'||referenceSource==='release'?referenceSource:'none',...(corrected?{moved:verification.maxMovement??Math.abs(shift.offset)}:{})};
     };
     result={...check(selected),attempts:1,fallbackUsed:false};
+    const synced=(r:SelectionResult)=>r.timingStatus==='confirmed'||r.timingStatus==='corrected';
+    const track=reference&&!reference.speech?[...reference.timeline].sort((a,b)=>a-b):undefined;
+    const closeness=(r:SelectionResult)=>track?nearShare(inspectContent(Buffer.from(r.body)).timeline,track):r.agreement??0;
+    const own=synced(result)&&reference&&!held?closeness(result):1;
+    if(own<LOOSE){
+     // Synced, but loosely: a same-language file that fits clearly closer is served instead.
+     let best:{result:SelectionResult;closeness:number}|undefined;
+     for(const alternative of row.alternatives??[]){
+      if(Date.now()>=selectionDeadline)break;
+      if(canonicalLanguage(alternative.language)!==canonicalLanguage(row.language))continue;
+      const next=check(alternative);result.attempts=(result.attempts??1)+1;
+      if(!synced(next))continue;
+      const near=closeness(next);
+      if(near>=own+CLOSER&&near>(best?.closeness??0))best={result:next,closeness:near};
+     }
+     if(best)result={...best.result,attempts:result.attempts,fallbackUsed:true,closer:true};
+    }
     if(result.timingStatus!=='confirmed'&&result.timingStatus!=='corrected'){
      for(const alternative of row.alternatives??[]){
       if(Date.now()>=selectionDeadline)break;
@@ -218,13 +247,21 @@ export class SelectionRecheck {
       }
      }
     }
+    // The picked file did not sync but another file of its language did: the picked file is timed by the words they share
+    // (another release of the same text, for another cut or frame rate), and served when that puts it on the synced one.
+    if(result.fallbackUsed===true&&result.closer!==true&&!held&&synced(result)&&Date.now()<selectionDeadline){
+     const clean=rewriteSubtitle(selected.original,{url:originalUrl,offset:0,rate:1,flags:row.fallback.flags});
+     const plan=planByWords(clean,result.body),body=plan?retimeSubtitle(clean,plan):null;
+     if(plan&&body)result={...result,body,timingStatus:plan.segments.every(s=>Math.abs(s.delta)<.05)&&(plan.rate??1)===1?'confirmed':'corrected',shareable:false,filename:selected.filename,fallbackUsed:false,wordTimed:true,offset:0,rate:1,moved:Math.max(...plan.segments.map(s=>Math.abs(s.delta)))};
+    }
     if(needsMore&&result.timingStatus!=='confirmed'&&result.timingStatus!=='corrected')this.timing.densifyAudio(config,prepared.extras,row.type,row.mediaId);
     // Moved a second or more by the file's own tracks: those tracks are checked against the voices once (service checkTrack).
     if(reference&&!reference.speech&&!reference.voiceChecked&&result.referenceSource==='embedded'&&(result.moved??0)>=1)this.timing.checkTrack(config,prepared.extras,row.type,row.mediaId);
    }
    // A conclusive check teaches the next list of this video; a timeout or missing reference teaches nothing.
    if(row.sourceUrl&&picked&&selected.original&&(reference||english)&&result.timingStatus!=='timeout'){
-    const misfit=result.fallbackUsed===true;
+    // A loose fit replaced by a closer one still fitted: it is not taught as a misfit.
+    const misfit=result.fallbackUsed===true&&result.closer!==true;
     if(misfit||result.timingStatus==='confirmed'||result.timingStatus==='corrected')this.rememberPick(row,subtitleTextHash(selected.original),misfit);
    }
    if(held)result.fallbackUsed=true;
