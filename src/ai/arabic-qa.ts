@@ -59,7 +59,20 @@ const TRANSLATIONESE: Array<[RegExp, string]> = [
   [/(?:^|\s)(?:تم|يتم|سيتم|تمت)\s+[ء-ي]/, '"تم" + verbal noun: use the passive verb (قُتل، سُرق)'],
   [/هيا يا رجل/, '"هيا يا رجل" for "Come on, man": say it naturally'],
   [/انه من المستحيل/, '"إنه من المستحيل": write يستحيل'],
+  // only after a noun with ال: "أمر خاص بي" (private to me) is right
+  [/(?:^|[^ء-ي])[وفبك]?(?:ال|لل)[ء-ي]+\s+(?:ال|لل)خاص(?:ه|ين|ون|ان|تين|تان|ات)?\s+ب(?:ي|ك|كم|كما|كن|ه|ها|هم|هما|هن|نا)(?![ء-ي])/, '"الخاص بك": attach the possessive (سيارتك، هاتفي)'],
+  // بشكل عام / خاص / ما are idioms
+  [/(?:^|[^ء-ي])بشكل\s+(?!(?:عام|خاص|ما|او)(?![ء-ي]))[ء-ي]/, '"بشكل" + adjective: use an adverb or comparative (أفضل، بسرعة، دائماً) unless it is about a shape'],
 ];
+
+/** "لقد وصلت" → "وصلت": the English perfect carried over. Dropped only at the start of a sentence and before a verb
+ *  that cannot be read as an order without it ("لقد غادروا" → "غادروا" would say "leave!"), and kept where the source
+ *  stresses the fact ("I did tell you"). */
+const NEEDLESS_LAQAD = /(^|[\n.!؟?،…:"«]\s*|-\s*)لقد\s+(?=(?:كان|كانا|كانوا|كن|كنا|[ء-يً-ْ]{2,}ت[ً-ْ]?(?:ك|كم|كما|ه|ها|هم|هما|ني|نا)?[ً-ْ]?)(?![ء-يً-ْ]))/g;
+const STRESSED = /\b(?:did|do|does|really|indeed|truly|certainly)\b/i;
+export function dropLaqad(source: string, arabic: string): string {
+  return STRESSED.test(source) ? arabic : arabic.replace(NEEDLESS_LAQAD, '$1');
+}
 // not "you're both": "you're both a coward and a liar" is one person
 const SOURCE_DUAL = /\b(?:you two|both of you|you both|the two of you|you guys both|the pair of you|n?either of you)\b/i;
 const ARABIC_DUAL = /(?:انتما|هما|كما|تما)(?![ء-ي])|[ء-ي]{2,}(?:ان|ين|تان|تين)(?![ء-ي])/;
