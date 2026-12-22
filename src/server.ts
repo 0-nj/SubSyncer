@@ -67,7 +67,7 @@ import { Shield, isAddonRoute, vpnStreams, vpnSubtitles, VPN_FILE, VPN_SRT, SHIE
 import { applyUrlConfig, parseRoute } from './config-url.js';
 import { configureAssets } from './configure.js';
 import { adminStateDir, audioOnly, homeServer, lockedSelfHostSettings, selfHostLocked } from './runtime-settings.js';
-import { aioPlayedFile } from './video-sync/aio-logs.js';
+import { aioLogsConfig, aioPlayedFile } from './video-sync/aio-logs.js';
 import { ownerAvatarFile } from './site-shell.js';
 import { landingPage } from './landing.js';
 import { buildManifest } from './manifest.js';
@@ -1033,8 +1033,8 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           // Missing details cannot identify a video reference. Do not wait for a
           // second request; already observed hints were consumed above with wait=0.
           const timingPreparationPromise=cachedTiming?Promise.resolve(cachedTiming):
-            // TorBox: a play the app named nothing about is guessed from the account (video-sync/guess.ts).
-            parsed.extras.videoHash||parsed.extras.filename||playbackConfig.playbackVideo||playbackConfig.torboxApiKey||playbackConfig.premiumizeApiKey||playbackConfig.realdebridApiKey||playbackConfig.alldebridApiKey
+            // A play the app named nothing about is guessed from the TorBox account (video-sync/guess.ts) or AIOStreams' log (aio-logs.ts).
+            parsed.extras.videoHash||parsed.extras.filename||playbackConfig.playbackVideo||playbackConfig.torboxApiKey||playbackConfig.premiumizeApiKey||playbackConfig.realdebridApiKey||playbackConfig.alldebridApiKey||hasVideoConnection(playbackConfig)&&!!aioLogsConfig()
               ?videoTiming.prepare({...playbackConfig,playbackDeadlineAt:undefined},parsed.extras,parsed.type,directId)
               :Promise.resolve({extras:parsed.extras,reference:null,status:'unavailable' as const});
           try{recent.record(owner,parsed.type,directId,parsed.extras);}catch{}

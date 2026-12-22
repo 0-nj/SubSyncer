@@ -195,6 +195,8 @@ AIOStreams sometimes holds two copies of one release under the same name, and ad
 
 When the file you click fails (a TorBox download that won't start, an NZB that won't grab), AIOStreams quietly plays the next file in its failover chain. Your player still reports the clicked file, so subtitles would be timed against a file you aren't watching. With the log login set, SubSyncer reads AIOStreams' log to find the file that really played. This works for every service in the chain: TorBox, Real-Debrid, AllDebrid and Usenet.
 
+Some players send no file name at all. SubSyncer then looks in the same log for the file of that movie or episode clicked in the last 3 minutes, finds it through your own connections (TorBox, the AIOStreams link or library), and marks the subtitles as timed from a guessed file. If two different files of the title were clicked in that time, it doesn't guess from the log.
+
 How SubSyncer uses the login:
 
 - It signs in the way the AIOStreams dashboard does and keeps the session for 30 minutes.

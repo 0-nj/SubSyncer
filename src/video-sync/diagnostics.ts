@@ -17,7 +17,7 @@ export interface TimingDiagnostic extends Partial<TimingFailure> {
  /** Audio sync: windows started, windows that gave audio, voices found. */tried?:number;heard?:number;voices?:number;
  identityRejected?:number;unsupportedRejected?:number;invalidRejected?:number;usenetAmbiguous?:number;bySize?:number;
  /** How a file the app did not name was picked from TorBox (guess.ts). */
- guess?:'size'|'recent'|'only';
+ guess?:'size'|'recent'|'only'|'log';
 }
 export class TimingError extends Error implements TimingFailure {
  constructor(message:string,readonly code:TimingFailureCode,readonly retryable:boolean,readonly status?:number,readonly retryAfterMs?:number,readonly host?:string,readonly detail?:string){super(message);this.name='TimingError';}

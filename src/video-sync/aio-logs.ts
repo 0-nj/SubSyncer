@@ -1,6 +1,8 @@
 import { sameName } from './sources.js';
 import { aioServer, selfHostLocked } from '../runtime-settings.js';
 import type { RequestExtras } from '../types.js';
+import { tmdbInfo } from '../stream-match.js';
+import { fileIsTitle, type GuessOptions } from './guess.js';
 
 /**
  * Which file AIOStreams really played (2026-12-14, self-hosted servers next to their own AIOStreams).
@@ -112,6 +114,51 @@ export async function aioPlayedFile(extras: RequestExtras, options: { fetch?: ty
     console.log(JSON.stringify({ event: 'aiostreams_log_failure', error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' }));
     return extras;
   }
+}
+
+/** How long after a click a play that names no file is looked for. Short: the app asks for subtitles within seconds of
+ *  starting, and only the title ties the click to it. */
+export const CLICK_WINDOW_MS = 3 * 60_000;
+/** The different files clicked within the window (one name each; a play logs its chain on every range request). */
+export function clickedNames(records: LogRecord[], now = Date.now()): string[] {
+  const names: string[] = [];
+  for (const record of records) {
+    if (record.ts < now - CLICK_WINDOW_MS || record.ts > now) continue;
+    let entry: { msg?: unknown; chain?: unknown };
+    try { entry = JSON.parse(record.line); } catch { continue; }
+    if (entry.msg !== 'resolving failover chain' || !Array.isArray(entry.chain) || typeof entry.chain[0] !== 'string') continue;
+    const step = parseChainLabel(entry.chain[0]);
+    if (step?.clicked && !names.some(n => sameName(n, step.name))) names.push(step.name);
+  }
+  return names;
+}
+
+/**
+ * The name of the file being played, for an app that told nothing about it: the one file of this movie or episode clicked
+ * in AIOStreams in the last minutes (or the one that played in its place). Two different files of the title are no
+ * answer: the log does not say who clicked which. Asked twice, as the click can be logged just after the request.
+ */
+export async function clickedFile(type: string, id: string, options: { fetch?: typeof fetch; config?: AioLogsConfig; now?: () => number; info?: GuessOptions['info']; retryMs?: number } = {}): Promise<string | undefined> {
+  const config = options.config ?? aioLogsConfig(), imdb = /^(tt\d+)/.exec(id)?.[1], now = options.now ?? Date.now;
+  if (!config || !imdb || (type !== 'movie' && type !== 'series')) return undefined;
+  try {
+    const info = await (options.info ?? tmdbInfo)(imdb, type);
+    if (!info) return undefined;
+    for (const attempt of [0, 1]) {
+      if (attempt) await new Promise(resolve => setTimeout(resolve, options.retryMs ?? 1500));
+      const records = await readLog(config, options.fetch ?? fetch), ours: string[] = [];
+      for (const name of clickedNames(records, now()))
+        if (await fileIsTitle({ containerId: 0, fileId: 0, kind: 'log', addedAt: 0, container: '', name, size: 0 }, info, type, id).catch(() => false)) ours.push(name);
+      if (ours.length) {
+        const name = ours.length === 1 ? playedInstead(records, ours[0]!, now())?.name ?? ours[0] : undefined;
+        console.log(JSON.stringify({ event: 'aiostreams_log_clicked', mediaId: id, files: ours.length, used: !!name }));
+        return name;
+      }
+    }
+  } catch (error) {
+    console.log(JSON.stringify({ event: 'aiostreams_log_failure', error: error instanceof Error ? error.message.slice(0, 160) : 'unknown' }));
+  }
+  return undefined;
 }
 
 /**

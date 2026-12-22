@@ -70,10 +70,10 @@ export function timingDescription(c:Candidate):string {
 }
 
 /** Display-only indicators; never use label text to authorize timing repair. */
-function timingDisplay(description:string,locale:string,guess=false):string {
+function timingDisplay(description:string,locale:string,guess:unknown=false):string {
  const green=['in sync','sync fixed','drift fixed','timing match'].includes(description);
- // Timed from a TorBox file guessed for an app that named none: orange, and says so.
- if(green&&guess)return '🟠 '+localize(description,locale)+(locale==='ar'?' (ملف TorBox مُخمَّن)':' ('+phrase('TorBox file guessed',locale)+')');
+ // Timed from a TorBox file (or the file AIOStreams' log names) guessed for an app that named none: orange, and says so.
+ if(green&&guess){const note=locale==='ar'?'ملف TorBox مُخمَّن':phrase('TorBox file guessed',locale);return '🟠 '+localize(description,locale)+' ('+(guess==='log'?note.replace('TorBox','AIOStreams'):note)+')';}
  const indicator=description.startsWith('timing mismatch')?'🔴':green?'🟢':'🟡';
  // Shown as plain "unconfirmed" (2026-12-05); the description itself keeps its full name.
  return indicator+' '+localize(description.replace(/^timing unconfirmed/,'unconfirmed'),locale);
@@ -103,7 +103,7 @@ export function buildLabel(c: Candidate, index: number, total: number, locale: s
   if (c.raw.machineTranslated === true) parts.push(own('machine translated'));
 
   const note = timingNote(c);
-  if (note) parts.push(timingDisplay(note,locale,c.raw.videoGuess===true));
+  if (note) parts.push(timingDisplay(note,locale,c.raw.videoGuess));
 
   // A short rank prefix keeps the intended order obvious even if a client
   // re-sorts the list on its own.
@@ -167,9 +167,9 @@ export function buildRowLabel(c:Candidate,index:number,total:number,locale:strin
   else if(c.raw.machineTranslated===true)notes.push('machine translated');
 
   if(c.parsed.sdh)notes.push('SDH');
-  if(c.reasons.includes('timing corrected')&&timingReady(c.verification,true))notes.push(timingDisplay(c.verification?.rate!==undefined&&Math.abs(c.verification.rate-1)>.005?'drift fixed':'sync fixed',locale,c.raw.videoGuess===true));
+  if(c.reasons.includes('timing corrected')&&timingReady(c.verification,true))notes.push(timingDisplay(c.verification?.rate!==undefined&&Math.abs(c.verification.rate-1)>.005?'drift fixed':'sync fixed',locale,c.raw.videoGuess));
   // The timing label always shows; an uncoloured name match follows it on rows whose timing is not confirmed (2026-12-11).
-  else notes.push(timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true));
+  else notes.push(timingDisplay(timingDescription(c),locale,c.raw.videoGuess));
   if(c.reasons.includes('timing corrected')&&timingReady(c.verification,true)&&c.verification?.offset!==undefined&&Math.abs(c.verification.offset)>=.1)notes.push(`${c.verification.offset>0?'+':''}${c.verification.offset.toFixed(1)}s`);
   if(c.verification?.timingSource==='embedded'&&(c.reasons.includes('timing corrected')||timingNote(c)==='in sync'))notes.push(c.verification.speechTiming===true?'synced by audio':'video timing reference');
   const match=filenameMatchText(c,locale);
@@ -244,8 +244,8 @@ function resultFields(c:Candidate,index:number,total:number,locale:string):Recor
   filename:String(c.raw.displayFilename||compactSubtitleFilename(String(c.raw.fileName||c.raw.releaseName||c.releaseText||''))),
   source:String(c.raw.upstream||c.raw.source||localize('unknown release',locale)),
   quality:c.raw.sharedSync===true&&c.raw.syncResolution==='unknown'?(locale==='ar'?'غير معروف':phrase('Unknown',locale)):qualityParts(c.releaseText,c.parsed.source,c.parsed.resolution).map(value=>locale==='ar'?arabicQuality(value):value).join(' '),
-  sync:timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true),
-  syncLabel:timingDisplay(timingDescription(c),locale,c.raw.videoGuess===true),
+  sync:timingDisplay(timingDescription(c),locale,c.raw.videoGuess),
+  syncLabel:timingDisplay(timingDescription(c),locale,c.raw.videoGuess),
   // Presets' {percent}: the uncoloured name match ("name 92%") on rows without confirmed timing; timing percent only
   // through custom {subtitle.percent}/{subtitle.percentText}.
   percent:filenameMatchText(c,locale)??(percent.text==='?%'?localize('?%',locale):''),

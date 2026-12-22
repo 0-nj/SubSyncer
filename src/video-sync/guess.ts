@@ -17,7 +17,8 @@ import { streamFacts } from '../stream-format.js';
 import { judge, tmdbInfo, type TitleInfo } from '../stream-match.js';
 import { torboxInventory, torboxLink, type TorBoxEntry, type VideoFile } from './sources.js';
 
-export type VideoGuess = 'size' | 'recent' | 'only';
+/** 'log': the file clicked in the server owner's own AIOStreams (aio-logs.ts, clickedFile). */
+export type VideoGuess = 'size' | 'recent' | 'only' | 'log';
 /** A file added this recently counts as the one just played. */
 export const RECENT_MS = 10 * 60000;
 /** When several were added recently, the newest wins only if the one before it is at least this much older. */

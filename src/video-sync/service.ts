@@ -15,7 +15,8 @@ import {join} from 'node:path';
 import {TimingDiagnostics,timingFailure,retryTiming,type TimingFailure,type TimingDiagnostic,type TimingStage} from './diagnostics.js';
 import {beforeDeadline} from '../search-readiness.js';
 import {videoTimingDeadline} from '../playback-budget.js';
-import {guessTorBoxFile,type GuessOptions} from './guess.js';
+import {guessTorBoxFile,type GuessOptions,type VideoGuess} from './guess.js';
+import {aioLogsConfig,clickedFile} from './aio-logs.js';
 import {audioSync,audioMaxMb,audioDailyGb,audioOnly,homeServer,voiceGender} from '../runtime-settings.js';
 import {sampleVoice} from './voice-pitch.js';
 import type {VoiceTrack} from '../ai/voice.js';
@@ -73,6 +74,8 @@ export interface VideoTimingOptions extends VideoSourceOptions {
   backgroundSampling?:boolean;
   /** Test hook for the no-details TorBox guess. */
   guess?:typeof guessTorBoxFile;guessOptions?:GuessOptions;
+  /** Test hook for the file name AIOStreams' log gives. */
+  clicked?:typeof clickedFile;
   /** Background re-checks after a lookup found no file (see scheduleRecheck); [] turns them off. Off in tests unless set. */
   recheckDelaysMs?:number[];
 }
@@ -80,6 +83,8 @@ export interface VideoTimingOptions extends VideoSourceOptions {
 export const GUESS_TTL_MS=90000;
 /** No guess for one install and title: not asked TorBox again for this long. */
 export const GUESS_EMPTY_MS=120000;
+/** Looking for the file AIOStreams' log names: the response waits for a guess, so less than a normal lookup. */
+export const CLICKED_LOOKUP_MS=6000;
 /** Background sampling fills the shared cache for files too large to sample during playback. */
 const envBytes=(name:string,fallback:number)=>{const value=Number(process.env[name]);return Number.isFinite(value)&&value>0?value:fallback;};
 export const BACKGROUND_SAMPLING={
@@ -396,8 +401,23 @@ export class VideoTimingService {
       finally{this.rechecks.delete(scoped);}
     })();
   }
+  /** Self-host: the file clicked in the owner's AIOStreams (its log names it), found through the install's own connections.
+   *  Only for a personal install link, as for the played file (server.ts, aioPlayedFile). */
+  private async guessClicked(config:Config,hint:RequestExtras,type:string,id:string){
+    if(!config.installOwner||!hasVideoConnection(config)||(!this.options.clicked&&!aioLogsConfig()))return null;
+    const filename=await (this.options.clicked??clickedFile)(type,id);if(!filename)return null;
+    const file=(await this.files(config,{...hint,filename},type,id,CLICKED_LOOKUP_MS))[0];
+    return file?{file,kind:'log' as const,candidates:1}:null;
+  }
+  /** The file AIOStreams' log names, else the TorBox guess; both are looked for at once. */
+  private async guessFile(config:Config,hint:RequestExtras,type:string,id:string):Promise<{file:VideoFile;kind:VideoGuess;candidates:number}|null>{
+    const torbox=this.guessTorBox(config,hint,type,id);
+    const clicked=await this.guessClicked(config,hint,type,id).catch(error=>{
+      this.report({event:'video_timing_failure',stage:'discovery',mediaId:id,operation:'guess_log',...timingFailure(error)});return null;});
+    return clicked??await torbox;
+  }
   /** One guess per install and title at a time; an empty answer is remembered briefly so retries do not list TorBox again. */
-  private async guessFile(config:Config,hint:RequestExtras,type:string,id:string){
+  private async guessTorBox(config:Config,hint:RequestExtras,type:string,id:string){
     if(!config.torboxApiKey)return null;
     const memo=createHash('sha256').update(JSON.stringify(['guess',config.torboxApiKey,hint.videoSize??null,type,id])).digest('hex');
     if((this.noGuess.get(memo)??0)>Date.now())return null;
@@ -424,7 +444,7 @@ export class VideoTimingService {
           else {
             let guessed:Awaited<ReturnType<typeof guessTorBoxFile>>=null;
             if(!hint.filename&&!config.playbackVideo){
-              // The app named no file: guess it from the TorBox account (guess.ts), or give up.
+              // The app named no file: guess it from AIOStreams' log or the TorBox account (guess.ts), or give up.
               guessed=await this.guessFile(config,hint,type,id);
               if(!guessed)this.emptyRound(key).resolve();
               if(!guessed)return {extras,reference:null};
@@ -448,7 +468,7 @@ export class VideoTimingService {
                   console.log(JSON.stringify({event:'video_timing_size_differs',mediaId:id,source:file.source,ratio:Math.round(head.size/hint.videoSize*1000)/1000,kept:true,fileExact:file.fileSize?head.size===file.fileSize:undefined}));
                 }
                 extras={...extras,...(!extras.filename&&file.name?{filename:file.name}:{}),videoSize:head.size,videoHash:videoHash(head.size,head.bytes,tail.bytes),...(guessed?{videoGuess:guessed.kind}:{})};
-                if(guessed)this.report({event:'video_timing_guess',stage:'fingerprint',mediaId:id,source:'torbox',guess:guessed.kind,candidates:guessed.candidates});
+                if(guessed)this.report({event:'video_timing_guess',stage:'fingerprint',mediaId:id,source:guessed.file.source,guess:guessed.kind,candidates:guessed.candidates});
                 // Carry the discovered URL into timing extraction after hashing.
                 this.discovered.set(this.key(config,extras,type,id),{expires:Date.now()+15000,files:[file]});
                 this.fingerprints.set(key,{expires:Date.now()+(guessed?GUESS_TTL_MS:600000),extras});

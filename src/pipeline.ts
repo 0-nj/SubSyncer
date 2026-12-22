@@ -772,8 +772,8 @@ export async function runPipeline(
   // Only local published bytes tied to this exact fingerprint carry stored timing evidence.
   ordered=ordered.map(c=>{if(c.raw.sharedSync!==true||!identity.localSubtitles?.has(c.raw.url)||!extras.videoHash||c.raw.moviehash!==extras.videoHash.toLowerCase())return c;const content=identity.localSubtitles.get(c.raw.url)!,checked=inspectContent(Buffer.from(content));return {...c,verification:{...checked.verification,timingAnchored:true,timingSource:'embedded' as const,offset:0,rate:1,agreement:Number(c.raw.syncAgreement),runnerUp:0,differentCut:false,maxMovement:0,groupConsistent:true}};});
   ordered=rank(applyTimingScore(ordered,config.autoShift));
-  // Timed from a file guessed from the TorBox account (the app named none): shown as a guess, not a confirmed sync.
-  if(extras.videoGuess)ordered=ordered.map(c=>videoBackedTiming(c.verification)?{...c,raw:{...c.raw,videoGuess:true}}:c);
+  // Timed from a file guessed from the TorBox account or AIOStreams' log (the app named none): shown as a guess, not a confirmed sync.
+  if(extras.videoGuess)ordered=ordered.map(c=>videoBackedTiming(c.verification)?{...c,raw:{...c.raw,videoGuess:extras.videoGuess==='log'?'log':true}}:c);
   if(config.verify)ordered=withoutRepeatedFiles(ordered,identity.pickedRows);
 
   // Keep the ready file above unchecked metadata matches in deferred mode.

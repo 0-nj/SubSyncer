@@ -37,7 +37,7 @@ export interface RequestExtras {
   /** Episode of a kitsu:/mal: id the player asked for (kitsu:12:748): an anime's own running number. Set by us, never read from a request. */
   animeEpisode?: number;
   /** Set by us when the app named no file and the video was guessed from the TorBox account (video-sync/guess.ts). */
-  videoGuess?: 'size' | 'recent' | 'only';
+  videoGuess?: 'size' | 'recent' | 'only' | 'log';
   /** Set by us, never read from a request: the media id whose downloads teach the ad memory (shift/ad-memory.ts). */
   adLearnId?: string;
 }
