@@ -9,7 +9,7 @@ import type { RawSubtitle, RequestExtras } from '../src/types.js';
 
 const mocked = vi.hoisted(() => ({ fetch: vi.fn(), pipeline: vi.fn(), imdb: vi.fn() }));
 vi.mock('../src/upstream/fetch.js', () => ({ fetchForRequest: mocked.fetch }));
-vi.mock('../src/pipeline.js', () => ({ runPipeline: mocked.pipeline }));
+vi.mock('../src/pipeline.js', () => ({ runPipeline: mocked.pipeline, prefetchVerification: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../src/upstream/kitsu.js', () => ({ imdbPathFor: mocked.imdb }));
 import { AISubtitleHTTP } from '../src/ai-http.js';
 import { createApp } from '../src/server.js';
@@ -17,6 +17,7 @@ import { loadConfig } from '../src/config.js';
 import { UserConfigStore, validateUserConfig } from '../src/user-config.js';
 import { ProviderHub } from '../src/providers.js';
 import { AITranslationService } from '../src/ai/service.js';
+import { VideoTimingService } from '../src/video-sync/service.js';
 
 const dirs: string[] = [];
 beforeEach(() => {
@@ -31,10 +32,10 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const row = (id: string, extra: Partial<RawSubtitle> = {}): RawSubtitle => ({ id, url: `https://cdn.example/${encodeURIComponent(id)}.srt`, lang: 'eng', releaseName: 'Example.Movie.WEB-DL-A', upstream: 'aggregator', ...extra });
-async function fixture(sourceRows: RawSubtitle[], limit = 4, sourceLanguage='en') {
+async function fixture(sourceRows: RawSubtitle[], limit = 4, sourceLanguage='en', extra: Record<string, unknown> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'subsyncer-ai-discovery-')); dirs.push(dir);
   const users = new UserConfigStore(dir);
-  const token = users.save(validateUserConfig({ language: 'ar', maxResults: limit, verify: false, aiEnabled: true, aiProvider: 'gemini', aiApiKey: 'private-ai-secret', aiModel: 'gemini-test', aiSourceLanguage: sourceLanguage }));
+  const token = users.save(validateUserConfig({ language: 'ar', maxResults: limit, verify: false, aiEnabled: true, aiProvider: 'gemini', aiApiKey: 'private-ai-secret', aiModel: 'gemini-test', aiSourceLanguage: sourceLanguage, ...extra }));
   const base = loadConfig({ PUBLIC_MODE: 'true', PUBLIC_URL: 'https://subs.example', LANG_PREF: 'ar' });
   const providerFetch = vi.fn<typeof fetch>();
   const providers = new ProviderHub(providerFetch);
@@ -55,6 +56,34 @@ async function fixture(sourceRows: RawSubtitle[], limit = 4, sourceLanguage='en'
 }
 
 describe('AI discovery through the addon server', () => {
+  it('offers no AI subtitle for a title already in the target language, and still does for any other or unknown one', async () => {
+    for(const [originalLanguage,offered] of [['ar',false],['ja',true],[undefined,true]] as const){
+      const { call } = await fixture([row('source-a')]);
+      vi.mocked(AISubtitleHTTP.prototype.mediaMetadata).mockResolvedValue({id:'tt123',type:'movie',title:'Example',...(originalLanguage?{originalLanguage}:{})});
+      const { body } = await call('/videoHash=abcdef0123456789&filename=Example%20Movie.mkv&langs=ara');
+      expect(body.subtitles.some(s=>/\/ai\//.test(s.url)),String(originalLanguage)).toBe(offered);
+      expect(body.subtitles.some(s=>/native-/.test(s.url))).toBe(true);
+    }
+  });
+  it('hides the AI subtitle when a finished search found nothing to translate', async () => {
+    const name='/filename=Example%20Movie.mkv&langs=ara',hash='/videoHash=abcdef0123456789&filename=Example%20Movie.mkv&langs=ara';
+    vi.spyOn(VideoTimingService.prototype,'cached').mockReturnValue(null);vi.spyOn(VideoTimingService.prototype,'peek').mockReturnValue(null);
+    vi.spyOn(VideoTimingService.prototype,'prepare').mockImplementation(async(_config,extras)=>({extras,reference:null,status:'unavailable'}));
+    const offered=async(sources:RawSubtitle[],path:string,language='auto',broken=false)=>{
+      const { call } = await fixture(sources,4,language,{torboxApiKey:'private-video-key'});
+      if(!broken)mocked.fetch.mockImplementation(async(_bases:string[],p:string)=>({subtitles:p.includes('langs=ara')?[row('native',{lang:'ara'})]:sources,ok:[],failed:[],resolvedPath:null}));
+      if(broken)mocked.fetch.mockImplementation(async(_bases:string[],p:string)=>{if(!p.includes('langs=ara'))throw Error('down');return {subtitles:[row('native',{lang:'ara'})],ok:[],failed:[],resolvedPath:null};});
+      const rows=(await call(path)).body.subtitles;expect(rows.some(s=>/native/.test(s.url))).toBe(true);
+      return rows.some(s=>s.url.includes('/ai/job/'));
+    };
+    expect(await offered([],name)).toBe(false);
+    expect(await offered([],name,'en')).toBe(false);
+    expect(await offered([row('machine',{machineTranslated:true})],name)).toBe(false);
+    expect(await offered([row('source-a')],name)).toBe(true);
+    expect(await offered([row('source-fr',{lang:'fra'})],name,'en')).toBe(true); // another language can still be translated
+    expect(await offered([],hash)).toBe(true); // a known file may hold its own text
+    expect(await offered([],name,'auto',true)).toBe(true); // the search failed: not known
+  });
   it('queries source-language subtitles while preserving video hash, filename, size and target-language offers', async () => {
     const { call, search, translate, download, providerFetch } = await fixture([row('source-a'), row('source-b')]);
     const response = await call('/videoHash=abcdef0123456789&videoSize=987654&filename=Example%20Movie.mkv&langs=ara');

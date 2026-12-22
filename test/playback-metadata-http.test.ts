@@ -78,13 +78,16 @@ it('defers unchecked alternatives within four results and downloads the selected
   expect(parseTimeline(await selected.text())[0]).toBeCloseTo(timeline[0]!);expect(network).toHaveBeenCalledTimes(2);
  }finally{await f.close();rmSync(dir,{recursive:true,force:true});}
 });
-it('keeps best-match mode to one result and offers one AI option only when regular subtitles are absent',async()=>{
+it('keeps best-match mode to one result and offers one AI option only when regular subtitles are absent and there is something to translate',async()=>{
  const f=await fixture(undefined,{maxResults:1,ai:true});try{
   const offer=vi.spyOn(f.ai,'offer').mockReturnValue([{id:'ai1',lang:'ara',url:'https://subs.example/ai1.srt'},{id:'ai2',lang:'ara',url:'https://subs.example/ai2.srt'}]);
   const one=await fetch(f.origin+'/subtitles/movie/tt46/filename=Movie.mkv.json').then(r=>r.json()) as SubtitlePayload;
   expect(one.subtitles).toHaveLength(1);expect(offer).not.toHaveBeenCalled();
-  vi.mocked(fetchForRequest).mockResolvedValue({subtitles:[],ok:[],failed:[],resolvedPath:null});
+  vi.mocked(fetchForRequest).mockImplementation(async(_bases,path)=>({subtitles:path.includes('langs=eng')?[{id:'en',lang:'en',url:'https://cdn.example/en.srt'}]:[],ok:[],failed:[],resolvedPath:null}));
   const empty=await fetch(f.origin+'/subtitles/movie/tt47/filename=Movie.mkv.json').then(r=>r.json()) as SubtitlePayload;
   expect(empty.subtitles).toHaveLength(1);expect(empty.subtitles[0]!.url).toMatch(/\/ai\/job\/[\w-]{32}\.srt$/);expect(offer).not.toHaveBeenCalled();
+  vi.mocked(fetchForRequest).mockResolvedValue({subtitles:[],ok:[],failed:[],resolvedPath:null});
+  const nothing=await fetch(f.origin+'/subtitles/movie/tt48/filename=Movie.mkv.json').then(r=>r.json()) as SubtitlePayload;
+  expect(nothing.subtitles).toHaveLength(0);
  }finally{await f.close();}
 });

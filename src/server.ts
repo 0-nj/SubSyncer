@@ -1062,6 +1062,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           // Secondary language: its own list, searched on the same paid-source request.
           const secondaryLanguage=playbackConfig.secondaryLanguage&&canonicalLanguage(playbackConfig.secondaryLanguage)!==targetLanguage?playbackConfig.secondaryLanguage:undefined;
           const queryLangs=providerLanguages([...playbackConfig.langPref,...(secondaryLanguage?[secondaryLanguage]:[]),'en',...(playbackConfig.ai&&playbackConfig.ai.sourceLanguage!=='auto'?[playbackConfig.ai.sourceLanguage]:[]),...(dualLanguage?[dualLanguage]:[])]);
+          let aiSearchCut=false; // a source search that failed or ran out of time: "none found" is not known then
           const searchLanguage=(language:string)=>{
             let pending=languageSearches.get(language);if(pending)return pending;
             const searchDeadlineAt=Math.min(primaryDeadline-4000,Date.now()+6000);
@@ -1070,7 +1071,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             pending=Promise.all([
               fetchForRequest(searchConfig.upstreamBases,sourcePath(route.rest,language),playbackConfig.searchDeadlineMs??20000,resolvedPath?sourcePath(resolvedPath,language):null,playbackConfig.playbackDeadlineAt,searchDeadlineAt),
               userConfig?providers.search(searchConfig,parsed.type,directId,parsed.extras):Promise.resolve<ProviderResult>({subtitles:[],errors:[]})
-            ]).then(([mergedSource,directSource])=>[...directSource.subtitles,...mergedSource.subtitles].filter(s=>(language?canonicalLanguage(s.lang)===canonicalLanguage(language):canonicalLanguage(s.lang)!==targetLanguage)&&!isRemovedSubtitleSource(s))).catch(()=>[]);
+            ]).then(([mergedSource,directSource])=>[...directSource.subtitles,...mergedSource.subtitles].filter(s=>(language?canonicalLanguage(s.lang)===canonicalLanguage(language):canonicalLanguage(s.lang)!==targetLanguage)&&!isRemovedSubtitleSource(s))).catch(()=>{aiSearchCut=true;return [];});
             languageSearches.set(language,pending);return pending;
           };
           const dualCandidatesPromise=dualLanguage?searchLanguage(dualLanguage):undefined;
@@ -1088,8 +1089,8 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
               let sources:import('./types.js').RawSubtitle[]=[];
               for(const language of [...preferred,...(playbackConfig.ai.sourceLanguage==='auto'?['']:[])]){
                 const languageDeadline=Math.min(primaryDeadline-4000,Date.now()+6000);
-                if(languageDeadline<=Date.now())break;
-                const candidates=await beforeDeadline(searchLanguage(language),languageDeadline,()=>[]);
+                if(languageDeadline<=Date.now()){aiSearchCut=true;break;}
+                const candidates=await beforeDeadline(searchLanguage(language),languageDeadline,()=>{aiSearchCut=true;return [];});
                 const human=candidates.filter(s=>!s.machineTranslated);
                 if(human.length){sources=human;break;}
                 if(playbackConfig.ai.sourceLanguage==='auto'&&!sources.length)sources=candidates;
@@ -1350,9 +1351,13 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             const firstAI=subtitles.findIndex(row=>aiUrls.has(row.url));
             subtitles.splice(firstAI<0?subtitles.length:firstAI,0,...rows);
           };
+          // A title made in the viewer's own subtitle language (an Arabic film for Arabic subtitles) gets no AI row at all:
+          // there is nothing to translate. An unknown original language keeps the offer.
+          const spokenInTarget=async()=>{const original=(await metadataPromise)?.originalLanguage;return !!original&&canonicalLanguage(original)===targetLanguage;};
           const appendWyzieAI=async()=>{
             // The install's own AI key (Gemini or OpenRouter) replaces Wyzie AI; the server's built-in key does not.
             if(!useSharedWyzieFallback||!sourceAllowed('wyzie-ai')||(!!playbackConfig.ai&&!playbackConfig.ai.builtin)||req.method!=='GET'||!shouldOfferWyzieAI(finalizeRows().filter(row=>!aiUrls.has(row.url)).length))return;
+            if(await spokenInTarget())return;
             try{
               const cachedAI=await wyzieFallback.cachedAI(owner,parsed.type,directId,playbackConfig.publicUrl);
               let cachedShown=false;
@@ -1384,13 +1389,24 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           // The server's built-in key only fills an empty list: never when any human subtitle was found.
           // It also stops once this install or this viewer's address used today's built-in allowance.
           const builtinBlocked=playbackConfig.ai?.builtin===true&&(subtitles.length>0||!ai.builtinRemaining(owner,ip));
-          if((!wyzieAIShown||uncertainWyzieAI) && playbackConfig.ai && !builtinBlocked && playbackConfig.publicUrl && aiSlots > 0) {
+          if((!wyzieAIShown||uncertainWyzieAI) && playbackConfig.ai && !builtinBlocked && playbackConfig.publicUrl && aiSlots > 0 && !await spokenInTarget()) {
             try {
               const offerConfig={...playbackConfig,resultRankStart:subtitles.length,resultRankTotal:playbackConfig.maxResults};
               const metadata=await beforeDeadline(metadataPromise,primaryDeadline-500,()=>null);
               const media={id:directId,type:parsed.type,title:metadata?.title,originalLanguage:metadata?.originalLanguage};
-              let aiRows=preferExternalAI?ai.offerExternalPreferred(owner,offerConfig,parsed.extras,media):[];
-              if(!aiRows.length){
+              // Nothing to translate: the row is left out instead of failing once it is opened. It stays when the search did not
+              // finish, and for a known video file (its own text may still be translated).
+              const nothingToTranslate=preferExternalAI&&!parsed.extras.videoHash&&!playbackConfig.playbackVideo&&await (async()=>{
+                const found=await beforeDeadline(aiSourcesPromise,Math.min(primaryDeadline-500,Date.now()+2500),()=>null);
+                const usable=(rows:import('./types.js').RawSubtitle[])=>rows.some(s=>!s.machineTranslated&&!/community/i.test(s.source||s.upstream||''));
+                if(!found||aiSearchCut||usable(found.sources))return false;
+                // With a chosen source language only that one was searched; the translation itself takes any language.
+                if(playbackConfig.ai?.sourceLanguage!=='auto'){const other=await beforeDeadline(searchLanguage(''),Math.min(primaryDeadline-500,Date.now()+2500),()=>null);if(!other||aiSearchCut||usable(other))return false;}
+                return true;
+              })();
+              if(nothingToTranslate)console.log(JSON.stringify({event:'ai_offer_hidden',mediaId:directId,reason:'no_source'}));
+              let aiRows=preferExternalAI&&!nothingToTranslate?ai.offerExternalPreferred(owner,offerConfig,parsed.extras,media):[];
+              if(!aiRows.length&&!nothingToTranslate){
                 const prepared=await beforeDeadline(aiPreparedPromise,primaryDeadline-500,()=>null);
                 aiRows=ai.offer(owner,offerConfig,prepared?.sourceResults.subtitles??[],prepared?.sources??[],media,parsed.extras);
               }
