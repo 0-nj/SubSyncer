@@ -179,7 +179,7 @@ export class Shield {
 /** Routes the players call, without the install part in front. Manifests are not here: addon managers read them from servers. */
 export const isAddonRoute=(path:string)=>/^\/(?:stream|subtitles|play|file|select|shift|dual|os|subdl|ai\/(?:job|download)|sync\/download)\//.test(path.replace(/^\/u\/[\w-]{32}/,'').replace(/^\/c\/[^/]+/,'').replace(/^\/r\/\d+/,''));
 
-const VPN_AR='أوقف الـ VPN ثم حاول مرة ثانية',VPN_EN='Turn off your VPN and try again';
+const VPN_AR='أوقف VPN ثم حاول مرة أخرى',VPN_EN='Turn off your VPN and try again';
 /** A subtitle link that always answers VPN_SRT (32 characters, the shape of every /file link). */
 export const VPN_FILE='/file/turn-off-your-vpn-and-try-again_.srt';
 export const VPN_SRT=`1\n00:00:01,000 --> 00:01:00,000\n\u202B${VPN_AR}\u202C\n${VPN_EN}\n`;

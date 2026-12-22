@@ -55,7 +55,7 @@
  const scopes={sources:['subdl','subsource','opensubtitles','wyzie','titlovi','subsro','jimaku','altyazidb'],sync:['torbox','premiumize','realdebrid','alldebrid','stream-addon'],ai:['ai']};
  const words={
   en:{valid:'Connected',checking:'Checking…',unreachable:'Couldn’t verify right now. Press Test to try again.',wrong:'Wrong API key. Check it and try again.',os:'Wrong key, username or password.',torbox:'Wrong TorBox key.',addon:'Not a working streaming add-on manifest.',ai:'Key or model not accepted.',needOs:'Add your key, username and password.',needAi:'Add a key and choose a model.',required:'Required.',oneSource:'Connect at least one subtitle source.',saved:'Saved key. Paste a new one to replace it.',paste:'Paste your API key',busy:'Could not check right now. Retrying…',test:'Test',untested:'Press Test to check it.',incompleteKey:'This doesn’t look like a full key yet. Press Test to check it anyway.',savedOk:'Saved'},
-  ar:{valid:'متصل',checking:'جارٍ التحقق…',unreachable:'تعذّر التحقق الآن. اضغط «اختبر» للمحاولة مجددًا.',wrong:'مفتاح API غير صحيح. تحقق منه وحاول مجددًا.',os:'المفتاح أو اسم المستخدم أو كلمة المرور غير صحيحة.',torbox:'مفتاح TorBox غير صحيح.',addon:'رابط إضافة البث لا يعمل.',ai:'المفتاح أو النموذج غير مقبول.',needOs:'أضف المفتاح واسم المستخدم وكلمة المرور.',needAi:'أضف مفتاحًا واختر نموذجًا.',required:'مطلوب.',oneSource:'اربط مصدر ترجمة واحدًا على الأقل.',saved:'مفتاح محفوظ. الصق مفتاحًا جديدًا لاستبداله.',paste:'الصق مفتاح API',busy:'تعذر التحقق الآن. نعيد المحاولة…',test:'اختبر',untested:'اضغط «اختبر» للتحقق منه.',incompleteKey:'لا يبدو هذا مفتاحًا كاملًا بعد. اضغط «اختبر» للتحقق منه على أي حال.',savedOk:'محفوظ'},
+  ar:{valid:'متصل',checking:'جارٍ التحقق…',unreachable:'تعذّر التحقق الآن. اضغط «اختبر» للمحاولة مرة أخرى.',wrong:'مفتاح API غير صحيح. راجعه ثم حاول مرة أخرى.',os:'المفتاح أو اسم المستخدم أو كلمة المرور غير صحيحة.',torbox:'مفتاح TorBox غير صحيح.',addon:'رابط إضافة البث لا يعمل.',ai:'المفتاح أو النموذج غير مقبول.',needOs:'أضف المفتاح واسم المستخدم وكلمة المرور.',needAi:'أضف مفتاحًا واختر نموذجًا.',required:'مطلوب.',oneSource:'اربط مصدر ترجمة واحدًا على الأقل.',saved:'مفتاح محفوظ. الصق مفتاحًا جديدًا لاستبداله.',paste:'الصق مفتاح API',busy:'تعذّر التحقق الآن. جارٍ إعادة المحاولة…',test:'اختبر',untested:'اضغط «اختبر» للتحقق منه.',incompleteKey:'لا يبدو هذا مفتاحًا كاملًا بعد. اضغط «اختبر» للتحقق منه على أي حال.',savedOk:'محفوظ'},
  };
  const w=key=>words[ar()?'ar':'en'][key];
  const state={},cache=new Map(),seen={};let queue=[],running=false,touched=new Set();
@@ -84,7 +84,7 @@
  }
  function settle(){
   const keyLabel=document.querySelector('[data-ai-key-label]'),provider=$('ai-provider')?.value==='openrouter'?'OpenRouter':$('ai-provider')?.value==='compatible'?'':'Gemini';
-  if(keyLabel)keyLabel.textContent=provider?(ar()?`مفتاح ${provider} API`:`${provider} API key`):(homeAI()?(ar()?'مفتاح API للخدمة (اختياري)':'Service API key (optional)'):(ar()?'مفتاح API للخدمة':'Service API key'));
+  if(keyLabel)keyLabel.textContent=provider?(ar()?`مفتاح API لـ ${provider}`:`${provider} API key`):(homeAI()?(ar()?'مفتاح API للخدمة (اختياري)':'Service API key (optional)'):(ar()?'مفتاح API للخدمة':'Service API key'));
   for(const id of ['subdl-key','subsource-key','opensubtitles-key','torbox-key','premiumize-key','realdebrid-key','alldebrid-key']){const el=$(id);if(el)el.placeholder=el.dataset.saved==='1'?w('saved'):w('paste');}
   for(const name of Object.keys(groups))paint(name);
   try{createDisabled();renderActions();}catch{}

@@ -52,7 +52,7 @@ export class TVDBMetadata {
    const matches=await this.request('search/remoteid/'+imdbId);const id=Number(matches.data?.find((m:any)=>m.series?.id)?.series.id);
    if(!Number.isSafeInteger(id)||id<1)throw Error('No TVDB match for this series');
    const raw=(await this.request('series/'+id+'/extended')).data;
-   const seasons=(raw.seasons??[]).filter((s:any)=>s.type?.id===(raw.defaultSeasonType??1)&&s.number>0).map((s:any)=>({number:Number(s.number),name:s.name||(locale==='ar'?'الموسم ':'Season ')+(locale==='ar'?new Intl.NumberFormat('ar-u-nu-arab',{useGrouping:false}).format(s.number):s.number)}));
+   const seasons=(raw.seasons??[]).filter((s:any)=>s.type?.id===(raw.defaultSeasonType??1)&&s.number>0).map((s:any)=>({number:Number(s.number),name:s.name||(locale==='ar'?'الموسم ':'Season ')+(locale==='ar'?new Intl.NumberFormat('ar-u-nu-latn',{useGrouping:false}).format(s.number):s.number)}));
    seasons.sort((a:any,b:any)=>a.number-b.number);
    if(!seasons.length)throw Error('No TVDB seasons found');return {provider:'tvdb',tvdbId:id,seasons};
   });
@@ -134,7 +134,7 @@ export class TVDBMetadata {
     // Match translations by episode identity, never replace TVDB's selected numbering.
     const fallback=english.find(other=>e.id!=null?other.id===e.id:other.number===e.number);
     const name=hasText(e.name)?e.name:fallback?.name,description=hasText(e.overview)?e.overview:fallback?.overview;
-    return [e.number,{number:e.number,name:hasText(name)?name:(locale==='ar'?'الحلقة ':'Episode ')+(locale==='ar'?new Intl.NumberFormat('ar-u-nu-arab',{useGrouping:false}).format(e.number):e.number),
+    return [e.number,{number:e.number,name:hasText(name)?name:(locale==='ar'?'الحلقة ':'Episode ')+(locale==='ar'?new Intl.NumberFormat('ar-u-nu-latn',{useGrouping:false}).format(e.number):e.number),
      ...(hasText(description)?{description}:{}),...(episodeImage(e.image)?{image:episodeImage(e.image)}:{}),
      ...(typeof e.aired==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(e.aired)?{airDate:e.aired}:{}),
      ...(typeof e.runtime==='number'&&Number.isFinite(e.runtime)&&e.runtime>0?{runtime:e.runtime+(locale==='ar'?' دقيقة':' min')}:{})}];

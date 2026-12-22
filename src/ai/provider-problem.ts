@@ -27,13 +27,13 @@ export function nextPacificMidnight(now=Date.now()):number {
 export function saudiTime(at:number,locale:string|undefined):string {
  return new Intl.DateTimeFormat(locale==='ar'?'ar-SA-u-nu-latn':'en-US',{timeZone:RIYADH,hour:'numeric',minute:'2-digit'}).format(new Date(at));
 }
-const brand=(provider:string|undefined)=>provider==='gemini'?{key:'Gemini',company:'Google'}:provider==='openrouter'?{key:'OpenRouter',company:'OpenRouter'}:provider==='compatible'?{key:'AI service',company:'your AI service'}:{key:'AI',company:'AI provider'};
+const brand=(provider:string|undefined,ar=false)=>provider==='gemini'?{key:'Gemini',company:'Google'}:provider==='openrouter'?{key:'OpenRouter',company:'OpenRouter'}:provider==='compatible'?(ar?{key:'خدمة الذكاء الاصطناعي',company:'مزوّد الخدمة'}:{key:'AI service',company:'your AI service'}):ar?{key:'الذكاء الاصطناعي',company:'مزوّد الخدمة'}:{key:'AI',company:'AI provider'};
 
 export function providerProblemSubtitle(locale:string|undefined,problem:ProviderProblem,provider:string|undefined,resetAt?:number):string {
- const b=brand(provider),ar=locale==='ar';
+ const ar=locale==='ar',b=brand(provider,ar);
  const at=resetAt&&resetAt>Date.now()?saudiTime(resetAt,locale):undefined;
  const text={
-  'quota-day':ar?`مفتاح ${b.key} وصل إلى حدّه اليومي لدى ${b.company}\nحاول بعد ${at??'منتصف الليل بتوقيت المحيط الهادئ'} بتوقيت السعودية، أو اختر نموذجًا آخر`
+  'quota-day':ar?`مفتاح ${b.key} وصل إلى حدّه اليومي لدى ${b.company}\nحاول بعد ${at?at+' بتوقيت السعودية':'منتصف الليل بتوقيت المحيط الهادئ'}، أو اختر نموذجًا آخر`
    :`Your ${b.key} key reached ${b.company}'s daily limit\nTry again after ${at??'midnight Pacific time'} (Saudi time), or pick another model`,
   quota:ar?`مفتاح ${b.key} أرسل طلبات كثيرة في وقت قصير\nحاول ${at?'بعد '+at+' بتوقيت السعودية':'بعد دقيقة أو دقيقتين'}`
    :`Your ${b.key} key sent too many requests at once\nTry again ${at?'after '+at+' (Saudi time)':'in a minute or two'}`,
@@ -41,7 +41,7 @@ export function providerProblemSubtitle(locale:string|undefined,problem:Provider
    :`${b.company}'s AI servers are busy right now\nTry again in a few minutes`,
   credit:ar?`لا يوجد رصيد في حساب ${b.key}\nاشحن الرصيد أو استخدم مفتاحًا آخر`
    :`Your ${b.key} account has no credit left\nTop it up or use another AI key`,
-  key:ar?`تم رفض مفتاح ${b.key}\nتحقق منه في إعدادات SubSyncer`
+  key:ar?`رُفض مفتاح ${b.key}\nراجعه في إعدادات SubSyncer`
    :`Your ${b.key} key was rejected\nCheck it in SubSyncer's settings`,
   model:ar?`النموذج المختار غير متاح لدى ${b.company}\nاختر نموذجًا آخر في إعدادات SubSyncer`
    :`The AI model you picked is not available at ${b.company}\nPick another model in SubSyncer's settings`,

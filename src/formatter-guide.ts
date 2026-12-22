@@ -26,12 +26,12 @@ export const VARIABLES:Array<[string,string,string,string]>=[
  ['provider','text','Same as source.','مثل source.'],
  ['quality','text','Release type and resolution from the subtitle name ("WEB-DL 1080p").','نوع الإصدار ودقته من اسم الترجمة ("WEB-DL 1080p").'],
  ['resolution','text','Resolution only ("1080p").','الدقة فقط ("1080p").'],
- ['sync','text','Timing label with its colour: 🟢 in sync, sync fixed, drift fixed, timing match; 🟡 unconfirmed, partial match; 🔴 timing mismatch.','علامة التوقيت بلونها: 🟢 متزامنة، أو صُحِّح التوقيت…؛ 🟡 توقيت غير مؤكد؛ 🔴 توقيت غير مطابق.'],
+ ['sync','text','Timing label with its colour: 🟢 in sync, sync fixed, drift fixed, timing match; 🟡 unconfirmed, partial match; 🔴 timing mismatch.','علامة التوقيت بلونها: 🟢 توقيت مؤكد، أو تمت المزامنة، أو تم إصلاح الانحراف، أو تطابق التوقيت؛ 🟡 غير مؤكد، أو تطابق جزئي؛ 🔴 التوقيت غير مطابق.'],
  ['synced','yes/no','Timing is confirmed for your video (the green labels).','التوقيت مؤكد على الفيديو (العلامات الخضراء).'],
  ['percent','number','Measured timing match, 0–100. Empty until SubSyncer has checked the timing.','نسبة تطابق التوقيت المقاسة من 0 إلى 100. فارغة حتى يفحص SubSyncer التوقيت.'],
  ['percentText','text','Percentage as text: "96% timing match", or "name 66%" when timing is not confirmed. The built-in formats show only the name match, without a colour, and none once timing is confirmed or fixed.','النسبة نصًا: «96% تطابق التوقيت»، أو «الاسم 66%» إن لم يتأكد التوقيت. التنسيقات الجاهزة تعرض تشابه الاسم فقط بلا لون، ولا تعرضه بعد تأكيد التوقيت أو إصلاحه.'],
  ['filenameMatch','number','How close the subtitle release name is to your video file name, 0–100. Present on every row with a release name, even when timing is measured. Empty when your app sends no file name.','مدى تشابه اسم إصدار الترجمة مع اسم ملف الفيديو، من 0 إلى 100. موجودة في كل نتيجة لها اسم إصدار حتى لو قيس التوقيت. فارغة إن لم يرسل التطبيق اسم الملف.'],
- ['ai','yes/no','Machine translation (SubSyncer AI, shared AI, Wyzie AI or a provider\'s own AI).','ترجمة آلية (ذكاء SubSyncer أو المشتركة أو Wyzie أو ذكاء المصدر).'],
+ ['ai','yes/no','Machine translation (SubSyncer AI, shared AI, Wyzie AI or a provider\'s own AI).','ترجمة آلية (من SubSyncer أو من الترجمات المشتركة أو من Wyzie أو من المصدر نفسه).'],
  ['hearingImpaired','yes/no','Subtitle for the hearing impaired (SDH).','ترجمة لضعاف السمع (SDH).'],
  ['hashMatch','yes/no','Made for your exact video file (file hash match).','مصنوعة لملف الفيديو نفسه (تطابق بصمة الملف).'],
  ['audioSync','yes/no','Timing was confirmed by listening to the video\'s audio.','أُكِّد التوقيت بالاستماع إلى صوت الفيديو.'],
@@ -39,7 +39,7 @@ export const VARIABLES:Array<[string,string,string,string]>=[
 
 const SYNTAX:Row[]=[
  ['{subtitle.language}','Insert a value.','يُدرج قيمة.'],
- ['{subtitle.title::upper}','Apply modifiers, left to right.','يطبّق المعدّلات من اليسار إلى اليمين.'],
+ ['{subtitle.title::upper}','Apply modifiers, left to right.','يطبّق التعديلات من اليسار إلى اليمين.'],
  ['{subtitle.synced::istrue["yes"||"no"]}','A condition with a true and a false branch.','شرط له فرع صحيح وفرع خاطئ.'],
  ['{subtitle.percent::>=90["A"||"B"||"C"]}','Optional third branch: used when the value is empty.','فرع ثالث اختياري: يُستخدم حين تكون القيمة فارغة.'],
  ['{subtitle.ai::istrue::or::subtitle.hearingImpaired::istrue["⚠"||""]}','Join checks with ::and::, ::or::, ::xor:: (left to right).','اجمع الشروط بـ ::and:: و::or:: و::xor:: (من اليسار إلى اليمين).'],
@@ -53,10 +53,10 @@ const MODIFIERS:Row[]=[
  ['::truncate(20)','Cut to 20 characters and add …','يقصّ إلى 20 حرفًا ويضيف …'],['::replace(".", " ")','Replace text.','يستبدل نصًا.'],
  ['::remove("WEB-DL", "x264")','Remove each text.','يحذف كل نص.'],['::length','Number of characters.','عدد الأحرف.'],
  ['::default("?")','Use this when the value is empty.','يُستخدم حين تكون القيمة فارغة.'],['::reverse','Reverse the text.','يعكس النص.'],
- ['::string','Treat the value as text.','يعامل القيمة كنص.'],
+ ['::string','Treat the value as text.','يعامل القيمة على أنها نص.'],
 ];
 const CONDITIONS:Row[]=[
- ['::exists','Has a value.','لها قيمة.'],['::istrue / ::isfalse','yes/no values.','قيم نعم/لا.'],
+ ['::exists','Has a value.','لها قيمة.'],['::istrue / ::isfalse','yes/no values.','لقيم نعم أو لا.'],
  ['::>=66  ::>66  ::<=66  ::<66','Compare numbers (any number you like).','مقارنة أرقام (أي رقم تريده).'],
  ['::=SubDL','Equal (not case-sensitive).','يساوي (دون تمييز حالة الأحرف).'],['::~Batman','Contains.','يحتوي.'],
  ['::$The','Starts with.','يبدأ بـ.'],['::^DL','Ends with.','ينتهي بـ.'],['::in("SubDL", "SubSource")','Is one of these.','واحد من هذه.'],
@@ -64,12 +64,12 @@ const CONDITIONS:Row[]=[
 const TOOLS:Row[]=[
  ['{tools.newLine}','Start a new line.','يبدأ سطرًا جديدًا.'],
  ['{tools.removeLine}','Drop the line it is on.','يحذف السطر الذي هو فيه.'],
- ['{tools.hideResult}','SubSyncer only: leave this subtitle out of the results (for example below 66% filename match). The other results are ranked without gaps. AI translation offer rows are never hidden.','خاص بـ SubSyncer: يُخرج هذه الترجمة من النتائج (مثلًا تحت 66% تطابق اسم الملف). تُرقَّم بقية النتائج دون فجوات. صفوف عرض الترجمة بالذكاء الاصطناعي لا تُخفى.'],
+ ['{tools.hideResult}','SubSyncer only: leave this subtitle out of the results (for example below 66% filename match). The other results are ranked without gaps. AI translation offer rows are never hidden.','خاص بـ SubSyncer: يُخرج هذه الترجمة من النتائج (مثلًا إذا قلّ تطابق اسم الملف عن 66%). تُرقَّم بقية النتائج دون فجوات. صفوف عرض الترجمة بالذكاء الاصطناعي لا تُخفى.'],
 ];
 const EXAMPLES:Array<[string,string,string]>=[
  ['{subtitle.languageEmoji} {subtitle.language} · {subtitle.source}','Flag, language and provider.','العلم واللغة والمصدر.'],
  ['{subtitle.filenameMatch::>=66["🟢"||"🟡"]} {subtitle.filenameMatch}% file match','Green at 66% filename match or more.','أخضر عند 66% تطابق اسم الملف أو أكثر.'],
- ['{subtitle.filenameMatch::<66["{tools.hideResult}"||""]}{subtitle.language} · {subtitle.filename}','Hide every result below 66% filename match.','إخفاء كل نتيجة تحت 66% تطابق اسم الملف.'],
+ ['{subtitle.filenameMatch::<66["{tools.hideResult}"||""]}{subtitle.language} · {subtitle.filename}','Hide every result below 66% filename match.','يخفي كل نتيجة يقل تطابق اسم ملفها عن 66%.'],
  ['{subtitle.synced::istrue["✅"||"⏳"]} {subtitle.percentText::default("not checked")}','Timing confirmed or not, with the percentage.','هل التوقيت مؤكد، مع النسبة.'],
  ['{subtitle.rank}. {subtitle.title::upper}{? · {subtitle.quality}?}{tools.newLine}{subtitle.sync}','Two lines: title and quality, then timing.','سطران: الاسم والجودة، ثم التوقيت.'],
  ['{subtitle.ai::istrue["🤖 "||""]}{subtitle.provider::in("SubDL", "SubSource")["⭐ "||""]}{subtitle.filename::truncate(20)}','Mark AI and favourite providers, short file name.','تمييز الذكاء الاصطناعي والمصادر المفضلة، واسم ملف قصير.'],
@@ -114,17 +114,17 @@ export function formatterGuidePage():string{
   const rows=(list:Row[])=>`<div class="fmt-table-wrap"><table class="fmt-table"><thead><tr><th>${t('Syntax','الصيغة')}</th><th>${t('What it does','ماذا تفعل')}</th></tr></thead><tbody>${list.map(([s,en,a])=>`<tr><td>${code(s)}</td><td>${esc(ar?a:en)}</td></tr>`).join('')}</tbody></table></div>`;
   const sections:Array<[string,string,string,string]>=[
    ['syntax','Syntax','الصيغة',rows(SYNTAX)],
-   ['variables','Variables','المتغيرات',`<div class="fmt-table-wrap"><table class="fmt-table"><thead><tr><th>${t('Variable','المتغير')}</th><th>${t('Type','النوع')}</th><th>${t('Meaning','المعنى')}</th><th>${t('Example','مثال')}</th></tr></thead><tbody>${VARIABLES.map(([n,type,en,a])=>`<tr><td>${code('{subtitle.'+n+'}')}</td><td class="fmt-type">${esc(ar?{text:'نص',number:'رقم','yes/no':'نعم/لا'}[type]!:type)}</td><td>${esc(ar?a:en)}</td><td>${code(String(SAMPLE[n]))}</td></tr>`).join('')}</tbody></table></div>`],
-   ['modifiers','Modifiers','المعدّلات',rows(MODIFIERS)],
+   ['variables','Variables','المتغيرات',`<div class="fmt-table-wrap"><table class="fmt-table"><thead><tr><th>${t('Variable','المتغير')}</th><th>${t('Type','النوع')}</th><th>${t('Meaning','المعنى')}</th><th>${t('Example','مثال')}</th></tr></thead><tbody>${VARIABLES.map(([n,type,en,a])=>`<tr><td>${code('{subtitle.'+n+'}')}</td><td class="fmt-type">${esc(ar?{text:'نص',number:'رقم','yes/no':'نعم أو لا'}[type]!:type)}</td><td>${esc(ar?a:en)}</td><td>${code(String(SAMPLE[n]))}</td></tr>`).join('')}</tbody></table></div>`],
+   ['modifiers','Modifiers','التعديلات',rows(MODIFIERS)],
    ['conditions','Conditions','الشروط',rows(CONDITIONS)],
    ['tools','Tools','الأدوات',rows(TOOLS)],
    ['examples','Examples','أمثلة',`<p class="fmt-note">${t('Results use the example values in the Variables table.','النتائج مبنية على القيم في عمود «مثال» من جدول المتغيرات.')}</p><div class="fmt-table-wrap"><table class="fmt-table"><thead><tr><th>${t('Template','القالب')}</th><th>${t('Result','النتيجة')}</th></tr></thead><tbody>${guideExamples().map(e=>`<tr><td><span class="fmt-label">${esc(ar?e.ar:e.en)}</span>${code(e.template)}</td><td class="fmt-result">${e.result?`<pre dir="auto">${esc(e.result)}</pre>`:`<em>${t('hidden','مخفية')}</em>`}</td></tr>`).join('')}</tbody></table></div>`],
   ];
   const nav=sections.map(([id,en,a])=>`<a href="#${lang}-${id}" data-topic="${lang}-${id}"><span>${ar?a:en}</span></a>`).join('');
   const body=sections.map(([id,en,a,html])=>`<section class="faq-group" id="${lang}-${id}"><h2>${ar?a:en}</h2>${html}</section>`).join('');
-  return `<div class="faq fmt" data-locale="${lang}"${ar?' hidden':''}><section class="faq-hero"><h1>${t('Result formatter.','منسّق النتائج.')}</h1><p class="faq-lede">${t('Choose exactly what each subtitle result says in your player. One template, filled in for every result.','اختر ما تقوله كل نتيجة ترجمة في المشغّل. قالب واحد يُملأ لكل نتيجة.')}</p><div class="fmt-actions"><button type="button" class="fmt-copy" data-copy-guide data-done="${t('Copied','نُسخ')}">${t('Copy for AI','انسخ للذكاء الاصطناعي')}</button><a class="fmt-text" href="/formatter.txt" target="_blank" rel="noopener">${t('Plain text','نص عادي')}</a><p class="fmt-hint">${t('Paste it into ChatGPT, Gemini or Claude; it will ask how you want the results to look, then write the template — put the template it writes in Setup → Custom result format.','الصقه في ChatGPT أو Gemini أو Claude؛ سيسألك عن الشكل الذي تريده ثم يكتب القالب. ضع القالب الذي يكتبه في الإعداد ← تنسيق النتائج المخصص.')}</p></div></section><div class="faq-body"><nav class="faq-topics" aria-label="${t('Topics','المواضيع')}">${nav}</nav><div class="faq-groups">${body}</div></div></div>`;
+  return `<div class="faq fmt" data-locale="${lang}"${ar?' hidden':''}><section class="faq-hero"><h1>${t('Result formatter.','منسّق النتائج.')}</h1><p class="faq-lede">${t('Choose exactly what each subtitle result says in your player. One template, filled in for every result.','اختر ما تقوله كل نتيجة ترجمة في المشغّل. قالب واحد يُملأ لكل نتيجة.')}</p><div class="fmt-actions"><button type="button" class="fmt-copy" data-copy-guide data-done="${t('Copied','نُسخ')}">${t('Copy for AI','انسخه للذكاء الاصطناعي')}</button><a class="fmt-text" href="/formatter.txt" target="_blank" rel="noopener">${t('Plain text','نص عادي')}</a><p class="fmt-hint">${t('Paste it into ChatGPT, Gemini or Claude; it will ask how you want the results to look, then write the template — put the template it writes in Setup → Custom result format.','الصقه في ChatGPT أو Gemini أو Claude؛ سيسألك عن الشكل الذي تريده ثم يكتب القالب. ضع القالب الذي يكتبه في الإعداد ← تنسيق النتائج المخصص.')}</p></div></section><div class="faq-body"><nav class="faq-topics" aria-label="${t('Topics','المواضيع')}">${nav}</nav><div class="faq-groups">${body}</div></div></div>`;
  };
- return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${siteAssets}<link rel="stylesheet" href="/ui/faq.css?v=1.0.1"><link rel="stylesheet" href="/ui/formatter.css?v=1.0.1"><title>SubSyncer · Result formatter</title>${warmAssets}</head><body class="night-theme faq-page fmt-page">${siteHeader('formatter')}<main class="wrap">${page('en')}${page('ar')}</main>${siteFooter}<script defer src="/ui/formatter.js?v=1.0.0"></script></body></html>`;
+ return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${siteAssets}<link rel="stylesheet" href="/ui/faq.css?v=1.0.1"><link rel="stylesheet" href="/ui/formatter.css?v=1.0.1"><title data-title-ar="SubSyncer · منسّق النتائج">SubSyncer · Result formatter</title>${warmAssets}</head><body class="night-theme faq-page fmt-page">${siteHeader('formatter')}<main class="wrap">${page('en')}${page('ar')}</main>${siteFooter}<script defer src="/ui/formatter.js?v=1.0.0"></script></body></html>`;
 }
 
 /** Every variable and tool the formatter accepts (checked by tests against the tables above). */

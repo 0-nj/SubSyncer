@@ -4,11 +4,11 @@
     const arabic = window.SubSyncerUI?.locale === 'ar';
     document.querySelectorAll('[data-home-en]').forEach(el => { el.textContent = arabic ? el.dataset.homeAr : el.dataset.homeEn; });
     document.querySelectorAll('[data-home-route]').forEach(el => { el.href = (window.SubSyncerUI?.token ? '/u/' + window.SubSyncerUI.token : '') + '/' + el.dataset.homeRoute; });
-    document.title = 'SubSyncer — ' + (arabic ? 'عِش القصة.' : 'Stay in the story.');
+    document.title = arabic ? 'SubSyncer · عِش القصة.' : 'SubSyncer — Stay in the story.';
     const scene = document.querySelector('.poster-sphere');
     scene?.setAttribute('aria-label', arabic ? 'كرة ملصقات تفاعلية. اسحب أو استخدم مفاتيح الأسهم للتدوير.' : 'Interactive subtitle poster sphere. Drag or use the arrow keys to rotate.');
     const help = document.querySelector('#motion-help');
-    if (help) help.textContent = arabic ? 'اسحب بالفأرة أو مرر أفقيًا لتحريك الملصقات. يمكنك أيضًا استخدام مفاتيح الأسهم.' : 'Drag with your mouse or swipe horizontally to move the posters. You can also use the arrow keys.';
+    if (help) help.textContent = arabic ? 'اسحب بالفأرة أو مرّر أفقيًا لتحريك الملصقات، أو استخدم مفاتيح الأسهم.' : 'Drag with your mouse or swipe horizontally to move the posters. You can also use the arrow keys.';
     document.querySelector('.landing-brand')?.setAttribute('aria-label', arabic ? 'الصفحة الرئيسية لـ SubSyncer' : 'SubSyncer home');
   };
   refreshCopy();
@@ -211,7 +211,7 @@
   const arabic = () => window.SubSyncerUI?.locale === 'ar';
   const render = () => {
     const delay = Number(slider.value), ar = arabic(), synced = Math.abs(delay) < 0.05;
-    const n = new Intl.NumberFormat(ar ? 'ar' : 'en', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Math.abs(delay));
+    const n = new Intl.NumberFormat(ar ? 'ar-u-nu-latn' : 'en', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Math.abs(delay));
     const label = synced ? (ar ? 'متزامنة' : 'In sync') : ar ? (delay > 0 ? 'متأخرة ' : 'مبكرة ') + n + ' ث' : n + 's ' + (delay > 0 ? 'late' : 'early');
     laneSub.style.transform = `translateX(${(delay / LENGTH * 100).toFixed(3)}%)`;
     state.textContent = label; state.classList.toggle('is-synced', synced); screen?.closest('.theatre')?.classList.toggle('is-synced', synced);
@@ -287,7 +287,7 @@
     ['SubDL', '/providers/subdl.png?v=1.5.5'], ['SubSource', '/providers/subsource.png?v=1.5.5'],
     ['OpenSubtitles', '/providers/opensubtitles.svg?v=1.6.1'], ['Wyzie', '/providers/wyzie.png?v=1.5.5'],
   ];
-  const phrase = name => ar() ? `ألصق مفتاح ${name}…` : `Paste your ${name} key…`;
+  const phrase = name => ar() ? `الصق مفتاح ${name}…` : `Paste your ${name} key…`;
   const [keyCard, syncCard, aiCard] = cards;
   const typing = keyCard.querySelector('[data-typing]'), icon = keyCard.querySelector('[data-typing-icon]'), chips = keyCard.querySelectorAll('.ui-chips span');
   const menu = aiCard.querySelectorAll('.ui-menu>span');

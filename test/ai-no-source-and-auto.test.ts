@@ -25,7 +25,7 @@ it('the no-source message is generic, matches the old wording, and reaches the p
   expect(isNoSourceMessage('No usable source subtitle found to translate yet. Upload a matching subtitle, or retry later.')).toBe(true);
   expect(isNoSourceMessage('AI provider request failed (503)')).toBe(false);
   expect(noSourceSubtitle('en')).toContain('No external subtitle found to translate yet.');
-  expect(noSourceSubtitle('ar')).toContain('لم يتم العثور على ترجمة خارجية');
+  expect(noSourceSubtitle('ar')).toContain('لا توجد ترجمة خارجية');
   expect(noSourceSubtitle('en')).toMatch(/^1\n00:00:00,000 --> 04:00:00,000\n/);
 });
 

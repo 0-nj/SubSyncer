@@ -7,7 +7,7 @@
  if(!PAGE)return;
  const EMBED=PAGE+'/?hidefeed=true&widget=true&embed=true&preview=true';
  const copy={en:{title:'Support SubSyncer',body:'SubSyncer will always be free. Tips are just a way to say thank you.',close:'Close',frame:'Ko-fi donation panel',open:'Open Ko-fi'},
-  ar:{title:'ادعم SubSyncer',body:'سيبقى SubSyncer مجانيًا دائمًا. الإكرامية مجرد طريقة لقول شكرًا.',close:'إغلاق',frame:'لوحة التبرع في Ko-fi',open:'افتح Ko-fi'}};
+  ar:{title:'ادعم SubSyncer',body:'سيبقى SubSyncer مجانيًا دائمًا. والتبرع مجرد طريقة للشكر.',close:'أغلق',frame:'لوحة التبرع في Ko-fi',open:'افتح Ko-fi'}};
  let dialog=null;
  const text=()=>copy[window.SubSyncerUI?.locale==='ar'?'ar':'en'];
  function localize(){

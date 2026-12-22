@@ -62,13 +62,13 @@ export const isSourceBusy=(error:unknown)=>(error as {sourceBusy?:unknown}|undef
 export const isNoSourceMessage=(message:string|undefined)=>/^No (usable source|external subtitle found)/.test(message??'');
 /** The no-source answer as one full-length cue, so the player shows why instead of an empty track. */
 export function noSourceSubtitle(locale:string|undefined):string {
- const text=locale==='ar'?'لم يتم العثور على ترجمة خارجية لترجمتها بعد.\nحاول مرة أخرى بعد بضع ساعات.':'No external subtitle found to translate yet.\nTry again in a few hours.';
+ const text=locale==='ar'?'لا توجد ترجمة خارجية لترجمتها بعد.\nحاول مرة أخرى بعد بضع ساعات.':'No external subtitle found to translate yet.\nTry again in a few hours.';
  return '1\n00:00:00,000 --> 04:00:00,000\n'+text+'\n';
 }
 /** One full-length cue explaining why there is no translation, in the install's result language. */
 export function mismatchSubtitle(locale:string|undefined,fileYear?:number):string {
  const text=locale==='ar'
-  ?(fileYear?`ملف الفيديو يبدو لفيلم آخر (${fileYear}).\nجرّب مصدر تشغيل آخر.`:'لا توجد ترجمة تطابق هذا الفيديو.\nقد يكون فيلماً أو نسخة مختلفة، جرّب مصدر تشغيل آخر.')
+  ?(fileYear?`يبدو أن ملف الفيديو لفيلم آخر (${fileYear}).\nجرّب مصدر تشغيل آخر.`:'لا توجد ترجمة تطابق هذا الفيديو.\nقد يكون فيلمًا آخر أو نسخة مختلفة. جرّب مصدر تشغيل آخر.')
   :(fileYear?`This video file looks like a different film (${fileYear}).\nTry another stream.`:'No subtitle matches this video.\nIt may be a different film or cut. Try another stream.');
  return '1\n00:00:00,000 --> 04:00:00,000\n'+text+'\n';
 }

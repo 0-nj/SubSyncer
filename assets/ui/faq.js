@@ -12,8 +12,8 @@
    const words=fold(input.value).split(/\s+/).filter(Boolean);let shown=0;
    for(const item of items){const hit=words.every(w=>item.text.includes(w));item.q.hidden=!hit;if(hit)shown++;item.label.innerHTML=mark(item.labelText,words);item.answer.innerHTML=mark(item.answerText,words);if(words.length&&hit&&item.answerText&&fold(item.answerText).includes(words[0])&&!fold(item.labelText).includes(words[0]))item.q.open=true;}
    for(const group of page.querySelectorAll('.faq-group')){const any=[...group.querySelectorAll('.faq-q')].some(q=>!q.hidden);group.hidden=!any;const link=page.querySelector(`.faq-topics a[data-topic="${group.id}"]`);if(link)link.hidden=!any;}
-   const n=ar?new Intl.NumberFormat('ar-u-nu-arab').format(shown):String(shown);
-   empty.textContent=!words.length?'':shown?(ar?`${n} من الأسئلة تطابق بحثك.`:`${n} question${shown===1?'':'s'} match.`):(ar?'لا يوجد سؤال يطابق بحثك. جرّب كلمة أقصر.':'No question matches. Try a shorter word.');
+   const n=String(shown),arabic=shown===1?'سؤال واحد يطابق بحثك.':shown===2?'سؤالان يطابقان بحثك.':n+(shown%100>=3&&shown%100<=10?' أسئلة تطابق بحثك.':' سؤالًا يطابق بحثك.');
+   empty.textContent=!words.length?'':shown?(ar?arabic:`${n} question${shown===1?'':'s'} match.`):(ar?'لا يوجد سؤال يطابق بحثك. جرّب كلمة أقصر.':'No question matches. Try a shorter word.');
   };
   input.addEventListener('input',filter);
   input.addEventListener('keydown',e=>{if(e.key==='Escape'&&input.value){input.value='';filter();}});

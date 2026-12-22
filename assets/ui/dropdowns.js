@@ -2,7 +2,7 @@
 (()=>{
  const controls=new Map();let opened=null,scheduled=false;
  const glyph='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
- function label(select,labels){return select.getAttribute('aria-label')||labels?.[0]?.textContent.trim()||select.previousElementSibling?.textContent.trim()||'Choose an option';}
+ function label(select,labels){return select.getAttribute('aria-label')||labels?.[0]?.textContent.trim()||select.previousElementSibling?.textContent.trim()||(document.documentElement.lang==='ar'?'اختر من القائمة':'Choose an option');}
  function close(control=opened,focus=false){if(!control)return;control.list.hidden=true;control.button.setAttribute('aria-expanded','false');control.button.removeAttribute('aria-activedescendant');if(opened===control)opened=null;if(focus)control.button.focus();}
  function highlight(control,index){const rows=[...control.list.children];if(!rows.length)return;control.active=Math.max(0,Math.min(index,rows.length-1));rows.forEach((row,i)=>row.classList.toggle('is-active',i===control.active));const row=rows[control.active];control.button.setAttribute('aria-activedescendant',row.id);row.scrollIntoView({block:'nearest'});}
  function choose(control,index){const option=control.select.options[index];if(!option||option.disabled)return;control.select.value=option.value;close(control,true);control.select.dispatchEvent(new Event('input',{bubbles:true}));control.select.dispatchEvent(new Event('change',{bubbles:true}));refresh();}
