@@ -35,7 +35,8 @@ it('reads a stream picked from the SubSyncer list on a verified AIOStreams witho
 it('never treats nzbDAV, Easynews or other addons as AIOStreams Usenet',async()=>{
  const opts={skipImmediateRefresh:true};
  expect(sources(await findVideoFiles(config('https://aio.example/easynews/manifest.json',link(2)),hint,'series','tt1:1:3',{...opts,fetch:addon([row(2)],'org.easynews.plus')}))).not.toContain('aiostreams-usenet');
- expect(sources(await findVideoFiles(config('https://other.example/m/manifest.json',link(2)),hint,'series','tt1:1:4',{...opts,fetch:addon([row(2)])}))).not.toContain('aiostreams-usenet');
+ // A picked link on another address is never opened there: only the same path on the addon's own address.
+ expect((await findVideoFiles(config('https://moved.example/m/manifest.json',link(2)),hint,'series','tt1:1:4',{...opts,fetch:addon([row(2)])})).map(f=>f.url)).toEqual([link(2).replace('aio.example','moved.example')]);
  // Without the streams list: another Usenet service's row is not opened at all.
  expect(await findVideoFiles(config(),hint,'series','tt1:1:5',{...opts,fetch:addon([row(3,name,'nzbdav')])})).toEqual([]);
 });

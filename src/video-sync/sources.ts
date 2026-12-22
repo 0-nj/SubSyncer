@@ -41,12 +41,25 @@ function torboxEntries(item:any,kind:string):any[]{
   return out;
 }
 /** The newest rows of every kind, fresh from TorBox (one small request each, in parallel); a failing kind adds nothing. */
-async function newestFiles(key:string,fetcher:typeof fetch):Promise<any[]>{
-  const lists=await Promise.all(['torrents','usenet','webdl'].map(kind=>sourceJson(`https://api.torbox.app/v1/api/${kind}/mylist?limit=${TORBOX_PEEK_ROWS}&offset=0&bypass_cache=true`,{Authorization:'Bearer '+key},fetcher)
-    .then(data=>(Array.isArray(data.data)?data.data:[]).flatMap((item:any)=>torboxEntries(item,kind))).catch(()=>[])));
-  return lists.flat();
+function newestByKind(key:string,fetcher:typeof fetch):Array<Promise<any[]>>{
+  return ['torrents','usenet','webdl'].map(kind=>sourceJson(`https://api.torbox.app/v1/api/${kind}/mylist?limit=${TORBOX_PEEK_ROWS}&offset=0&bypass_cache=true`,{Authorization:'Bearer '+key},fetcher)
+    .then(data=>(Array.isArray(data.data)?data.data:[]).flatMap((item:any)=>torboxEntries(item,kind))).catch(()=>[]));
 }
+const newestFiles=async(key:string,fetcher:typeof fetch):Promise<any[]>=>(await Promise.all(newestByKind(key,fetcher))).flat();
 const pending=new Map<string,Promise<any[]>>();
+/** Beside a slow full listing: the newest rows of each kind. */
+const newestPending=new Map<string,Array<Promise<any[]>>>();
+/** Files last listed per account. A known large account's newest rows are asked at once; any other's only when its full
+ *  list takes longer than this, so a quick list or a refused key costs no extra request. */
+export const TORBOX_NEWEST_AFTER_MS=400;
+const accountSizes=new Map<string,number>();
+export const TORBOX_SLOW_LIST_FILES=500;
+/** The full list, or as soon as one kind's newest rows satisfy `enough`, those rows: 1,000+ files take 2.9 s to list
+ *  (median, prod 2026-12-22), and the played file is usually the newest. The full listing goes on and fills the cache. */
+function fullOrNewest(identity:string,full:Promise<any[]>,enough?:(files:any[])=>boolean):Promise<any[]>{
+  const newest=enough?newestPending.get(identity):undefined;if(!newest)return full;
+  return Promise.race([full,new Promise<any[]>(resolve=>{for(const rows of newest)void rows.then(files=>{if(enough!(files))resolve(files);});})]);
+}
 /** A key TorBox refuses (401/403 on every list) stays refused: one dead key asked 311 times in three hours (2026-11-12). */
 const AUTH_FAILURE_MS=15*60000;
 const PLAN_FAILURE_MS=6*3600000;
@@ -119,7 +132,7 @@ export function matchesFile(file:{name:string;size:number;hash?:string},hint:Req
 function videoName(name:string,hint?:RequestExtras):boolean{return VIDEO_EXTENSION.test(name)||!!hint?.filename&&sameName(name,hint.filename);}
 function usable(file:{name:string;size:number},hint?:RequestExtras):boolean{return videoName(file.name,hint)&&file.size>128*1024&&!/\bsample\b/i.test(file.name);}
 
-async function accountFiles(key:string,fetcher:typeof fetch,fresh=false,onDiagnostic?:VideoSourceOptions['onDiagnostic']):Promise<any[]> {
+async function accountFiles(key:string,fetcher:typeof fetch,fresh=false,onDiagnostic?:VideoSourceOptions['onDiagnostic'],enough?:(files:any[])=>boolean):Promise<any[]> {
   const identity=hash(key),cached=filesCache.get(identity);
   if(!fresh&&cached&&cached.expires>Date.now()){
     if(Date.now()-cached.checked<TORBOX_PEEK_AFTER_MS)return cached.files;
@@ -139,7 +152,7 @@ async function accountFiles(key:string,fetcher:typeof fetch,fresh=false,onDiagno
   const refused=authFailures.get(identity);
   if(refused&&refused.until>Date.now()){if(refused.error&&typeof refused.error==='object')rememberedFailures.add(refused.error);throw refused.error;}
   if(refused)authFailures.delete(identity);
-  const running=pending.get(identity);if(running)return running;
+  const running=pending.get(identity);if(running)return fullOrNewest(identity,running,enough);
   const task=(async()=>{
     const all:any[]=[];let answered=0,failed=0,authFailed=0,lastError:unknown;
     await Promise.all(['torrents','usenet','webdl'].map(async kind=>{
@@ -177,9 +190,16 @@ async function accountFiles(key:string,fetcher:typeof fetch,fresh=false,onDiagno
     }
     // A partial outage is not an authoritative empty inventory. Do not let it
     // conceal files for two minutes on the next retry.
+    if(!failed){accountSizes.delete(identity);accountSizes.set(identity,all.length);while(accountSizes.size>2000)accountSizes.delete(accountSizes.keys().next().value!);}
     if(!failed)filesCache.set(identity,{files:all,expires:Date.now()+(all.length?120000:15000),checked:Date.now()});
     while(filesCache.size>50)filesCache.delete(filesCache.keys().next().value!);return all;
-  })().finally(()=>pending.delete(identity));pending.set(identity,task);return task;
+  })().finally(()=>{pending.delete(identity);newestPending.delete(identity);});pending.set(identity,task);
+  if(enough){
+    const slow=(accountSizes.get(identity)??0)>=TORBOX_SLOW_LIST_FILES;
+    const start=slow?Promise.resolve(newestByKind(key,fetcher)):new Promise<Array<Promise<any[]>>>(resolve=>{const timer=setTimeout(()=>resolve(pending.get(identity)===task?newestByKind(key,fetcher):[]),TORBOX_NEWEST_AFTER_MS);timer.unref?.();});
+    newestPending.set(identity,[0,1,2].map(i=>start.then(kinds=>kinds[i]??[])));
+  }
+  return fullOrNewest(identity,task,enough);
 }
 /** One TorBox account file, as listed (no download link yet). */
 export interface TorBoxEntry {containerId:number;fileId:number;kind:string;addedAt:number;container:string;name:string;size:number;hash?:string}
@@ -339,6 +359,16 @@ export function aioUsenetLink(url:string,origin:string):boolean{
   let u:URL;try{u=new URL(url);}catch{return false;}
   return u.origin===origin&&!u.username&&!u.password&&(isAioUsenetStream(u)||/^\/api\/v1\/debrid\/playback\/[^?#]{8,2000}$/.test(u.pathname)&&!u.search);
 }
+/** An AIOStreams reached at another address than its own BASE_URL writes that BASE_URL into its Usenet links: the same path
+ *  on the addon's own address (which the install named) is the same server. The other address itself is never contacted,
+ *  and a public instance's link is left alone. Undefined when the link is no AIOStreams Usenet link. */
+export function ownAioUsenetLink(url:unknown,origin:string):string|undefined{
+  if(typeof url!=='string')return undefined;
+  if(aioUsenetLink(url,origin))return url;
+  let u:URL;try{u=new URL(url);}catch{return undefined;}
+  if(!/^https?:$/.test(u.protocol)||u.username||u.password||u.hash||publicAioInstance(url))return undefined;
+  const own=origin+u.pathname+u.search;return aioUsenetLink(own,origin)?own:undefined;
+}
 /** For the log only: why a same-name built-in Usenet row's link is not opened ('' when it is fine); no link is logged. */
 export function aioLinkProblem(url:unknown,origin:string):string{
   if(typeof url!=='string')return ':nourl';
@@ -387,7 +417,7 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
   const accountLookup=async(fresh:boolean)=>{
     if(!config.torboxApiKey)return;
     try{
-    const inventory=await accountFiles(config.torboxApiKey,fetcher,fresh,report);
+    const inventory=await accountFiles(config.torboxApiKey,fetcher,fresh,report,files=>files.some(f=>matchesFile(f,hint)));
     const candidates=inventory.filter(f=>matchesFile(f,hint));
     options.onDiagnostic?.({event:'video_timing_discovery',stage:'discovery',source:'torbox',operation:'account_lookup',attempt:fresh?2:1,received:inventory.length,candidates:candidates.length});
     if(!candidates.length){
@@ -461,8 +491,9 @@ export async function findVideoFiles(config:Config,hint:RequestExtras,type:strin
         {const h=stream.behaviorHints??{},n=String(h.filename||streamFilename(stream)),z=Number(h.videoSize)||0;
          if(hint.filename&&sameName(n,hint.filename)&&sameRows.length<8)sameRows.push((stream.streamData?.library===true?'L':'')+(z&&hint.videoSize?Math.round(z/hint.videoSize*1000)/1000:'?')+(publicAio?':public':aioLinkProblem(stream.url,origin)));}
         // A public instance's Usenet is everyone's: never opened for timing.
-        if(publicAio||typeof stream.url!=='string'||!hint.filename||!aioUsenetLink(stream.url,origin)){unsupportedRejected++;continue;}
-        const h=stream.behaviorHints??{},fileSize=aioFileSize(stream),file:VideoFile={url:stream.url,name:String(h.filename||streamFilename(stream)),size:Number(h.videoSize)||0,source:'aiostreams-usenet',...(fileSize?{fileSize}:{})};
+        const ownUrl=publicAio?undefined:ownAioUsenetLink(stream.url,origin);
+        if(!ownUrl||!hint.filename){unsupportedRejected++;continue;}
+        const h=stream.behaviorHints??{},fileSize=aioFileSize(stream),file:VideoFile={url:ownUrl,name:String(h.filename||streamFilename(stream)),size:Number(h.videoSize)||0,source:'aiostreams-usenet',...(fileSize?{fileSize}:{})};
         if(!(Number.isSafeInteger(file.size)&&file.size>=0&&videoName(file.name,hint)&&(file.size===0||usable(file,hint)))){invalidRejected++;continue;}
         // A library row of the same name is the file just played: AIOStreams' row size can differ from what the player saw.
         const library=stream.streamData?.library===true&&sameName(file.name,hint.filename!);

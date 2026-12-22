@@ -131,6 +131,14 @@ export class VideoReader {
   private apiOrigin(url:URL):boolean {return url.protocol==='https:'&&!url.username&&!url.password&&this.torBoxOrigins.includes(url.origin)&&(this.homeDebrid||!isRefusedDebridVideo(url.href));}
   /** The install's own AIOStreams (manifest checked in sources.ts), on its Usenet stream or proxy path only. */
   private aioUsenet(url:URL):boolean {return this.usenetOrigins.includes(url.origin)&&(isAioUsenetStream(url)||isAioProxyStream(url));}
+  /** Where a redirect leads. The install's AIOStreams names its own BASE_URL in the redirect to its Usenet stream; when that is
+   *  another address than the addon link's, the same path is read on the addon link's address (sources.ts, ownAioUsenetLink). */
+  private nextHop(location:string,from:URL):string{
+    const next=new URL(location,from);
+    if(!this.usenetOrigins.includes(from.origin)||this.usenetOrigins.includes(next.origin)||!/^https?:$/.test(next.protocol)||next.username||next.password)return next.href;
+    const own=new URL(from.origin+next.pathname+next.search);
+    return isAioUsenetStream(own)?own.href:next.href;
+  }
   /** The MediaFlow / StremThru proxy named by the install's AIOStreams row, on its stream path only. */
   private externalProxy(url:URL):boolean {return this.proxyOrigins.includes(url.origin)&&isExternalProxyStream(url);}
   private videoAllowed(url:URL):boolean {return this.inShare(url)||this.apiOrigin(url)||this.aioUsenet(url)||this.externalProxy(url)||!isRestrictedDebridVideo(url.href)&&isTorBoxVideo(url);}
@@ -166,7 +174,7 @@ export class VideoReader {
     return new Promise((resolve,reject)=>{
       const req=(target.protocol==='https:'?httpsRequest:httpRequest)(target,{method:'GET',signal:this.controller.signal,headers:this.headersFor(target,{Range:'bytes='+ranges.map(r=>r.from+'-'+r.to).join(','),'User-Agent':'SubSyncer/1.5.5','Accept-Encoding':'identity'}),lookup:pinnedLookup(address)},res=>{
         const status=res.statusCode??500;
-        if(status>=300&&status<400&&res.headers.location){res.destroy();this.readMultipart(ranges,new URL(res.headers.location,target).href,hops+1).then(resolve,reject);return;}
+        if(status>=300&&status<400&&res.headers.location){res.destroy();this.readMultipart(ranges,this.nextHop(res.headers.location,target),hops+1).then(resolve,reject);return;}
         if(status===429){const wait=noteRateLimit(this.raw,url,target,String(res.headers['retry-after']??''));res.destroy();reject(new TimingError('Video host rate limited','rate_limited',true,429,wait,target.hostname));return;}
         if(!this.videoAllowed(target)){res.destroy();reject(notTorBoxOrUnsafe(target,hops));return;}
         if(status===400&&cold<COLD_CDN_TRIES&&isTorBoxCdn(target)){res.destroy();this.coldRetry(target,cold,()=>this.readMultipart(ranges,target.href,hops,cold+1)).then(resolve,reject);return;}
@@ -238,7 +246,7 @@ export class VideoReader {
       },res=>{
         const status=res.statusCode??500;
         if(status===429)noteRateLimit(this.raw,url,target,String(res.headers['retry-after']??''));
-        if(status>=300&&status<400&&res.headers.location){res.destroy();this.readOnce(from,to,new URL(res.headers.location,target).href,hops+1).then(resolve,reject);return;}
+        if(status>=300&&status<400&&res.headers.location){res.destroy();this.readOnce(from,to,this.nextHop(res.headers.location,target),hops+1).then(resolve,reject);return;}
         if(status===400&&cold<COLD_CDN_TRIES&&isTorBoxCdn(target)&&this.videoAllowed(target)){res.destroy();this.coldRetry(target,cold,()=>this.readOnce(from,to,target.href,hops,cold+1)).then(resolve,reject);return;}
         // Refuse the response at its headers, before a server ignoring Range sends the video.
         // Proxies (AIOStreams, MediaFlow) may answer a longer range than asked from the right start: only the asked bytes are read.
