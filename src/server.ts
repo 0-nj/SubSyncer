@@ -1314,7 +1314,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             // An unchecked row from a download-limited source always gets a pick link (checked, cleaned, with backups);
             // otherwise a pick link is only worth it when the video's timing can be checked.
             if(!userRoute||!(parsed.type==='movie'||parsed.type==='series'))return;
-            if(!file.unchecked&&((!hasVideoConnection(playbackConfig)&&!englishReference)||(!parsed.extras.videoHash&&!parsed.extras.filename&&!playbackConfig.playbackVideo)))return;
+            if(!file.unchecked&&((!hasVideoConnection(playbackConfig)&&!englishReference)||(!parsed.extras.videoHash&&!parsed.extras.filename&&!parsed.extras.clickedFile&&!playbackConfig.playbackVideo)))return;
             if(timingReady(file.verification,playbackConfig.autoShift)&&file.verification?.lineRetime!==true)return;
             const fallback=parseShiftPath(new URL(file.url).pathname);if(!fallback)return;
             try{const path=selections.ticket({owner,mediaId:directId,type:parsed.type,extras:parsed.extras,...(playbackConfig.playbackVideo?{video:playbackConfig.playbackVideo}:{}),original:file.original,sourceUrl:file.sourceUrl,...(file.machineTranslated?{machineTranslated:true}:{}),...(file.shareable?{shareable:true}:{}),...(file.originalLanguage?{originalLanguage:file.originalLanguage}:{}),alternatives:file.alternatives,...(file.backupUrls?{backupUrls:file.backupUrls}:{}),...(file.shareableBackups?{shareableBackups:file.shareableBackups}:{}),fallback:{offset:fallback.offset,rate:fallback.rate,flags:fallback.flags},filename:file.filename,language:file.language});return path?playbackConfig.publicUrl+path:undefined;}catch{return;}
@@ -1326,7 +1326,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             const checked=await runPipeline(human,parsed.extras,{...playbackConfig,ai:undefined,preferSynced:false,langPref:expandLangs([dualLanguage]),dropOtherLangs:true,subtitlecat:false,maxResults:1,verifyLimit:3,verifyScanLimit:6,relabel:false,resultRankTotal:1},{...identity,localSubtitles,readLocal});
             return checked.subtitles[0];
           }).catch(()=>undefined):Promise.resolve(undefined);
-          const deferTiming=!!userRoute&&playbackConfig.autoShift&&(hasVideoConnection(playbackConfig)||!!englishReference)&&!!(parsed.extras.videoHash||parsed.extras.filename||playbackConfig.playbackVideo);
+          const deferTiming=!!userRoute&&playbackConfig.autoShift&&(hasVideoConnection(playbackConfig)||!!englishReference)&&!!(parsed.extras.videoHash||parsed.extras.filename||parsed.extras.clickedFile||playbackConfig.playbackVideo);
           // The secondary language's own list (up to Maximum results), checked against the same video; never AI.
           const secondaryPromise=secondaryLanguage&&secondaryCandidatesPromise?secondaryCandidatesPromise.then(candidates=>{
             const rows=candidates.filter(s=>!(playbackConfig.hideProviderAi&&providerSaysAi(s)));
@@ -1497,7 +1497,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           // Retry transient/empty results promptly instead of preserving them for
           // the normal one-hour successful-response lifetime.
           const incomplete = playbackConfig.verify && result.stats.verified < Math.min(playbackConfig.verifyLimit, result.subtitles.length);
-          const degraded = externalTiming.isPending(owner,parsed.extras,parsed.type,directId) || (direct.errors.length > 0 && !direct.stableErrors) || merged.failed.length > 0 || incomplete || (!!(playbackConfig.torboxApiKey||playbackConfig.streamAddons?.length)&&playbackConfig.verify&&playbackConfig.autoShift&&!!(parsed.extras.videoHash||parsed.extras.filename)&&!timingReference);
+          const degraded = externalTiming.isPending(owner,parsed.extras,parsed.type,directId) || (direct.errors.length > 0 && !direct.stableErrors) || merged.failed.length > 0 || incomplete || (!!(playbackConfig.torboxApiKey||playbackConfig.streamAddons?.length)&&playbackConfig.verify&&playbackConfig.autoShift&&!!(parsed.extras.videoHash||parsed.extras.filename||parsed.extras.clickedFile)&&!timingReference);
           const loading=direct.errors.some(e=>e.includes('still loading'))||merged.failed.some(f=>f.error.includes('still loading'))||(!timingReference&&timingPreparation.status==='timeout');
           const timingRetryMs=timingReference?undefined:videoTiming.retryDelayMs(playbackConfig,parsed.extras,parsed.type,directId);
           // A list upgraded by late details must never be cached under a bare

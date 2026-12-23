@@ -881,7 +881,7 @@ export async function runPipeline(
   const usedIds=new Set<string>();
   // Label inputs first: a custom formatter may leave rows out ({tools.hideResult}), and the rest are ranked without gaps.
   const prepared = ordered.map(c => {
-    const labelled={...c,raw:{...c.raw,timingContext:!extras.videoHash&&!extras.filename?'missing-video-details':identity.timingStatus==='timeout'?'reference-timeout':'reference-unavailable',...(identity.mediaTitle?{title:identity.mediaTitle}:{}),displayFilename:compactSubtitleFilename(c.releaseText,{targetFilename:extras.filename,title:identity.mediaTitle,season:identity.season,episode:identity.episode})}};
+    const labelled={...c,raw:{...c.raw,timingContext:!extras.videoHash&&!extras.filename&&!extras.clickedFile?'missing-video-details':identity.timingStatus==='timeout'?'reference-timeout':'reference-unavailable',...(identity.mediaTitle?{title:identity.mediaTitle}:{}),displayFilename:compactSubtitleFilename(c.releaseText,{targetFilename:extras.filename,title:identity.mediaTitle,season:identity.season,episode:identity.episode})}};
     // An opaque provider ID is not a subtitle filename.
     labelled.filenameMatch=c.releaseText===c.raw.id&&!c.raw.releaseName&&!c.raw.fileName&&!c.raw.title&&!c.raw.label?undefined:filenameMatchPercent(c.releaseText,extras.filename);
     return {c,labelled};
