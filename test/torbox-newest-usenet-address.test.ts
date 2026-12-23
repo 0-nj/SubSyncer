@@ -13,7 +13,7 @@ vi.mock('node:https',async()=>{
 });
 vi.mock('node:http',async()=>({request:(await import('node:https')).request}));
 import {loadConfig} from '../src/config.js';
-import {findVideoFiles,ownAioUsenetLink,TORBOX_SLOW_LIST_FILES} from '../src/video-sync/sources.js';
+import {findVideoFiles,torboxInventory,ownAioUsenetLink,TORBOX_SLOW_LIST_FILES} from '../src/video-sync/sources.js';
 import {VideoReader,clearVideoReadCache} from '../src/video-sync/range.js';
 
 let n=0;
@@ -52,6 +52,12 @@ describe('newest TorBox files beside a slow full list',()=>{
   const c={...base(),torboxApiKey:'newest-key-'+(++n)},t=torbox([played,...old(150)]);t.hold();
   const both=await Promise.all([1,2].map(()=>findVideoFiles(c,hint,'movie','tt1',{...opts,fetch:t.fetch})));
   expect(both.map(f=>f.length)).toEqual([1,1]);expect(t.calls.filter(x=>x==='25')).toHaveLength(3);t.gate.open();
+ });
+ it('finds it early also when a caller that needs the whole list (the TorBox guess) asked first',async()=>{
+  const c={...base(),torboxApiKey:'newest-key-'+(++n)},t=torbox([played,...old(150)]);t.hold();
+  let whole=false;const all=torboxInventory(c.torboxApiKey,t.fetch).then(files=>{whole=true;return files;});
+  expect(await findVideoFiles(c,hint,'movie','tt1',{...opts,fetch:t.fetch})).toHaveLength(1);expect(whole).toBe(false);
+  t.gate.open();expect(await all).toHaveLength(151);
  });
  it('still reports a full list that fails',async()=>{
   const c={...base(),torboxApiKey:'newest-key-'+(++n)},t=torbox(old(30),503);

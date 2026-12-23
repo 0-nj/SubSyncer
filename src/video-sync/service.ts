@@ -83,8 +83,9 @@ export interface VideoTimingOptions extends VideoSourceOptions {
 export const GUESS_TTL_MS=90000;
 /** No guess for one install and title: not asked TorBox again for this long. */
 export const GUESS_EMPTY_MS=120000;
-/** Looking for the file AIOStreams' log names: the response waits for a guess, so less than a normal lookup. */
-export const CLICKED_LOOKUP_MS=6000;
+/** Looking for the file AIOStreams' log names. The subtitle list stops waiting on its own (server.ts); the lookup goes on for
+ *  the next request or the subtitle's opening. 6 s cut off a 5,500-file account just before its link came (2026-12-23). */
+export const CLICKED_LOOKUP_MS=15000;
 /** Background sampling fills the shared cache for files too large to sample during playback. */
 const envBytes=(name:string,fallback:number)=>{const value=Number(process.env[name]);return Number.isFinite(value)&&value>0?value:fallback;};
 export const BACKGROUND_SAMPLING={

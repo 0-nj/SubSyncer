@@ -54,6 +54,11 @@ const newestPending=new Map<string,Array<Promise<any[]>>>();
 export const TORBOX_NEWEST_AFTER_MS=400;
 const accountSizes=new Map<string,number>();
 export const TORBOX_SLOW_LIST_FILES=500;
+function askNewest(identity:string,key:string,fetcher:typeof fetch,task:Promise<any[]>):void{
+  const slow=(accountSizes.get(identity)??0)>=TORBOX_SLOW_LIST_FILES;
+  const start=slow?Promise.resolve(newestByKind(key,fetcher)):new Promise<Array<Promise<any[]>>>(resolve=>{const timer=setTimeout(()=>resolve(pending.get(identity)===task?newestByKind(key,fetcher):[]),TORBOX_NEWEST_AFTER_MS);timer.unref?.();});
+  newestPending.set(identity,[0,1,2].map(i=>start.then(kinds=>kinds[i]??[])));
+}
 /** The full list, or as soon as one kind's newest rows satisfy `enough`, those rows: 1,000+ files take 2.9 s to list
  *  (median, prod 2026-12-22), and the played file is usually the newest. The full listing goes on and fills the cache. */
 function fullOrNewest(identity:string,full:Promise<any[]>,enough?:(files:any[])=>boolean):Promise<any[]>{
@@ -152,7 +157,9 @@ async function accountFiles(key:string,fetcher:typeof fetch,fresh=false,onDiagno
   const refused=authFailures.get(identity);
   if(refused&&refused.until>Date.now()){if(refused.error&&typeof refused.error==='object')rememberedFailures.add(refused.error);throw refused.error;}
   if(refused)authFailures.delete(identity);
-  const running=pending.get(identity);if(running)return fullOrNewest(identity,running,enough);
+  const running=pending.get(identity);
+  // A list begun by a caller that needs all of it (the TorBox guess) has no newest rows beside it yet.
+  if(running){if(enough&&!newestPending.has(identity))askNewest(identity,key,fetcher,running);return fullOrNewest(identity,running,enough);}
   const task=(async()=>{
     const all:any[]=[];let answered=0,failed=0,authFailed=0,lastError:unknown;
     await Promise.all(['torrents','usenet','webdl'].map(async kind=>{
@@ -194,11 +201,7 @@ async function accountFiles(key:string,fetcher:typeof fetch,fresh=false,onDiagno
     if(!failed)filesCache.set(identity,{files:all,expires:Date.now()+(all.length?120000:15000),checked:Date.now()});
     while(filesCache.size>50)filesCache.delete(filesCache.keys().next().value!);return all;
   })().finally(()=>{pending.delete(identity);newestPending.delete(identity);});pending.set(identity,task);
-  if(enough){
-    const slow=(accountSizes.get(identity)??0)>=TORBOX_SLOW_LIST_FILES;
-    const start=slow?Promise.resolve(newestByKind(key,fetcher)):new Promise<Array<Promise<any[]>>>(resolve=>{const timer=setTimeout(()=>resolve(pending.get(identity)===task?newestByKind(key,fetcher):[]),TORBOX_NEWEST_AFTER_MS);timer.unref?.();});
-    newestPending.set(identity,[0,1,2].map(i=>start.then(kinds=>kinds[i]??[])));
-  }
+  if(enough)askNewest(identity,key,fetcher,task);
   return fullOrNewest(identity,task,enough);
 }
 /** One TorBox account file, as listed (no download link yet). */
