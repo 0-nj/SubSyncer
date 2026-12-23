@@ -38,6 +38,9 @@ export interface RequestExtras {
   animeEpisode?: number;
   /** Set by us when the app named no file and the video was guessed from the TorBox account (video-sync/guess.ts). */
   videoGuess?: 'size' | 'recent' | 'only' | 'log';
+  /** Set by us, never read from a request: the file AIOStreams' log says was clicked (aio-logs.ts), for an app that named none.
+   *  Part of every timing key, so a viewer who switches versions is not given the previous click's file. */
+  clickedFile?: string;
   /** Set by us, never read from a request: the media id whose downloads teach the ad memory (shift/ad-memory.ts). */
   adLearnId?: string;
 }

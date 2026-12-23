@@ -333,7 +333,7 @@ export class VideoTimingService {
     while(this.untrustedBytes.size>5000)this.untrustedBytes.delete(this.untrustedBytes.keys().next().value!);
   }
   private key(config:Config,hint:RequestExtras,type:string,id:string):string {
-    return createHash('sha256').update(JSON.stringify([config.torboxApiKey,...(config.premiumizeApiKey?[config.premiumizeApiKey]:[]),config.streamAddons,config.playbackVideo?.url,hint.videoHash,hint.videoSize,hint.filename,type,id])).digest('hex');
+    return createHash('sha256').update(JSON.stringify([config.torboxApiKey,...(config.premiumizeApiKey?[config.premiumizeApiKey]:[]),config.streamAddons,config.playbackVideo?.url,hint.videoHash,hint.videoSize,hint.filename,type,id,...(hint.clickedFile&&!hint.videoHash?[hint.clickedFile]:[])])).digest('hex');
   }
   peek(config:Config,hint:RequestExtras,type:string,id:string):VideoTimingReference|null {
     if(!config.verify||!config.autoShift||!hint.videoHash||!/^[0-9a-f]{16}$/i.test(hint.videoHash))return null;
@@ -405,8 +405,8 @@ export class VideoTimingService {
   /** Self-host: the file clicked in the owner's AIOStreams (its log names it), found through the install's own connections.
    *  Only for a personal install link, as for the played file (server.ts, aioPlayedFile). */
   private async guessClicked(config:Config,hint:RequestExtras,type:string,id:string){
-    if(!config.installOwner||!hasVideoConnection(config)||(!this.options.clicked&&!aioLogsConfig()))return null;
-    const filename=await (this.options.clicked??clickedFile)(type,id);if(!filename)return null;
+    if(!config.installOwner||!hasVideoConnection(config)||(!hint.clickedFile&&!this.options.clicked&&!aioLogsConfig()))return null;
+    const filename=hint.clickedFile??await (this.options.clicked??clickedFile)(type,id);if(!filename)return null;
     const file=(await this.files(config,{...hint,filename},type,id,CLICKED_LOOKUP_MS))[0];
     return file?{file,kind:'log' as const,candidates:1}:null;
   }

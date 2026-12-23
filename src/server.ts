@@ -67,7 +67,7 @@ import { Shield, isAddonRoute, vpnStreams, vpnSubtitles, VPN_FILE, VPN_SRT, SHIE
 import { applyUrlConfig, parseRoute } from './config-url.js';
 import { configureAssets } from './configure.js';
 import { adminStateDir, audioOnly, homeServer, lockedSelfHostSettings, selfHostLocked } from './runtime-settings.js';
-import { aioLogsConfig, aioPlayedFile } from './video-sync/aio-logs.js';
+import { aioLogsConfig, aioPlayedFile, clickedFile } from './video-sync/aio-logs.js';
 import { ownerAvatarFile } from './site-shell.js';
 import { landingPage } from './landing.js';
 import { buildManifest } from './manifest.js';
@@ -989,7 +989,13 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
       }
     }
     try{recent.record(owner,parsed.type,parsed.id,parsed.extras);}catch{console.warn(JSON.stringify({event:'recent_playback_save_failed'}));}
-    if(hasVideoConnection(config)&&config.verify&&config.autoShift&&(!config.streamWrapper||parsed.extras.videoHash||parsed.extras.filename))parsed.extras=await playbackHints.observe(playbackKey,parsed.extras,0).catch(()=>parsed.extras);
+    // Self-host: the app named no file, but AIOStreams' log names the one just clicked. Read before any remembered guess of
+    // this title, which may be the version the viewer switched away from; a slow log is looked at again in prepare().
+    if(userRoute&&!parsed.extras.videoHash&&!parsed.extras.filename&&!config.playbackVideo&&config.verify&&config.autoShift&&hasVideoConnection(config)&&aioLogsConfig()){
+      const clicked=await beforeDeadline(clickedFile(parsed.type,parsed.id,{once:true}),Date.now()+1500,()=>undefined);
+      if(clicked)parsed.extras={...parsed.extras,clickedFile:clicked};
+    }
+    if(!parsed.extras.clickedFile&&hasVideoConnection(config)&&config.verify&&config.autoShift&&(!config.streamWrapper||parsed.extras.videoHash||parsed.extras.filename))parsed.extras=await playbackHints.observe(playbackKey,parsed.extras,0).catch(()=>parsed.extras);
     try{telemetry.record({kind:'subtitle_request',mediaId:parsed.id,type:parsed.type},owner);}catch{}
     let noDetailsHints:NoDetailsPriors|undefined;
     if(userRoute&&(parsed.type==='movie'||parsed.type==='series'))try{
@@ -1051,7 +1057,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           const sourcePath=(path:string,language:string)=>{
             const end=path.slice(0,-5),slash=end.indexOf('/', '/subtitles/'.length),idEnd=end.indexOf('/',slash+1);
             const extras=new URLSearchParams(idEnd<0?'':end.slice(idEnd+1));
-            for(const [key,value] of Object.entries(parsed.extras))extras.set(key,String(value));
+            for(const [key,value] of Object.entries(parsed.extras))if(key!=='clickedFile')extras.set(key,String(value));
             if(language)extras.set('langs',stremioLanguage(language));else extras.delete('langs');
             return (idEnd<0?end:end.slice(0,idEnd))+'/'+extras.toString().replace(/\+/g,'%20')+'.json';
           };

@@ -139,13 +139,13 @@ export function clickedNames(records: LogRecord[], now = Date.now()): string[] {
  * real plays, 2026-12-22), so the newest click wins; the log does not say who clicked, so two viewers opening different
  * versions of one title within minutes can be mixed up, and the result is marked as a guess. Asked twice, as the click can be logged just after the request.
  */
-export async function clickedFile(type: string, id: string, options: { fetch?: typeof fetch; config?: AioLogsConfig; now?: () => number; info?: GuessOptions['info']; retryMs?: number } = {}): Promise<string | undefined> {
+export async function clickedFile(type: string, id: string, options: { fetch?: typeof fetch; config?: AioLogsConfig; now?: () => number; info?: GuessOptions['info']; retryMs?: number; /** Do not look a second time. */ once?: boolean } = {}): Promise<string | undefined> {
   const config = options.config ?? aioLogsConfig(), imdb = /^(tt\d+)/.exec(id)?.[1], now = options.now ?? Date.now;
   if (!config || !imdb || (type !== 'movie' && type !== 'series')) return undefined;
   try {
     const info = await (options.info ?? tmdbInfo)(imdb, type);
     if (!info) return undefined;
-    for (const attempt of [0, 1]) {
+    for (const attempt of options.once ? [0] : [0, 1]) {
       if (attempt) await new Promise(resolve => setTimeout(resolve, options.retryMs ?? 1500));
       const records = await readLog(config, options.fetch ?? fetch), ours: string[] = [];
       for (const name of clickedNames(records, now()))

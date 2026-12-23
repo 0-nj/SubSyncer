@@ -69,6 +69,16 @@ describe('timing from the clicked file',()=>{
   const r=await service.prepare(config(),{},'movie','tt0068646');
   expect(r.status).toBe('ready');expect(r.extras).toMatchObject({videoGuess:'log',filename:FILM,videoSize:SIZE});
  });
+  it('a switch to another version is a new guess at once, and each list keeps its own file',async()=>{
+  const block2=(name:string)=>({...file(name),url:'https://cdn.torbox.app/dl/'+encodeURIComponent(name)});
+  const own=(url:string)=>({read:async(from:number)=>({bytes:from===0?HEAD:url.includes('hallowed')?TAIL:block(11n),size:SIZE,url}),close(){},bytesRead:131072}) as unknown as VideoReader;
+  const service=new VideoTimingService({reader:own,indexed,findFiles:(async(_c:unknown,hint:{filename?:string})=>[block2(hint.filename!)]) as any,guess:async()=>null,sample:async()=>null});
+  const c=config(),ask=async(clickedFile:string)=>(await service.prepare(c,{clickedFile},'movie','tt0068646')).extras;
+  const first=await ask(FILM),second=await ask(OTHER);
+  expect([first.filename,second.filename]).toEqual([FILM,OTHER]);expect(first.videoHash).not.toBe(second.videoHash);
+  expect(service.cached(c,{clickedFile:FILM},'movie','tt0068646')?.extras.filename).toBe(FILM);
+  expect(service.cached(c,{clickedFile:OTHER},'movie','tt0068646')?.extras.filename).toBe(OTHER);
+ });
  it('falls back to the TorBox guess, and is never used without a personal install or when the app named the file',async()=>{
   const clicked=vi.fn(async()=>undefined),service=new VideoTimingService({reader,indexed,findFiles:async()=>[file(OTHER)],clicked,guess:async()=>({file:file(OTHER),kind:'only',candidates:1}),sample:async()=>null});
   expect((await service.prepare(config(),{},'movie','tt0068646')).extras.videoGuess).toBe('only');expect(clicked).toHaveBeenCalledTimes(1);
