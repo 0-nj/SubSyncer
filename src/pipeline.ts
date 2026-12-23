@@ -34,6 +34,7 @@ import { fixOverlaps } from './shift/overlap.js';
 import { parseTimeline } from './verify/cues.js';
 import { parseCueIntervals } from './verify/groups.js';
 import type {SelectionAlternative} from './selection-recheck.js';
+import {chargedSource,fileAtFault,spendsQuota} from './download-budget.js';
 
 const verificationWork = new WorkLimiter(workLimit(process.env.VERIFY_CONCURRENCY, 24), 192);
 
@@ -161,14 +162,8 @@ export function consensusTimeline(timelines: Timeline[]): Consensus {
   return { reference: best, support: Math.max(bestSupport, 0) };
 }
 
-/** The provider a verification download is charged to; Wyzie sources share one account. */
-function verificationSource(c:Candidate):string{
-  let host='unknown';try{host=new URL(c.raw.url).hostname;}catch{}
-  const source=String(c.raw.upstream??c.raw.source??host);
-  return /^wyzie(?:-|$)/i.test(source)?'wyzie':source;
-}
-/** Downloads that spend a provider quota or the owner's Wyzie credits. */
-function quotaLimited(c:Candidate):boolean{return !!c.raw.downloadLimited||verificationSource(c)==='wyzie';}
+const verificationSource=(c:Candidate):string=>chargedSource(c.raw);
+const quotaLimited=(c:Candidate):boolean=>spendsQuota(c.raw);
 /** Limited rows whose file this server already holds: checking them again spends nothing, so no limit applies to them.
  *  (2026-12-17, Silent Night S01E01: opening a few copies of one episode used up the checks, and every later copy listed
  *  the same two stored files as unconfirmed for 10 minutes.) */
@@ -192,6 +187,11 @@ function spend(scope:string|undefined,c:Candidate,playback:boolean){
   const key=scope+'|'+verificationSource(c),hit=limitedSpent.get(key),live=hit&&hit.until>Date.now()?hit:undefined;
   limitedSpent.set(key,{until:live?.until??Date.now()+LIMITED_WINDOW_MS,count:(live?.count??0)+1});
   while(limitedSpent.size>5000)limitedSpent.delete(limitedSpent.keys().next().value!);
+}
+/** The site itself failed (timeout, quota, refused key): this title asks it for nothing more until the window ends. A pick still does. */
+function spendAll(scope:string|undefined,source:string){
+  if(!scope)return;const key=scope+'|'+source,hit=limitedSpent.get(key),live=hit&&hit.until>Date.now()?hit:undefined;
+  limitedSpent.set(key,{until:live?.until??Date.now()+LIMITED_WINDOW_MS,count:Math.max(live?.count??0,LIMITED_VERIFICATIONS_PER_PLAYBACK,WYZIE_VERIFICATIONS_PER_REQUEST)});
 }
 /** A playback request with no file name, hash or video reference cannot confirm timing, so checking a download
  *  only proves it opens: rows from download-limited sources are listed unchecked and checked when picked. */
@@ -304,7 +304,9 @@ async function verifyTop(
   isStored?:RequestIdentity['isStored'],
 ): Promise<Candidate[]> {
   const stored=await storedRows(candidates,isStored);
-  const queue=verificationQueue(candidates,config,extras,budgetScope,withoutDetails(config,extras,videoReference,externalReference),stored);
+  // Files on disk or already on their way for this request cost nothing more.
+  const paid=new Set([...stored,...prefetched?.keys()??[]]);
+  const queue=verificationQueue(candidates,config,extras,budgetScope,withoutDetails(config,extras,videoReference,externalReference),paid);
   const scanLimit=Math.min(queue.length,config.verifyScanLimit??48);
   const deadline=verificationDeadline(config);
   const hasAnchor=!!videoReference || !!extras.videoHash || !!target.group;
@@ -318,17 +320,39 @@ async function verifyTop(
   const assessedTimings=new Map<string,Candidate>();
   // Rows a download was started for, and whether the deadline (not the scan ceiling or enough ready rows) ended the scan.
   const attempted=new Set<RawSubtitle>();let deadlineHit=false;
-  for(let index=0;index<scanLimit;){
+  // Quota saver (2026-12-23: plays without any timing downloaded 2 to 11 limited files, and none could be judged). During
+  // playback, limited files are taken one at a time per language. A further one is taken only when it can tell more than
+  // the first: the first could not be used, or the video's timing is known and the first did not fit it. A site that
+  // failed as a whole is not asked again.
+  const saving=!!config.playbackDeadlineAt,costs=(c:Candidate)=>saving&&quotaLimited(c)&&!paid.has(c.raw.url);
+  const failedSites=new Set<string>(),openedLimited=new Set(saving?queue.filter(c=>stored.has(c.raw.url)).map(c=>canonicalLanguage(c.raw.lang)):[]);
+  let waiting=queue.slice(0,scanLimit);
+  const take=(size:number):Candidate[]=>{
+    const batch:Candidate[]=[],left:Candidate[]=[],timed=deferTiming&&!!(videoReference||(externalReference&&externalReference.source!=='release')); // a release-name match times nothing
+    const coming=new Set(waiting.filter(c=>saving&&quotaLimited(c)&&!!prefetched?.has(c.raw.url)).map(c=>canonicalLanguage(c.raw.lang)));
+    for(const c of waiting){
+      const lang=canonicalLanguage(c.raw.lang);
+      if(deferTiming&&readyLanguages.has(lang))continue;
+      if(batch.length>=size){left.push(c);continue;}
+      if(costs(c)){
+        if(failedSites.has(verificationSource(c)))continue;
+        if(coming.has(lang)||(!timed&&openedLimited.has(lang))){left.push(c);continue;}
+        coming.add(lang);
+      }
+      batch.push(c);
+    }
+    waiting=left;return batch;
+  };
+  while(waiting.length){
     if(Date.now()>=deadline){deadlineHit=true;break;}
     // Deferred playback stops at the first ready file. Without a reference yet, the top two are taken so a late reference
     // can still confirm a runner-up. With one, the runner-up is taken too when its download is free (not a limited
     // source), so a reopened video lists the same confirmed rows as its first open (2026-12-14, Loki S01E01: the first
     // open confirmed rows 1 and 2; the second, with the timing cached, checked row 1 only and row 2 fell away).
-    const runnerUp=queue[index+1];
-    const batchSize=!deferTiming?4:videoReference||externalReference?(runnerUp&&(!quotaLimited(runnerUp)||stored.has(runnerUp.raw.url))?2:1):2;
-    const nextBatch=queue.slice(index,Math.min(index+batchSize,scanLimit)).filter(c=>!deferTiming||!readyLanguages.has(canonicalLanguage(c.raw.lang)));
-    index+=batchSize;
-    if(!nextBatch.length)continue;
+    const runnerUp=waiting[1];
+    const batchSize=!deferTiming?4:videoReference||externalReference?(runnerUp&&(!quotaLimited(runnerUp)||paid.has(runnerUp.raw.url))?2:1):2;
+    const nextBatch=take(batchSize);
+    if(!nextBatch.length)break;
     for(const c of nextBatch)attempted.add(c.raw);
     const completed:Array<{c:Candidate;result:Fetched}>=[];
     const work=Promise.all(nextBatch.map(async c=>{
@@ -351,6 +375,10 @@ async function verifyTop(
       }
       if(f.result.verification.ok&&f.result.content)inspectedContent?.set(f.c.raw.url,f.result.content);
       fetched.push(f);
+      if(saving&&quotaLimited(f.c)){
+        if(f.result.verification.ok)openedLimited.add(canonicalLanguage(f.c.raw.lang));
+        else if(!localSubtitles?.has(f.c.raw.url)&&!fileAtFault(f.result.verification)){const site=verificationSource(f.c);failedSites.add(site);spendAll(budgetScope,site);}
+      }
     }
     // Discovery may have finished meanwhile; a late reference for this video can still confirm the first row.
     videoReference=refreshTimingReference?.()??videoReference;
@@ -662,6 +690,7 @@ export interface RequestIdentity {
   budgetScope?:string;
   onSelection?:(file:{machineTranslated?:boolean;/** Our own (first-party/builtin) human row: may be published to the shared sync library. */shareable?:boolean;originalLanguage?:string;url:string;original:string;sourceUrl?:string;filename:string;language:string;verification:NonNullable<Candidate['verification']>;alternatives:SelectionAlternative[];
     /** Unchecked same-language rows to try when this one cannot be downloaded. */backupUrls?:string[];
+    /** The site charged for each of these links (this row and its backups) that spends a quota. */limitedSites?:Record<string,string>;
     /** The backups that are our own human rows (see shareableRow); only their bodies may be shared. */shareableBackups?:string[];
     /** A row from a download-limited source listed without a check (no file details or budget spent). */unchecked?:boolean})=>string|undefined;
   onPreparedSubtitle?:(file:{url:string;body:string;filename:string})=>void;
@@ -707,14 +736,18 @@ async function rankSubtitles(subs:RawSubtitle[],extras:RequestExtras,config:Conf
   return {target,ranked:rank(extras.filename||extras.videoHash?scored:applyPriors(scored,identity.noDetails))};
 }
 
-/** Start the first queued downloads while the video reference is still loading; spends no extra quota. */
+/** Start the first queued downloads while the video reference is still loading. */
 export async function prefetchVerification(subs:RawSubtitle[],extras:RequestExtras,config:Config,identity:RequestIdentity={},count=2):Promise<Map<string,Promise<Fetched>>>{
   const started=new Map<string,Promise<Fetched>>();
   if(!config.verify||count<1)return started;
   const {ranked}=await rankSubtitles(subs,extras,config,identity);
   const stored=await storedRows(ranked,identity.isStored);
   const deadline=verificationDeadline(config);
-  for(const c of verificationQueue(ranked,config,extras,identity.budgetScope,withoutDetails(config,extras,identity.timingReference,identity.externalTimingReference),stored).slice(0,count)){
+  // One limited file per language: whether a second is worth its download is known only after the first was read.
+  const limited=new Set(ranked.filter(c=>stored.has(c.raw.url)).map(c=>canonicalLanguage(c.raw.lang)));
+  for(const c of verificationQueue(ranked,config,extras,identity.budgetScope,withoutDetails(config,extras,identity.timingReference,identity.externalTimingReference),stored)){
+    if(started.size>=count)break;
+    if(config.playbackDeadlineAt&&quotaLimited(c)&&!stored.has(c.raw.url)){const lang=canonicalLanguage(c.raw.lang);if(limited.has(lang))continue;limited.add(lang);}
     if(!identity.localSubtitles?.has(c.raw.url)&&!stored.has(c.raw.url))spend(identity.budgetScope,c,!!config.playbackDeadlineAt);
     started.set(c.raw.url,downloadForVerification(c,config,deadline,identity.localSubtitles,identity.readLocal));
   }
@@ -803,9 +836,10 @@ export async function runPipeline(
           const candidates=selectionPool.filter(next=>next!==c&&!next.verification&&canonicalLanguage(next.raw.lang)===canonicalLanguage(c.raw.lang)&&!next.raw.machineTranslated&&isFetchableUrl(next.raw.url));
           const sites=new Set([c.raw.upstream]),otherSites=candidates.filter(next=>!sites.has(next.raw.upstream)&&!!sites.add(next.raw.upstream));
           const backups=[...otherSites,...candidates.filter(next=>!otherSites.includes(next))].slice(0,3);
+          const limitedSites=Object.fromEntries([c,...backups].filter(quotaLimited).map(next=>[next.raw.url,verificationSource(next)]));
           const backupUrls=backups.map(next=>next.raw.url),shareableBackups=backups.filter(next=>shareableRow(next.raw)).map(next=>next.raw.url);
           const unchecked=!identity.deferTiming&&!!config.playbackDeadlineAt&&quotaLimited(c);
-          const selectionUrl=identity.onSelection({...(c.raw.machineTranslated?{machineTranslated:true}:{}),...(shareableRow(c.raw)?{shareable:true}:{}),...(identity.originalLanguage?{originalLanguage:identity.originalLanguage}:{}),url,original:'',sourceUrl:c.raw.url,language:c.raw.lang,verification:{ok:true,status:200},alternatives,...(backupUrls.length?{backupUrls}:{}),...(shareableBackups.length?{shareableBackups}:{}),...(unchecked?{unchecked:true}:{}),filename:compactSubtitleFilename(c.releaseText,{targetFilename:extras.filename,title:identity.mediaTitle,season:identity.season,episode:identity.episode})});
+          const selectionUrl=identity.onSelection({...(c.raw.machineTranslated?{machineTranslated:true}:{}),...(shareableRow(c.raw)?{shareable:true}:{}),...(identity.originalLanguage?{originalLanguage:identity.originalLanguage}:{}),url,original:'',sourceUrl:c.raw.url,language:c.raw.lang,verification:{ok:true,status:200},alternatives,...(backupUrls.length?{backupUrls}:{}),...(Object.keys(limitedSites).length?{limitedSites}:{}),...(shareableBackups.length?{shareableBackups}:{}),...(unchecked?{unchecked:true}:{}),filename:compactSubtitleFilename(c.releaseText,{targetFilename:extras.filename,title:identity.mediaTitle,season:identity.season,episode:identity.episode})});
           return {...c,raw:{...c.raw,url:selectionUrl??(unchecked?url:c.raw.url),...(selectionUrl?{selectionRecheck:true}:{})}};
         }
         // A provider file served as it came (/file/…) carries no install settings: when the install converts styled

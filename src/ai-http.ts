@@ -282,8 +282,8 @@ export class AISubtitleHTTP {
   }
   private queueResolver?: (config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras})=>Promise<QueueSource>;
   /** Finds a Spanish/Portuguese/Russian/Polish subtitle of the title for gender hints (media-workflow.ts); optional. */
-  private oracleResolver?: (config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras})=>Promise<Array<{language:string;subtitle:string}>|{language:string;subtitle:string}|undefined>;
-  setOracleResolver(resolver:(config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras})=>Promise<Array<{language:string;subtitle:string}>|{language:string;subtitle:string}|undefined>){this.oracleResolver=resolver;}
+  private oracleResolver?: (config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras;/** The text being translated: tells which hint files line up. */source?:string})=>Promise<Array<{language:string;subtitle:string}>|{language:string;subtitle:string}|undefined>;
+  setOracleResolver(resolver:(config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras;/** The text being translated: tells which hint files line up. */source?:string})=>Promise<Array<{language:string;subtitle:string}>|{language:string;subtitle:string}|undefined>){this.oracleResolver=resolver;}
   /** Self-hosted servers (VOICE_GENDER=true): the video's voice pitch for AI gender hints (video-sync/voice-pitch.ts). */
   private voiceResolver?: (config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras})=>Promise<import('./ai/voice.js').VoiceTrack|null>;
   setVoiceResolver(resolver:(config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras})=>Promise<import('./ai/voice.js').VoiceTrack|null>){this.voiceResolver=resolver;}
@@ -709,7 +709,7 @@ export class AISubtitleHTTP {
       // install reads its videos) as embeddedTarget. Both count (2026-12-14: voice pitch never ran for preferred jobs).
       const playedHint=(job.externalTarget??job.embeddedTarget)?.hint;
       const oracleTask=arabicJob&&this.oracleResolver&&mediaType&&/^tt\d+(?::\d+:\d+)?$/.test(job.metadata.mediaId??'')
-        ?beforeDeadline(this.oracleResolver(job.config,{mediaId:job.metadata.mediaId!,type:mediaType,extras:playedHint}).catch(()=>undefined),Math.min(deadline,Date.now()+25000),()=>undefined):Promise.resolve(undefined);
+        ?beforeDeadline(this.oracleResolver(job.config,{mediaId:job.metadata.mediaId!,type:mediaType,extras:playedHint,source:subtitle}).catch(()=>undefined),Math.min(deadline,Date.now()+25000),()=>undefined):Promise.resolve(undefined);
       // The whole audio is read once per video (minutes on a slow link): waited for up to VOICE_GENDER_WAIT_MS (default 4 min).
       const voiceTask=arabicJob&&this.voiceResolver&&mediaType&&playedHint?.videoHash&&/^tt\d+(?::\d+:\d+)?$/.test(job.metadata.mediaId??'')
         ?beforeDeadline(this.voiceResolver(job.config,{mediaId:job.metadata.mediaId!,type:mediaType,extras:playedHint}).catch(()=>null),Math.min(deadline-5*60000,Date.now()+(Number(process.env.VOICE_GENDER_WAIT_MS)||240000)),()=>null):Promise.resolve(null);

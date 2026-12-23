@@ -1,3 +1,4 @@
+import {spendsQuota} from './download-budget.js';
 import {join} from 'node:path';
 import type {Config} from './config.js';
 import type {RawSubtitle,RequestExtras,Verification} from './types.js';
@@ -36,7 +37,9 @@ export class ExternalTimingService {
   return ref??null;
  }
  isPending(owner:string,extras:RequestExtras,type:string,id:string){return this.pending.has(this.key(owner,extras,type,id));}
- prepare(owner:string,config:Config,extras:RequestExtras,type:string,id:string,embedded:VideoTimingReference|undefined,sources:()=>Promise<RawSubtitle[]>,load:(row:RawSubtitle,timeoutMs?:number)=>Promise<Fetched>):Promise<ExternalTimingReference|null>{
+ prepare(owner:string,config:Config,extras:RequestExtras,type:string,id:string,embedded:VideoTimingReference|undefined,sources:()=>Promise<RawSubtitle[]>,load:(row:RawSubtitle,timeoutMs?:number)=>Promise<Fetched>,
+  /** `spend`: with the video's own timing in hand, one English file may still cost a provider quota (nothing fitted that timing). */
+  options:{isStored?:(url:string)=>Promise<boolean>;spend?:boolean}={}):Promise<ExternalTimingReference|null>{
   if(!config.verify||!config.autoShift||(!extras.videoHash&&!extras.filename))return Promise.resolve(null);
   const key=this.key(owner,extras,type,id),cached=this.cache.get(key);
   if(cached&&(!embedded||cached.source==='embedded'))return Promise.resolve(cached);
@@ -66,8 +69,19 @@ export class ExternalTimingService {
     ?(await beforeDeadline(runningNumbers(remoteFetch,imdb,Number(episode[1]),Number(episode[2]),extras),deadline-3000,()=>[]))[0]:undefined;
    // The best five: a name that cannot match is skipped without a download, so looking further down costs no quota;
    // downloads stay one at a time until the first usable one, within the deadline.
-   for(const {raw,parsed} of candidates.slice(0,5)){
+   // Files that spend a provider quota (OpenSubtitles, SubDL, Wyzie) come after the free and stored ones, at most one per run.
+   // With the video's own timing in hand they are left out unless the caller asks: that timing usually settles it. Without
+   // it only a file made for this exact video (hash) times anything, so only that one is worth a download, and it goes
+   // before the free files that merely share the release name.
+   const costly=new Set<string>();
+   await Promise.all(candidates.filter(c=>spendsQuota(c.raw)).map(async({raw})=>{if(!await options.isStored?.(raw.url).catch(()=>false))costly.add(raw.url);}));
+   const free=candidates.filter(c=>!costly.has(c.raw.url)).slice(0,5),paid=candidates.filter(c=>costly.has(c.raw.url)&&(embedded?options.spend===true:hasHashMatch(c.raw,extras))).slice(0,5);
+   const exact=(c:{raw:RawSubtitle})=>hasHashMatch(c.raw,extras);
+   const order=embedded?[...free,...paid]:[...free.filter(exact),...paid,...free.filter(c=>!exact(c))];
+   let limitedTried=false;
+   for(const {raw,parsed} of order){
     if(Date.now()>=deadline)break;
+    if(limitedTried&&costly.has(raw.url))continue;
     if(parsed.dub||isForced(detectForced(String(raw.releaseName??raw.fileName??raw.id))))continue;
     if(parsed.edition&&target.edition&&parsed.edition!==target.edition)continue;
     if(!hasHashMatch(raw,extras)&&parsed.edition!==target.edition&&(parsed.edition||target.edition))continue;
@@ -77,6 +91,7 @@ export class ExternalTimingService {
     if(target.year&&parsed.year&&target.year!==parsed.year)continue;
     const releaseMatch=!!target.group&&!!target.source&&target.group===parsed.group&&target.source===parsed.source&&(!target.resolution||target.resolution===parsed.resolution)&&(!target.streamingService||target.streamingService===parsed.streamingService);
     if(!embedded&&!hasHashMatch(raw,extras)&&!releaseMatch)continue;
+    if(spendsQuota(raw))limitedTried=true;
     try{
      const fetched=await beforeDeadline(load(raw,Math.max(1,Math.min(3000,deadline-Date.now()))),deadline,()=>null);if(!fetched||!fetched.verification.ok||!fetched.content||isForced(detectForced(String(raw.releaseName??raw.fileName??raw.id),fetched.verification)))continue;
      const clean=rewriteSubtitle(fetched.content,{url:'https://reference.invalid/subtitle.srt',offset:0,rate:1,flags:'h'});

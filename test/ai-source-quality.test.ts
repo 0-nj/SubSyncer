@@ -103,7 +103,7 @@ describe('chooseSource', () => {
 describe('the queued source search', () => {
   const dirs: string[] = [];
   afterEach(async () => { vi.useRealTimers(); vi.restoreAllMocks(); await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
-  type File = { body?: string; status?: string; delay?: number; fail?: boolean };
+  type File = { body?: string; status?: string; delay?: number; fail?: boolean; limited?: boolean };
   async function search(files: File[], { lang = 'en', reference = true } = {}) {
     const dir = await mkdtemp(join(tmpdir(), 'subsyncer-source-quality-')); dirs.push(dir);
     const c: Config = { ...loadConfig({ PUBLIC_MODE: 'true', PUBLIC_URL: 'https://subs.example' }), verify: true, autoShift: true, ai: { provider: 'gemini', apiKey: 'secret-key', model: 'gemini-test', sourceLanguage: 'en', targetLanguage: 'ar', sharePublic: false } };
@@ -111,7 +111,7 @@ describe('the queued source search', () => {
     const ai = new AISubtitleHTTP(c, hub, { service, stateDir: join(dir, 'state'), resolve: () => c });
     const workflow = new MediaWorkflow(c, hub, ai, () => c, { service, metadata: { resolve: async () => ({ title: 'Film', originalLanguage: lang }) } as any, syncBudgetDir: join(dir, 'sync'), requestsDir: join(dir, 'requests') });
     (workflow as any).timing = { prepare: async () => reference ? { reference: { timeline: [1] } } : null };
-    const rows = files.map((_, i) => ({ id: 's' + i, url: `https://x.example/${i}.srt`, lang }));
+    const rows = files.map((_, i) => ({ id: 's' + i, url: `https://x.example/${i}.srt`, lang, ...(files[i]!.limited ? { upstream: 'subdl', downloadLimited: true } : {}) }));
     vi.spyOn(workflow as any, 'searchSources').mockResolvedValue([{ subtitles: rows, ok: [], failed: [], resolvedPath: null }, { subtitles: [], errors: [] }]);
     vi.mocked(runPipeline).mockReset().mockResolvedValue({ subtitles: rows, origins: {} } as any);
     // Each body carries its number, so the timing mock and the assertions know which file it was.
@@ -130,7 +130,7 @@ describe('the queued source search', () => {
       .then((found: any) => ({ found, pick: number(found.subtitle), ms: Date.now() - started }), (error: Error) => ({ error }));
     await vi.advanceTimersByTimeAsync(60_000);
     const result = await done, event = log.mock.calls.map(call => String(call[0])).find(line => line.includes('"ai_source_quality"'));
-    return { ...result, loads: load.mock.calls.length, event: event && JSON.parse(event), raw: event };
+    return { ...result, loads: load.mock.calls.length, order: load.mock.calls.map(call => Number(/(\d)\.srt/.exec(call[0])![1])), event: event && JSON.parse(event), raw: event };
   }
 
   it('takes the clearly better-written of two aligned files and logs the scores without addresses', async () => {
@@ -139,6 +139,20 @@ describe('the queued source search', () => {
     expect(result.event.candidates).toHaveLength(2);
     expect(result.event.candidates[0].score).toBeLessThan(result.event.candidates[1].score);
     expect(result.raw).not.toMatch(/https?:|secret-key/);
+  });
+  it('spends no quota while a free file is good enough', async () => {
+    expect(await search([{ limited: true }, { limited: true }, {}])).toMatchObject({ pick: 2, order: [2] });
+  });
+  it('falls back to limited files one at a time when there is no free one', async () => {
+    expect(await search([{ limited: true }, { limited: true }, { limited: true }])).toMatchObject({ pick: 0, order: [0] });
+    expect(await search([{ limited: true, status: 'mismatch' }, { limited: true }, { limited: true }])).toMatchObject({ pick: 1, order: [0, 1] });
+  });
+  it('falls back when the free file fails, fits another cut or is badly written', async () => {
+    for (const bad of [{ fail: true }, { status: 'mismatch' }, { body: sloppy }]) expect(await search([bad, { limited: true }, { limited: true }])).toMatchObject({ pick: 1, order: [0, 1] });
+  });
+  it('without video timing prefers a free file near the top, and does not dig for one far down', async () => {
+    expect(await search([{ limited: true }, {}], { reference: false })).toMatchObject({ order: [1] });
+    expect(await search([...Array.from({ length: 5 }, () => ({ limited: true })), {}], { reference: false })).toMatchObject({ order: [0] });
   });
   it('keeps the first file when the others are no better, and does not wait for slow ones', async () => {
     const result = await search([{}, { delay: 9000 }, { delay: 9000 }, {}]);

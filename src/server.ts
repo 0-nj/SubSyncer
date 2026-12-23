@@ -261,7 +261,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
   // Bot protection (src/shield.ts), only where the operator set it up.
   const shield=deps.shield??(process.env.SHIELD_DIR?.trim()?new Shield(process.env.SHIELD_DIR.trim()):undefined);
   const requests=new SubtitleRequests(join(process.env.CONFIG_DIR??'./data/configs','..','subtitle-requests'));
-  const workflow=new MediaWorkflow(base,providers,ai,workflowResolve,{syncLibrary,recent,readLocal,wyzieFallback});
+  const workflow=new MediaWorkflow(base,providers,ai,workflowResolve,{syncLibrary,recent,readLocal,isStored,wyzieFallback});
   const requestIdentity=new ClientRequestIdentity();
   // AI subtitle sharing (ai/share.ts): a self-hosted server sends its new public files to the hub and reads the hub's back;
   // the hub (AI_SHARE_RECEIVE=true) takes them in. Both stay idle unless switched on.
@@ -1273,12 +1273,13 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             return identity.refreshTimingReference?.();
           };
           let englishPreparation:Promise<Awaited<ReturnType<typeof externalTiming.prepare>>>;
-          // Audio-only test: no English reference subtitle stands in for the video.
-          if(audioOnly())englishPreparation=Promise.resolve(null);
-          else try{englishPreparation=externalTiming.prepare(owner,playbackConfig,parsed.extras,parsed.type,directId,timingReference??undefined,
+          const prepareEnglish=(spend:boolean)=>externalTiming.prepare(owner,playbackConfig,parsed.extras,parsed.type,directId,timingReference??undefined,
             ()=>englishCandidatesPromise??searchLanguage('en'),async(row,timeoutMs=3000)=>{
               return fetchAndInspect(row.url,{...DEFAULT_FETCH_OPTIONS,readLocal,timeoutMs,languageHint:'en'});
-            });}catch{englishPreparation=Promise.resolve(null);}
+            },{isStored,spend});
+          // Audio-only test: no English reference subtitle stands in for the video.
+          if(audioOnly())englishPreparation=Promise.resolve(null);
+          else try{englishPreparation=prepareEnglish(false);}catch{englishPreparation=Promise.resolve(null);}
           const englishReference=audioOnly()?null:externalTiming.peek(owner,parsed.extras,parsed.type,directId,timingReference??undefined)??
             await beforeDeadline(englishPreparation.catch(()=>null),Math.min(Date.now()+5000,primaryDeadline-5500),()=>null);
           if(englishReference)identity.externalTimingReference=englishReference;
@@ -1317,7 +1318,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             if(!file.unchecked&&((!hasVideoConnection(playbackConfig)&&!englishReference)||(!parsed.extras.videoHash&&!parsed.extras.filename&&!parsed.extras.clickedFile&&!playbackConfig.playbackVideo)))return;
             if(timingReady(file.verification,playbackConfig.autoShift)&&file.verification?.lineRetime!==true)return;
             const fallback=parseShiftPath(new URL(file.url).pathname);if(!fallback)return;
-            try{const path=selections.ticket({owner,mediaId:directId,type:parsed.type,extras:parsed.extras,...(playbackConfig.playbackVideo?{video:playbackConfig.playbackVideo}:{}),original:file.original,sourceUrl:file.sourceUrl,...(file.machineTranslated?{machineTranslated:true}:{}),...(file.shareable?{shareable:true}:{}),...(file.originalLanguage?{originalLanguage:file.originalLanguage}:{}),alternatives:file.alternatives,...(file.backupUrls?{backupUrls:file.backupUrls}:{}),...(file.shareableBackups?{shareableBackups:file.shareableBackups}:{}),fallback:{offset:fallback.offset,rate:fallback.rate,flags:fallback.flags},filename:file.filename,language:file.language});return path?playbackConfig.publicUrl+path:undefined;}catch{return;}
+            try{const path=selections.ticket({owner,mediaId:directId,type:parsed.type,extras:parsed.extras,...(playbackConfig.playbackVideo?{video:playbackConfig.playbackVideo}:{}),original:file.original,sourceUrl:file.sourceUrl,...(file.machineTranslated?{machineTranslated:true}:{}),...(file.shareable?{shareable:true}:{}),...(file.originalLanguage?{originalLanguage:file.originalLanguage}:{}),alternatives:file.alternatives,...(file.backupUrls?{backupUrls:file.backupUrls}:{}),...(file.limitedSites?{limitedSites:file.limitedSites}:{}),...(file.shareableBackups?{shareableBackups:file.shareableBackups}:{}),fallback:{offset:fallback.offset,rate:fallback.rate,flags:fallback.flags},filename:file.filename,language:file.language});return path?playbackConfig.publicUrl+path:undefined;}catch{return;}
           };
           // The learning language's best file, checked and synced to the same video beside the main list.
           const dualPromise=dualLanguage&&dualCandidatesPromise?dualCandidatesPromise.then(async candidates=>{
@@ -1341,6 +1342,8 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           const verificationElapsedMs=Date.now()-verificationStarted;
           let subtitles = result.subtitles;
           const readyUrls=new Set(result.readyUrls??[]);
+          // Nothing fitted the video's own timing: only now may an English file cost a download, for the pick and the next open.
+          if(timingReference&&!englishReference&&!readyUrls.size&&result.stats.verified>0&&!audioOnly())void englishPreparation.catch(()=>null).then(ref=>ref?null:prepareEnglish(true)).catch(()=>null);
           const timingTiers=new Map(Object.entries(result.timingTiers??{}));
           // AI choices share the configured total with regular and fallback results.
           const aiUrls=new Set<string>(),machineUrls=new Set(result.machineUrls??[]);

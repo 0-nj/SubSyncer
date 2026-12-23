@@ -1,4 +1,5 @@
-import { ORACLE_LANGUAGES } from './ai/oracle.js';
+import { ORACLE_LANGUAGES, pickOracle } from './ai/oracle.js';
+import { spendsQuota } from './download-budget.js';
 import {checkAISource,SourceMismatchError,NO_SOURCE_MESSAGE,markSourceBusy} from './ai/source-timing.js';
 import {chooseSource,compareEnglishSources,scoreEnglishSource,CLEAN_SOURCE,type SourceCandidate,type SourceQuality} from './ai/source-quality.js';
 import {readJsonBody} from './request-body.js';
@@ -38,6 +39,7 @@ import {isTrustedSubtitleOrigin} from './source-priority.js';
 import {parseAISubtitles,renderAISrt} from './ai/subtitles.js';
 import {stripAds} from './shift/ads.js';
 import {applyShift,removeExpiredCues,isShiftSafeToApply,MAX_APPLY_OFFSET_SECONDS} from './shift/rewrite.js';
+import {parseShiftPath} from './shift/route.js';
 import {withVideoTiming} from './verify/video-timing.js';
 import {parseCueIntervals} from './verify/groups.js';
 import {isAmbiguous,parseTimeline} from './verify/cues.js';
@@ -88,6 +90,7 @@ export class MediaWorkflow {
  private recent:RecentPlayback;
  private timing:VideoTimingService;
  private readLocal?: (url:string,timeoutMs:number)=>Promise<string|undefined>;
+ private isStored?: (url:string)=>Promise<boolean>;
  /** `metadata` serves install holders (queue, requests, activity); `browseMetadata` serves the anonymous browse routes, so
   *  anonymous traffic cannot use up the install holders' metadata lookups. */
  private metadata:LibraryMetadata;private browseMetadata:LibraryMetadata;private service:AITranslationService;private tvdb:TVDBMetadata;private requests:SubtitleRequests;
@@ -95,8 +98,8 @@ export class MediaWorkflow {
  private sources=new Map<string,Source>();private files=new Map<string,{owner:string;body:string;expires:number}>();private work=new WorkLimiter(10,6);private syncBudget:SyncDailyBudget;
  private feedback:PrivateRecords<{owner:string;subtitleId:string;kind:string;message:string;createdAt:number}>;
  private syncLibrary:SharedSyncLibrary;private syncActivity:SyncActivity;private synced:TimingCache<SyncedResult>;private timingDir?:string;
- constructor(private base:Config,private providers:ProviderHub,private ai:AISubtitleHTTP,private resolve:(owner:string)=>Config|null,options:{readLocal?:(url:string,timeoutMs:number)=>Promise<string|undefined>;recent?:RecentPlayback;metadata?:LibraryMetadata;service?:AITranslationService;tvdb?:TVDBMetadata;syncBudgetDir?:string;requestsDir?:string;timingCacheDir?:string;syncLibrary?:SharedSyncLibrary;wyzieFallback?:WyzieFallback;browseMetadata?:LibraryMetadata}={}){
-  this.readLocal=options.readLocal;
+ constructor(private base:Config,private providers:ProviderHub,private ai:AISubtitleHTTP,private resolve:(owner:string)=>Config|null,options:{isStored?:(url:string)=>Promise<boolean>;readLocal?:(url:string,timeoutMs:number)=>Promise<string|undefined>;recent?:RecentPlayback;metadata?:LibraryMetadata;service?:AITranslationService;tvdb?:TVDBMetadata;syncBudgetDir?:string;requestsDir?:string;timingCacheDir?:string;syncLibrary?:SharedSyncLibrary;wyzieFallback?:WyzieFallback;browseMetadata?:LibraryMetadata}={}){
+  this.readLocal=options.readLocal;this.isStored=options.isStored;
   this.wyzieFallback=options.wyzieFallback;
   this.recent=options.recent??new RecentPlayback(options.syncBudgetDir?join(options.syncBudgetDir,'..','recent-playback'):undefined);
   this.syncLibrary=options.syncLibrary??new SharedSyncLibrary(options.syncBudgetDir?join(options.syncBudgetDir,'..','shared-sync'):undefined);
@@ -148,27 +151,41 @@ export class MediaWorkflow {
  private async load(source:Source){if(!this.resolve(source.owner)||source.expires<Date.now())throw Error('Search again to refresh subtitle results');return source.body??=await this.ai.sourceContent(source.raw.url,source.config);}
  /** A Spanish, Portuguese, Russian or Polish subtitle of the title (in that order), for the AI's gender and number hints
   *  (ai/oracle.ts). One search across those languages, first human file that downloads; nothing on any failure. */
- // Hint files for AI gender hints, in ORACLE_LANGUAGES order (Hebrew first). Up to two files per language and five in all;
- // the AI service uses the first one that lines up with the source, so a file of another release just moves on.
- private async oracleSource(config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras}):Promise<Array<{language:string;subtitle:string}>|undefined>{
+ // Hint files for AI gender hints, in ORACLE_LANGUAGES order (Hebrew first). The AI service uses the first two that line up
+ // with the source, so the search ends there (2026-12-22: 188 jobs downloaded 547 files). Free and stored files first, up to
+ // two per language and five in all; files that spend a provider quota only when no free one lines up, at most two.
+ private async oracleSource(config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras;source?:string}):Promise<Array<{language:string;subtitle:string}>|undefined>{
   const deadline=Date.now()+20000,extras=target.extras??{};
   const c={...config,ai:undefined,langPref:expandLangs([...ORACLE_LANGUAGES]),dropOtherLangs:true,communityToken:undefined as undefined,subtitlecat:false,maxResults:20,searchDeadlineMs:12000};
   const params=Object.entries(extras).filter(([,value])=>value!==undefined).map(([key,value])=>encodeURIComponent(key)+'='+encodeURIComponent(String(value))).join('&');
   const path='/subtitles/'+target.type+'/'+target.mediaId+(params?'/'+params:'')+'.json';
   const [merged,direct]=await this.searchSources(c,target.type,target.mediaId,extras,path,Date.now()+12000);
   const rank=(lang:string)=>ORACLE_LANGUAGES.indexOf(canonicalLanguage(lang) as typeof ORACLE_LANGUAGES[number]);
-  const seen=new Set<string>(),perLanguage=new Map<number,number>();
-  const rows=[...direct.subtitles,...merged.subtitles].filter(s=>rank(s.lang)>=0&&!s.machineTranslated&&!seen.has(s.url)&&!!seen.add(s.url)).sort((a,b)=>rank(a.lang)-rank(b.lang))
-   .filter(s=>{const r=rank(s.lang),n=perLanguage.get(r)??0;perLanguage.set(r,n+1);return n<2;}).slice(0,5);
-  const out:Array<{language:string;subtitle:string}>=[];
-  for(const row of rows){
-   if(Date.now()>=deadline)break;
+  const seen=new Set<string>();
+  const found=[...direct.subtitles,...merged.subtitles].filter(s=>rank(s.lang)>=0&&!s.machineTranslated&&!seen.has(s.url)&&!!seen.add(s.url)).sort((a,b)=>rank(a.lang)-rank(b.lang));
+  const costly=await this.costlyRows(found);
+  const best=(list:RawSubtitle[])=>{const perLanguage=new Map<number,number>();return list.filter(s=>{const r=rank(s.lang),n=perLanguage.get(r)??0;perLanguage.set(r,n+1);return n<2;}).slice(0,5);};
+  const free=best(found.filter(s=>!costly.has(s))),paid=best(found.filter(s=>costly.has(s)));
+  const parse=(text:string)=>parseAISubtitles(normalizeSubtitle(text));
+  let cues:ReturnType<typeof parse>|undefined;try{cues=target.source?parse(target.source):undefined;}catch{/* Without the source every readable file counts. */}
+  const out:Array<{language:string;subtitle:string}>=[];let tried=0,limited=0;
+  const usable=()=>{out.sort((a,b)=>rank(a.language)-rank(b.language));return cues?pickOracle(cues,out,parse)?.used?.length??0:out.length;};
+  const take=async(row:RawSubtitle)=>{
+   tried++;
    const body=await beforeDeadline(this.ai.sourceContent(row.url,c).catch(()=>null),Math.min(deadline,Date.now()+8000),()=>null);
-   if(body===null)continue;
+   if(body===null)return;
    try{const subtitle=normalizeSubtitle(body);if(parseAISubtitles(subtitle).length>=10)out.push({language:canonicalLanguage(row.lang),subtitle});}catch{}
-  }
-  console.log(JSON.stringify({event:'ai_oracle_source',mediaId:target.mediaId,languages:out.map(o=>o.language),rows:rows.length}));
+  };
+  for(const row of free){if(Date.now()>=deadline||usable()>=2)break;await take(row);}
+  for(const row of paid){if(Date.now()>=deadline||limited>=2||usable()>=1)break;limited++;await take(row);}
+  console.log(JSON.stringify({event:'ai_oracle_source',mediaId:target.mediaId,languages:out.map(o=>o.language),rows:free.length+paid.length,tried,limited}));
   return out.length?out:undefined;
+ }
+ /** The rows whose download would spend a provider quota: from a limited site and not already held here. */
+ private async costlyRows(rows:RawSubtitle[]):Promise<Set<RawSubtitle>>{
+  const costly=new Set<RawSubtitle>();
+  await Promise.all(rows.filter(spendsQuota).map(async row=>{if(!await this.isStored?.(row.url).catch(()=>false))costly.add(row);}));
+  return costly;
  }
  private searchSources(config:Config,type:string,id:string,extras:RequestExtras,path:string,deadline:number){
   return Promise.all([
@@ -200,7 +217,7 @@ export class MediaWorkflow {
    if(!sources.length)continue;
    const prepared=await beforeDeadline(timing,Math.min(deadline-3000,Date.now()+10000),()=>null);
    // A ranking slower than one language pass gives way to the remaining passes instead of using up the whole search.
-   const ranked=await beforeDeadline(runPipeline(sources,extras,{...c,playbackDeadlineAt:deadline},{readLocal:this.readLocal,...(prepared?.reference?{timingReference:prepared.reference}:{}),...(parts.length===3?{season:Number(parts[1]),episode:Number(parts[2])}:{})}),Math.min(deadline,Date.now()+12000),()=>null);
+   const ranked=await beforeDeadline(runPipeline(sources,extras,{...c,playbackDeadlineAt:deadline},{readLocal:this.readLocal,isStored:this.isStored,...(prepared?.reference?{timingReference:prepared.reference}:{}),...(parts.length===3?{season:Number(parts[1]),episode:Number(parts[2])}:{})}),Math.min(deadline,Date.now()+12000),()=>null);
    if(!ranked){console.warn(JSON.stringify({event:'ai_source_ranking_timeout',mediaId:target.mediaId,language:language||'any'}));continue;}
    const load=async(row:RawSubtitle,timeout:number):Promise<LoadedSource|undefined>=>{try{const body=await beforeDeadline(this.ai.sourceContent(row.url,c),Math.min(deadline,Date.now()+timeout),()=>null);if(body===null)return;const content=normalizeSubtitle(body);parseAISubtitles(content);
     // Another film or cut: try the next candidate rather than translate the wrong dialogue.
@@ -212,12 +229,17 @@ export class MediaWorkflow {
     // unaligned one is kept only as the fallback.
     return status==='confirmed'||status==='corrected'?{...found,subtitle:checked.body,timing:{status,agreement:checked.agreement,offset:checked.offset,rate:checked.rate}}:found;
    }catch(error){console.warn(JSON.stringify({event:'ai_source_candidate_failed',mediaId:target.mediaId,...(error instanceof ProviderError?{provider:error.provider,status:error.status}:{}),cause:failureCause(error)}));return;}};
+   // A ranked row may be a cleaned or shifted link: what it costs is told by the source row behind it.
+   const behind=new Map(sources.map(s=>[s.url,s]));
+   const originals=ranked.subtitles.map(row=>{let inner;try{inner=parseShiftPath(new URL(row.url).pathname)?.url;}catch{}return behind.get(row.url)??behind.get(inner??'');});
+   const costlySources=await this.costlyRows(originals.filter((s):s is RawSubtitle=>!!s));
+   const costly=new Set<RawSubtitle>(ranked.subtitles.filter((_,i)=>originals[i]&&costlySources.has(originals[i]!)));
    if(language&&canonicalLanguage(language)==='en'){
-    const chosen=await this.bestWritten(ranked.subtitles,load,{mediaId:target.mediaId,deadline,timed:!!prepared?.reference});
+    const chosen=await this.bestWritten(ranked.subtitles,load,{mediaId:target.mediaId,deadline,timed:!!prepared?.reference,costly});
     // With nothing to check the timing against, the choice is final, as it is for the other languages below.
     if(chosen&&(chosen.timing||!prepared?.reference))return chosen;
     unaligned??=chosen;
-   }else for(const row of ranked.subtitles.slice(0,3)){
+   }else for(const row of ranked.subtitles.slice(0,3).sort((a,b)=>Number(costly.has(a))-Number(costly.has(b)))){
     if(Date.now()>=deadline)break;
     const found=await load(row,12000);if(!found)continue;
     if(found.timing||!prepared?.reference)return found;
@@ -229,23 +251,25 @@ export class MediaWorkflow {
   throw unanswered?markSourceBusy(Error(NO_SOURCE_MESSAGE)):Error(NO_SOURCE_MESSAGE);
  }
  /** The best-written of the top English candidates, among those that fit the video equally well. They load together, so
-  *  a slow or dead first file costs no extra time; once one is good enough the others only get a moment to arrive. */
- private async bestWritten(rows:RawSubtitle[],load:(row:RawSubtitle,timeout:number)=>Promise<LoadedSource|undefined>,{mediaId,deadline,timed}:{mediaId:string;deadline:number;timed:boolean}):Promise<LoadedSource|undefined>{
-  const ready:Array<SourceCandidate&{source:LoadedSource}>=[],settled=new Set<number>();let closed=false;
-  const wave=(from:number,to:number,timeout:number)=>new Promise<void>(resolve=>{
-   const batch=rows.slice(from,to);let left=batch.length,timer:ReturnType<typeof setTimeout>|undefined,graceEnd=Infinity;
+  *  a slow or dead first file costs no extra time; once one is good enough the others only get a moment to arrive.
+  *  Files that spend a provider quota wait: they are loaded one by one, only while no free file is good enough. */
+ private async bestWritten(rows:RawSubtitle[],load:(row:RawSubtitle,timeout:number)=>Promise<LoadedSource|undefined>,{mediaId,deadline,timed,costly}:{mediaId:string;deadline:number;timed:boolean;costly:ReadonlySet<RawSubtitle>}):Promise<LoadedSource|undefined>{
+  const ready:Array<SourceCandidate&{source:LoadedSource}>=[],started=new Set<number>(),settled=new Set<number>();let closed=false;
+  const wave=(ranks:number[],timeout:number)=>new Promise<void>(resolve=>{
+   let left=ranks.length,timer:ReturnType<typeof setTimeout>|undefined,graceEnd=Infinity;
    const finish=()=>{clearTimeout(timer);resolve();};if(!left){finish();return;}
-   batch.forEach((row,i)=>void load(row,timeout).then(source=>{
+   for(const rank of ranks)started.add(rank);
+   for(const rank of ranks)void load(rows[rank]!,timeout).then(source=>{
     if(closed)return;
-    const rank=from+i;settled.add(rank);left--;
+    settled.add(rank);left--;
     if(source)ready.push({rank,source,aligned:!!source.timing,agreement:source.timing?.agreement,quality:scoreEnglishSource(source.subtitle)});
     if(!left){finish();return;}
     // Today's choice is known once every better-ranked file has answered; only a better-written one is still worth waiting for.
-    const first=ready.filter(x=>(x.aligned||!timed)&&Array.from({length:x.rank},(_,r)=>r).every(r=>settled.has(r)));
+    const first=ready.filter(x=>(x.aligned||!timed)&&[...started].every(r=>r>=x.rank||settled.has(r)));
     if(!first.length)return;
     const end=Date.now()+(first.some(x=>x.quality.score>=CLEAN_SOURCE)?QUALITY_GRACE_CLEAN_MS:QUALITY_GRACE_MS);
     if(end<graceEnd){graceEnd=end;clearTimeout(timer);timer=setTimeout(finish,end-Date.now());}
-   }).catch(()=>{if(!left)finish();}));
+   }).catch(()=>{if(!left)finish();});
   });
   const choose=()=>{
    // Only files on the video's clock can be laid side by side.
@@ -253,11 +277,18 @@ export class MediaWorkflow {
    const scored=ready.map(x=>{const quality=compared[aligned.indexOf(x)];return quality?{...x,quality}:x;}).sort((a,b)=>a.rank-b.rank);
    return {scored,chosen:chooseSource(scored)};
   };
-  await wave(0,3,12000);let {scored,chosen}=choose();
+  const ranks=rows.map((_,i)=>i),limited=ranks.filter(i=>costly.has(rows[i]!)).slice(0,3);
+  // Free files from further down may belong to another release: with limited files about, only the first five rows count.
+  const free=ranks.filter(i=>!costly.has(rows[i]!)&&(!limited.length||i<5));
+  await wave(free.slice(0,3),12000);let {scored,chosen}=choose();
   // Every good file may sit just below the first three. Two more downloads only when the best so far is poor.
-  if(chosen?.aligned&&chosen.quality.score<CLEAN_SOURCE&&rows.length>3&&deadline-Date.now()>10000){await wave(3,5,6000);({scored,chosen}=choose());}
+  if(chosen?.aligned&&chosen.quality.score<CLEAN_SOURCE&&free.length>3&&deadline-Date.now()>10000){await wave(free.slice(3,5),6000);({scored,chosen}=choose());}
+  for(const rank of limited){
+   if(chosen&&(((chosen.aligned||!timed)&&chosen.quality.score>=CLEAN_SOURCE)||deadline-Date.now()<=10000)||Date.now()>=deadline)break;
+   await wave([rank],chosen?6000:12000);({scored,chosen}=choose());
+  }
   closed=true;
-  if(chosen)console.log(JSON.stringify({event:'ai_source_quality',mediaId,chosen:chosen.rank,aligned:chosen.aligned,candidates:scored.map(x=>({rank:x.rank,aligned:x.aligned,score:x.quality.score,issues:x.quality.issues}))}));
+  if(chosen)console.log(JSON.stringify({event:'ai_source_quality',mediaId,chosen:chosen.rank,limited:limited.filter(i=>started.has(i)).length,aligned:chosen.aligned,candidates:scored.map(x=>({rank:x.rank,aligned:x.aligned,score:x.quality.score,issues:x.quality.issues}))}));
   return chosen?.source;
  }
  private async subtitleInput(owner:string,config:Config,body:any){return (await this.subtitleSource(owner,config,body)).content;}

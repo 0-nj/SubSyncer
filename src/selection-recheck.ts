@@ -22,6 +22,7 @@ import {withExternalTiming,type ExternalTimingService} from './external-timing.j
 import type {TimingStatus} from './support-diagnostics.js';
 import {subtitleFailure} from './subtitle-failure.js';
 import {canonicalLanguage} from './languages.js';
+import {fileAtFault} from './download-budget.js';
 
 /** `shareable`: our own human row (first-party/builtin, not machine-translated, not shared AI); only then may this file's body enter the shared sync library. */
 export interface SelectionAlternative {original:string;filename:string;language:string;shareable?:boolean}
@@ -39,6 +40,8 @@ export interface SelectionInput {
  backupUrls?:string[];
  /** The backup URLs that are our own human rows; any other backup's body is never shared. */
  shareableBackups?:string[];
+ /** The site charged for each quota-limited link among sourceUrl and backupUrls. */
+ limitedSites?:Record<string,string>;
 }
 /** A link as stored: its texts (the picked file, then the alternatives) are kept apart, once each. */
 interface StoredSelection extends Omit<SelectionInput,'original'|'alternatives'> {alternatives:Array<Omit<SelectionAlternative,'original'>>}
@@ -107,8 +110,9 @@ export class SelectionRecheck {
   }
   const backupUrls=(input.backupUrls??[]).filter(u=>typeof u==='string'&&u.length<=2048&&u!==input.sourceUrl&&isFetchableUrl(u)).slice(0,3);
   const shareableBackups=(input.shareableBackups??[]).filter(u=>backupUrls.includes(u));
-  const {shareableBackups:_given,...rest}=input;
-  input={...rest,alternatives,...(backupUrls.length?{backupUrls}:{}),...(shareableBackups.length?{shareableBackups}:{})};
+  const limitedSites=Object.fromEntries(Object.entries(input.limitedSites??{}).filter(([url])=>url===input.sourceUrl||backupUrls.includes(url)));
+  const {shareableBackups:_given,limitedSites:_sites,...rest}=input;
+  input={...rest,alternatives,...(backupUrls.length?{backupUrls}:{}),...(shareableBackups.length?{shareableBackups}:{}),...(Object.keys(limitedSites).length?{limitedSites}:{})};
   const id=this.save(createHash('sha256').update(JSON.stringify(input)).digest('hex'),input);
   return id&&'/select/'+id+'.srt';
  }
@@ -172,11 +176,14 @@ export class SelectionRecheck {
    if(row.sourceUrl){
     const loaded=JSON.parse(await this.downloads.getOrLoad(id,async()=>{
      // The picked file first, then the backups: a provider down (SubSource 502) still gets the viewer a subtitle.
-     const urls=[row.sourceUrl!,...(row.backupUrls??[])],held=row.alternatives?.[0];let failure:unknown;
+     const urls=[row.sourceUrl!,...(row.backupUrls??[])],held=row.alternatives?.[0];let failure:unknown;const failedSites=new Set<string>();
      for(const url of urls){
+      // A backup that spends a quota is not worth it when a checked file is in hand, or when its site just failed as a whole.
+      const site=row.limitedSites?.[url];
+      if(site&&url!==urls[0]&&(held||failedSites.has(site)))continue;
       // With a file already in hand, stop early: players give up on a link after about 15 s.
       if(url!==urls[0]&&selectionDeadline-Date.now()<(held?SELECTION_HELD_MS:2500))break;
-      try{const file=await this.loadOne(url,row.language,selectionDeadline);return {body:JSON.stringify({body:file.body,picked:url===urls[0],shareable:url===urls[0]?row.shareable===true:row.shareableBackups?.includes(url)===true}),ttlMs:file.ttlMs};}catch(error){failure=error;}
+      try{const file=await this.loadOne(url,row.language,selectionDeadline);return {body:JSON.stringify({body:file.body,picked:url===urls[0],shareable:url===urls[0]?row.shareable===true:row.shareableBackups?.includes(url)===true}),ttlMs:file.ttlMs};}catch(error){failure=error;if(site&&!fileAtFault(error as {status?:number;code?:string}))failedSites.add(site);}
      }
      // Every download failed (OpenSubtitles 401, a provider down): a same-language file this list already checked
      // beats no subtitle. Kept a minute only, so a later pick gets the real file once the provider answers again.
