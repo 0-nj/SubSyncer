@@ -119,10 +119,10 @@ export async function aioPlayedFile(extras: RequestExtras, options: { fetch?: ty
 /** How long after a click a play that names no file is looked for. Short: the app asks for subtitles within seconds of
  *  starting, and only the title ties the click to it. */
 export const CLICK_WINDOW_MS = 3 * 60_000;
-/** The different files clicked within the window (one name each; a play logs its chain on every range request). */
+/** The different files clicked within the window, the one opened or read last first (a play logs its chain on every range request). */
 export function clickedNames(records: LogRecord[], now = Date.now()): string[] {
   const names: string[] = [];
-  for (const record of records) {
+  for (const record of [...records].sort((a, b) => b.seq - a.seq)) {
     if (record.ts < now - CLICK_WINDOW_MS || record.ts > now) continue;
     let entry: { msg?: unknown; chain?: unknown };
     try { entry = JSON.parse(record.line); } catch { continue; }
@@ -134,9 +134,10 @@ export function clickedNames(records: LogRecord[], now = Date.now()): string[] {
 }
 
 /**
- * The name of the file being played, for an app that told nothing about it: the one file of this movie or episode clicked
- * in AIOStreams in the last minutes (or the one that played in its place). Two different files of the title are no
- * answer: the log does not say who clicked which. Asked twice, as the click can be logged just after the request.
+ * The name of the file being played, for an app that told nothing about it: the file of this movie or episode clicked
+ * last in AIOStreams in the last minutes (or the one that played in its place). People switch versions quickly (3 of 4
+ * real plays, 2026-12-22), so the newest click wins; the log does not say who clicked, so two viewers opening different
+ * versions of one title within minutes can be mixed up, and the result is marked as a guess. Asked twice, as the click can be logged just after the request.
  */
 export async function clickedFile(type: string, id: string, options: { fetch?: typeof fetch; config?: AioLogsConfig; now?: () => number; info?: GuessOptions['info']; retryMs?: number } = {}): Promise<string | undefined> {
   const config = options.config ?? aioLogsConfig(), imdb = /^(tt\d+)/.exec(id)?.[1], now = options.now ?? Date.now;
@@ -150,8 +151,8 @@ export async function clickedFile(type: string, id: string, options: { fetch?: t
       for (const name of clickedNames(records, now()))
         if (await fileIsTitle({ containerId: 0, fileId: 0, kind: 'log', addedAt: 0, container: '', name, size: 0 }, info, type, id).catch(() => false)) ours.push(name);
       if (ours.length) {
-        const name = ours.length === 1 ? playedInstead(records, ours[0]!, now())?.name ?? ours[0] : undefined;
-        console.log(JSON.stringify({ event: 'aiostreams_log_clicked', mediaId: id, files: ours.length, used: !!name }));
+        const name = playedInstead(records, ours[0]!, now())?.name ?? ours[0];
+        console.log(JSON.stringify({ event: 'aiostreams_log_clicked', mediaId: id, files: ours.length }));
         return name;
       }
     }

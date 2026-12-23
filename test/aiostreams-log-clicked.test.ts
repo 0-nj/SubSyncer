@@ -26,8 +26,12 @@ describe('the file clicked in AIOStreams, for an app that names none',()=>{
  it('is the one file of the title clicked in the last minutes, however often its chain is logged',async()=>{
   expect(await ask([[chain(NOW-20_000,FILM),chain(NOW-18_000,FILM),chain(NOW-5_000,'Oppenheimer.2023.1080p.mkv')]])).toBe(FILM);
  });
- it('two different files of the title are no answer',async()=>{
-  expect(await ask([[chain(NOW-20_000,FILM),chain(NOW-9_000,OTHER)]])).toBeUndefined();
+ it('the newest click wins when the viewer switched versions, back again too',async()=>{
+  const third='The.Godfather.1972.720p.BluRay.x264.mkv';
+  expect(await ask([[chain(NOW-20_000,FILM,third),chain(NOW-9_000,OTHER,third)]])).toBe(OTHER);
+  expect(await ask([[chain(NOW-20_000,FILM,third),chain(NOW-9_000,OTHER,third),chain(NOW-4_000,FILM,third)]])).toBe(FILM);
+  // the log can come newest first; another title clicked later does not count
+  expect(await ask([[chain(NOW-20_000,FILM,third),chain(NOW-9_000,OTHER,third),chain(NOW-2_000,'Oppenheimer.2023.1080p.mkv')].reverse()])).toBe(OTHER);
  });
  it('ignores old clicks, other titles and unknown titles',async()=>{
   expect(clickedNames([chain(NOW-CLICK_WINDOW_MS-1,FILM),chain(NOW+1000,FILM)],NOW)).toEqual([]);
