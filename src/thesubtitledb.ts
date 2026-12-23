@@ -5,10 +5,50 @@ import type { PublicSubtitle } from './public-sources.js';
 export const THESUBTITLEDB_API='https://api.thesubtitledb.org';
 /** The operator's TheSubtitleDB key (THESUBTITLEDB_API_KEY, "sdb_…"), sent as a Bearer token for every language: it raises
  *  the shared rate limit, results are the same. Unset = keyless, as before. */
+const apiKey=()=>{const key=process.env.THESUBTITLEDB_API_KEY?.trim();return key&&/^sdb_[A-Za-z0-9]{16,64}$/.test(key)?key:undefined;};
 export function thesubtitledbHeaders(accept='application/json'):Record<string,string>{
- const key=process.env.THESUBTITLEDB_API_KEY?.trim();
- return {Accept:accept,'User-Agent':'SubSyncer',...(key&&/^sdb_[A-Za-z0-9]{16,64}$/.test(key)?{Authorization:'Bearer '+key}:{})};
+ const key=apiKey();
+ return {Accept:accept,'User-Agent':'SubSyncer',...(key?{Authorization:'Bearer '+key}:{})};
 }
+/** Downloads (2026-12-23): 1,000 an hour for this server without a key, 100,000 a day with the operator's. Each answer
+ *  says what is left, so files are taken without the key until the hour is nearly used, then with it until the hour ends. */
+const KEYLESS_MARGIN=25,KEY_REST_MS=3600_000;
+let keyless={remaining:Infinity,resetAt:0},keyRestsUntil=0,keyedUntil=0;
+export function resetThesubtitledbLimits(){keyless={remaining:Infinity,resetAt:0};keyRestsUntil=0;keyedUntil=0;}
+const limitHeader=(r:Response,name:string)=>{const v=r.headers.get(name);return v!==null&&/^\d+$/.test(v.trim())?Number(v):undefined;};
+/** One file. `keyed` files carry invisible marks between words (U+200B, U+2060): see withoutKeyMarks. */
+export async function thesubtitledbFile(get:(url:string,init:RequestInit)=>Promise<Response>,url:string):Promise<{response:Response;keyed:boolean}> {
+ const plain={'User-Agent':'SubSyncer'};
+ const ask=async(key?:string):Promise<Response>=>{
+  // The limit is on the redirect, not on the file behind it; that file is on another host, which never gets the key.
+  const r=await get(url,{headers:key?{...plain,Authorization:'Bearer '+key}:plain,redirect:'manual'});
+  if(!key){
+   const remaining=limitHeader(r,'ratelimit-remaining'),reset=limitHeader(r,'ratelimit-reset')??limitHeader(r,'retry-after');
+   if(r.status===429)keyless={remaining:0,resetAt:Date.now()+Math.min(3600,reset??60)*1000};
+   else if(remaining!==undefined&&reset!==undefined)keyless={remaining,resetAt:Date.now()+Math.min(3600,reset)*1000};
+  }
+  const location=r.status>=300&&r.status<400?r.headers.get('location'):null;
+  if(!location)return r;
+  await r.arrayBuffer().catch(()=>{});
+  return get(new URL(location,url).href,{headers:plain});
+ };
+ const usable=()=>Date.now()>=keyRestsUntil?apiKey():undefined;
+ const withKey=async(key:string):Promise<{response:Response;keyed:boolean}|undefined>=>{
+  if(Date.now()>=keyedUntil){keyedUntil=keyless.resetAt;console.log(JSON.stringify({event:'thesubtitledb_key_used',remaining:keyless.remaining,minutes:Math.ceil((keyless.resetAt-Date.now())/60000)}));}
+  const response=await ask(key);
+  if(response.status!==401&&response.status!==403&&response.status!==429)return {response,keyed:true};
+  // Revoked, expired or used up: left alone for an hour. The limit without a key is advisory, so that way stays open.
+  keyRestsUntil=Date.now()+KEY_REST_MS;await response.arrayBuffer().catch(()=>{});
+  console.warn(JSON.stringify({event:'thesubtitledb_key_refused',status:response.status}));return undefined;
+ };
+ const key=usable();
+ if(key&&keyless.remaining<=KEYLESS_MARGIN&&Date.now()<keyless.resetAt){const found=await withKey(key);if(found)return found;}
+ const response=await ask(),fallback=response.status===429?usable():undefined;
+ if(fallback){const found=await withKey(fallback);if(found){await response.arrayBuffer().catch(()=>{});return found;}}
+ return {response,keyed:false};
+}
+/** The text of a keyed file as it comes without the key: some players draw the marks as boxes or break lines at them. */
+export function withoutKeyMarks(text:string):string{return text.replace(/[\u200b\u2060]/g,'');}
 const PER_LANGUAGE=30;
 /** Languages asked per search at most: the API's limit is shared by every language in one ask, so each asks alone. */
 const MAX_LANGUAGES=4;

@@ -30,7 +30,7 @@ import { titloviSearch, subsroSearch, subsroHeaders, jimakuSearch, altyazidbApiS
 import { animetoshoSearch, anidbTarget, ANIMETOSHO_STORAGE } from './animetosho.js';
 import { tsukihimeSearch, anidbEpisode, TSUKIHIME_STORAGE } from './tsukihime.js';
 import { aninzbSearch, ANINZB_FILES } from './aninzb.js';
-import { thesubtitledbSearch } from './thesubtitledb.js';
+import { thesubtitledbFile, thesubtitledbSearch, withoutKeyMarks } from './thesubtitledb.js';
 import { runningNumbers } from './anime-numbering.js';
 import { convertSubtitle } from './shift/formats.js';
 import { yifyEnabled, yifySearch, YIFY_HEADERS, sourceAllowed, onlySources, disabledSources } from './yify.js';
@@ -233,11 +233,18 @@ export class ProviderHub {
   return this.fetchImpl(url,{...init,signal:AbortSignal.timeout(timeoutMs)});
  }
  private async text(url:string,headers:Record<string,string>={}, archive: ArchiveOptions = {},timeoutMs?:number):Promise<string> {
-  const r=await this.fetchRetry(url,{headers},timeoutMs);if(!r.ok) throw await providerError(r);
+  return this.bodyText(await this.fetchRetry(url,{headers},timeoutMs),archive);
+ }
+ private async bodyText(r:Response,archive:ArchiveOptions):Promise<string> {
+  if(!r.ok) throw await providerError(r);
   // readBoundedBody already refuses anything over the limit.
   const b=new Uint8Array(await readBoundedBody(r,10_000_000));
   if(isArchive(b)) return extractFromPack(b,archive);
   return decodeSubtitle(Buffer.from(b),archive.language).text;
+ }
+ private async thesubtitledbText(url:string,language:string):Promise<string> {
+  const {response,keyed}=await thesubtitledbFile((link,init)=>this.fetchRetry(link,init),url),text=await this.bodyText(response,{language});
+  return keyed?withoutKeyMarks(text):text;
  }
  /** AnimeTosho stores each track xz-compressed; Crunchyroll tracks are ASS, served as SRT like every other row. */
  private async animetoshoText(url:string,language:string,storage=ANIMETOSHO_STORAGE):Promise<string> {
@@ -457,7 +464,7 @@ export class ProviderHub {
     const anime=imdb?await anidbEpisode(this.fetchImpl,type,imdb,season,episode,extras).catch(()=>null):null;
     return thesubtitledbSearch(this.fetchImpl,type,media.id,season,episode,asked,anime);
    });
-   return list.map(s=>aiMarked(this.ticket(c,'thesubtitledb',s.id,s.language,s.release,()=>this.text(s.url,{'User-Agent':'SubSyncer'},{language:s.language}),id),s.ai===true));
+   return list.map(s=>aiMarked(this.ticket(c,'thesubtitledb',s.id,s.language,s.release,()=>this.thesubtitledbText(s.url,s.language),id),s.ai===true));
   }]);
   if(c.opensubtitlesApiKey && imdb) jobs.push(['OpenSubtitles',async()=>{
    const {season,episode}=await keyed();
