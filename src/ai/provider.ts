@@ -163,12 +163,13 @@ export function batchTimeoutMs(cues: Array<Pick<AICue,'text'>>): number {
 }
 /**
  * Minimise hidden reasoning, which eats the output budget. 2.5 Pro needs at least 128; Gemini 3+ uses
- * thinkingLevel (Pro has no "minimal"); unknown families reject thinkingConfig, so it is omitted.
+ * thinkingLevel (Pro has no "minimal"); Helium, named without a number, thinks at "high" when not told; unknown families reject thinkingConfig, so it is omitted.
  */
 export function geminiThinkingConfig(model: string): Record<string, unknown> | undefined {
   const id = model.replace(/^models\//, '').toLowerCase();
   if (/^gemini-2\.5-pro/.test(id)) return { thinkingBudget: 128 };
   if (/^gemini-2\.5-flash/.test(id)) return { thinkingBudget: 0 };
+  if (/^gemini-helium\b/.test(id)) return { thinkingLevel: 'minimal' };
   const major = /^gemini-(\d+)(?:\.\d+)?-/.exec(id);
   if (major && Number(major[1]) >= 3) return { thinkingLevel: /-pro\b/.test(id) ? 'low' : 'minimal' };
   return undefined;

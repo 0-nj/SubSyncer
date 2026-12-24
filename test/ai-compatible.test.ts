@@ -66,6 +66,7 @@ describe('OpenAI-compatible requests', () => {
   });
   it('starts OpenAI reasoning models without temperature and max_tokens', async () => {
     expect(openAIReasoningModel('https://api.openai.com/v1', 'gpt-5-mini')).toBe(true);
+    expect(openAIReasoningModel('https://api.openai.com/v1', 'gpt-6-luna')).toBe(true);
     expect(openAIReasoningModel('https://api.deepseek.com/v1', 'gpt-5-mini')).toBe(false);
     const fetch = vi.fn<typeof globalThis.fetch>(async () => answer(good));
     await translateBatch(cues, config({ baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini' }), { fetch, retries: 0 });

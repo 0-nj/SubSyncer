@@ -5,8 +5,8 @@ import { translateBatch } from '../src/ai/provider.js';
 
 afterEach(() => { vi.useRealTimers(); });
 
-it('Auto has a third, older Flash-Lite as last resort', () => {
-  expect(GEMINI_AUTO_CHAIN).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
+it('Auto goes 3.8 Flash, Helium, Flash-Lite, and an older Flash-Lite as last resort', () => {
+  expect(GEMINI_AUTO_CHAIN).toEqual(['gemini-3.8-flash', 'gemini-helium', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
   expect(geminiModelChain('gemini-3.8-flash')).toEqual(['gemini-3.8-flash']);
 });
 
@@ -15,7 +15,7 @@ it('an Auto fallback Google no longer serves is skipped for a day, never the fir
   markGeminiModelGone('gemini-3.8-flash', now);
   markGeminiModelGone('gemini-9-unknown', now);
   markGeminiModelGone('gemini-3.1-flash-lite', now);
-  expect(geminiModelChain('auto', now + 1000)).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+  expect(geminiModelChain('auto', now + 1000)).toEqual(['gemini-3.8-flash', 'gemini-helium', 'gemini-3.5-flash-lite']);
   expect(geminiModelChain('auto', now + 86_400_001)).toEqual(GEMINI_AUTO_CHAIN);
 });
 

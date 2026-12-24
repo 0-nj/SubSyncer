@@ -201,9 +201,9 @@ describe('AI subtitle translation and durable cache', () => {
     });
     const service = new AITranslationService({ cacheDir: await directory(), fetch: fetcher, timeoutMs: 5, retries: 0 });
     expect((await service.translate({ ...request, config: { ...config, model: 'auto' } })).cueCount).toBe(2);
-    expect(models).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+    expect(models).toEqual(['gemini-3.8-flash', 'gemini-helium']);
     await service.translate({ ...request, subtitle: subtitle.replace(/Hello/g, 'Hi'), config: { ...config, model: 'auto' } });
-    expect(models.slice(2)).toEqual(['gemini-3.5-flash-lite']);
+    expect(models.slice(2)).toEqual(['gemini-helium']);
   });
 
   it('does not retry bad credentials and refuses budget exhaustion before a provider request', async () => {

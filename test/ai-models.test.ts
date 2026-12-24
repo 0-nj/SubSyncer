@@ -74,7 +74,7 @@ describe('model catalog HTTP boundary', () => {
     const fetcher = vi.fn<typeof fetch>();mockNetwork( fetcher);
     const app = createApp(loadConfig({ PUBLIC_MODE: 'true' }));
     const result = await catalogRequest(app, 'GET', 'gemini');
-    expect(result.status).toBe(200);expect(result.body.models).toHaveLength(3);
+    expect(result.status).toBe(200);expect(result.body.models).toHaveLength(4);
     expect(result.body.models.every((model: { free: boolean }) => model.free)).toBe(true);
     expect(await catalogRequest(app, 'POST', 'gemini')).toMatchObject({ status: 405 });
     expect(fetcher).not.toHaveBeenCalled();

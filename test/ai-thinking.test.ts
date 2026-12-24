@@ -83,6 +83,11 @@ describe('AI thinking', () => {
     const [body] = await run(config, [gemini]);
     expect(body.generationConfig).toMatchObject({ thinkingConfig: { thinkingLevel: 'medium' }, maxOutputTokens: 22559 });
     expect(geminiThinkingFor('gemini-3.8-flash', 'max')).toEqual({ thinkingLevel: 'high' });
+    // Helium has no number in its name, defaults to "high" and goes up to "xhigh"
+    expect(geminiThinkingFor('gemini-helium', 'low')).toEqual({ thinkingLevel: 'low' });
+    expect(geminiThinkingFor('gemini-helium', 'max')).toEqual({ thinkingLevel: 'xhigh' });
+    const [helium] = await run({ ...config, model: 'gemini-helium', thinking: undefined }, [gemini]);
+    expect(helium.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'minimal' });
     expect(geminiThinkingFor('gemini-2.5-flash', 'low')).toEqual({ thinkingBudget: 2048 });
     const bodies = await run({ ...config, apiKeys: ['k', 'k2'] }, [() => refuse('API key not valid'), gemini]);
     expect(bodies[1].generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'medium' });

@@ -22,10 +22,11 @@ export const calmerThinking = (level: ThinkingLevel): ThinkingLevel | undefined 
 /** The level to try after a model refused this one; undefined = translate without thinking. */
 export const lowerThinking = (level: ThinkingLevel): ThinkingLevel | undefined => level === 'max' || level === 'xhigh' ? 'high' : level === 'minimal' ? 'low' : undefined;
 
-/** Gemini's field for a chosen level: 2.5 takes a token budget, 3+ a level that ends at "high". */
+/** Gemini's field for a chosen level: 2.5 takes a token budget, 3+ a level that ends at "high" (Helium: at "xhigh"). */
 export function geminiThinkingFor(model: string, level: ThinkingLevel): Record<string, unknown> | undefined {
   const id = model.replace(/^models\//, '').toLowerCase();
   if (/^gemini-2\.5-/.test(id)) return { thinkingBudget: { minimal: 512, low: 2048, medium: 8192, high: 24576, xhigh: 24576, max: 24576 }[level] };
+  if (/^gemini-helium\b/.test(id)) return { thinkingLevel: level === 'max' ? 'xhigh' : level };
   const major = /^gemini-(\d+)(?:\.\d+)?-/.exec(id);
   if (major && Number(major[1]) >= 3) return { thinkingLevel: level === 'xhigh' || level === 'max' ? 'high' : level };
   return undefined;

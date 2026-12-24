@@ -56,30 +56,30 @@ describe('Gemini key failover',()=>{
 describe('Gemini Auto model',()=>{
  const auto={...config,model:'auto'},daily=()=>new Response(JSON.stringify({error:{status:'RESOURCE_EXHAUSTED',details:[{violations:[{quotaId:'GenerateRequestsPerDayPerProjectPerModel-FreeTier'}]}]}}),{status:429});
  const modelOf=(call:Parameters<typeof fetch>)=>String(call[0]).split('/models/')[1]!.split(':')[0];
- it('uses 3.8 Flash on every key before 3.5 Flash-Lite once the daily quota is gone',async()=>{
+ it('uses 3.8 Flash on every key before Helium once the daily quota is gone',async()=>{
   const fetcher=vi.fn<typeof fetch>().mockResolvedValueOnce(daily()).mockResolvedValueOnce(daily()).mockResolvedValueOnce(daily()).mockResolvedValueOnce(success());
   expect(await translateBatch(cues,auto,{fetch:fetcher,retries:0,sleep:async()=>{}})).toEqual(['مرحبا']);
-  expect(fetcher.mock.calls.map(modelOf)).toEqual(['gemini-3.8-flash','gemini-3.8-flash','gemini-3.8-flash','gemini-3.5-flash-lite']);
+  expect(fetcher.mock.calls.map(modelOf)).toEqual(['gemini-3.8-flash','gemini-3.8-flash','gemini-3.8-flash','gemini-helium']);
   expect(new Headers(fetcher.mock.calls[3]?.[1]?.headers).get('x-goog-api-key')).toBe(keys[0]);
  });
- it('retries 3.8 Flash on a per-minute limit instead of dropping to Flash-Lite',async()=>{
+ it('retries 3.8 Flash on a per-minute limit instead of dropping to Helium',async()=>{
   const fetcher=vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('{}',{status:429})).mockResolvedValueOnce(success());
   expect(await translateBatch(cues,{...auto,apiKeys:undefined},{fetch:fetcher,retries:2,sleep:async()=>{}})).toEqual(['مرحبا']);
   expect(fetcher.mock.calls.map(modelOf)).toEqual(['gemini-3.8-flash','gemini-3.8-flash']);
  });
- it('drops to Flash-Lite after one 3 s retry when 3.8 Flash is overloaded (503), on any key, and starts there next time',async()=>{
+ it('drops to Helium after one 3 s retry when 3.8 Flash is overloaded (503), on any key, and starts there next time',async()=>{
   // The busy mark is module-wide: set it ten minutes in the past so it has expired for the tests after this one.
   const clock=vi.spyOn(Date,'now').mockReturnValue(Date.now()-10*60_000);
   try{
   const busy=()=>new Response('{"error":{"code":503,"status":"UNAVAILABLE"}}',{status:503}),waits:number[]=[];
   const fetcher=vi.fn<typeof fetch>().mockResolvedValueOnce(busy()).mockResolvedValueOnce(busy()).mockResolvedValueOnce(success()).mockResolvedValueOnce(success());
   expect(await translateBatch(cues,auto,{fetch:fetcher,retries:2,sleep:async(ms:number)=>{waits.push(ms);}})).toEqual(['مرحبا']);
-  expect(fetcher.mock.calls.map(modelOf)).toEqual(['gemini-3.8-flash','gemini-3.8-flash','gemini-3.5-flash-lite']);
+  expect(fetcher.mock.calls.map(modelOf)).toEqual(['gemini-3.8-flash','gemini-3.8-flash','gemini-helium']);
   expect(fetcher.mock.calls.map(call=>new Headers(call[1]?.headers).get('x-goog-api-key'))).toEqual([keys[0],keys[0],keys[0]]);
   expect(waits).toEqual([3000]);
   // The next batch does not wait on the busy model again.
   expect(await translateBatch(cues,auto,{fetch:fetcher,retries:2,sleep:async()=>{}})).toEqual(['مرحبا']);
-  expect(modelOf(fetcher.mock.calls[3]!)).toBe('gemini-3.5-flash-lite');
+  expect(modelOf(fetcher.mock.calls[3]!)).toBe('gemini-helium');
   }finally{clock.mockRestore();}
  });
  it('never sends "auto" as a model and keeps fixed models on one model',async()=>{
@@ -88,14 +88,14 @@ describe('Gemini Auto model',()=>{
   expect(new Set(fetcher.mock.calls.map(modelOf))).toEqual(new Set(['gemini-3.8-flash']));
   const both=vi.fn<typeof fetch>(async()=>daily());
   await expect(translateBatch(cues,auto,{fetch:both,retries:0})).rejects.toBeInstanceOf(AIProviderError);
-  expect(both.mock.calls.map(modelOf).every(m=>m!=='auto')).toBe(true);expect(both).toHaveBeenCalledTimes(9);
+  expect(both.mock.calls.map(modelOf).every(m=>m!=='auto')).toBe(true);expect(both).toHaveBeenCalledTimes(12);
  });
  it('offers Auto first, hides retired models, and still accepts them for saved installs',async()=>{
-  expect(GEMINI_FREE_MODELS.map(m=>m.id)).toEqual(['auto','gemini-3.8-flash','gemini-3.5-flash-lite']);
+  expect(GEMINI_FREE_MODELS.map(m=>m.id)).toEqual(['auto','gemini-3.8-flash','gemini-helium','gemini-3.5-flash-lite']);
   for(const id of ['auto','gemini-2.5-flash','gemini-3.6-flash'])expect(isFreeGeminiModel(id)).toBe(true);
   const fetcher=vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('',{status:404})).mockResolvedValueOnce(new Response('',{status:404})).mockResolvedValueOnce(new Response('',{status:404})).mockResolvedValueOnce(Response.json({supportedGenerationMethods:['generateContent']}));
   expect((await validateAIProvider({...auto,sharePublic:true},fetcher)).valid).toBe(true);
-  expect(fetcher.mock.calls.map(c=>String(c[0]).split('/models/')[1])).toEqual(['gemini-3.8-flash','gemini-3.8-flash','gemini-3.8-flash','gemini-3.5-flash-lite']);
+  expect(fetcher.mock.calls.map(c=>String(c[0]).split('/models/')[1])).toEqual(['gemini-3.8-flash','gemini-3.8-flash','gemini-3.8-flash','gemini-helium']);
  });
 });
 it('bounds, deduplicates and validates key pools and encrypts both providers independently',()=>{

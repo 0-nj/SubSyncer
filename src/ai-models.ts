@@ -53,34 +53,37 @@ export function createOpenRouterCatalog(fetcher: typeof fetch = fetch, now = Dat
 }
 
 /**
- * `auto`: Gemini 3.8 Flash, then 3.5 Flash-Lite once 3.8 Flash's free daily quota is used up (or it stays busy), then
- * the older 3.1 Flash-Lite as a last resort with its own free quota: on 2026-11-23..25 both newer models answered
- * busy (503) for three days and failed about 220 Auto translations.
+ * `auto`: Gemini 3.8 Flash, then Gemini Helium (2026-12-18, free tier, own quota) once 3.8 Flash's free daily quota is
+ * used up (or it stays busy), then 3.5 Flash-Lite, then the older 3.1 Flash-Lite as a last resort with its own free quota: on 2026-11-23..25 both newer models answered
+ * busy (503) for three days and failed about 220 Auto translations. Google shuts 3.1 Flash-Lite down on 2027-05-07.
  */
-export const GEMINI_AUTO_CHAIN = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+export const GEMINI_AUTO_CHAIN = ['gemini-3.8-flash', 'gemini-helium', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 /** Auto models Google answered as unknown or not allowed: skipped by Auto for a day (until the next restart at most). */
 const goneUntil = new Map<string, number>();
 export function markGeminiModelGone(model: string, now = Date.now()): void { if (GEMINI_AUTO_CHAIN.includes(model) && model !== GEMINI_AUTO_CHAIN[0]) goneUntil.set(model, now + 86_400_000); }
 export const geminiModelChain = (model: string, now = Date.now()): string[] => model === 'auto' ? GEMINI_AUTO_CHAIN.filter(m => (goneUntil.get(m) ?? 0) <= now) : [model];
-/** Gemini models offered in setup, every mode (free tier, Google AI Studio limits 2026-10-21). */
+/** Gemini models offered in setup, every mode (free tier, Google's pricing page 2026-12-24). */
 export const GEMINI_FREE_MODELS: OpenRouterModel[] = [
   ['auto', 'Auto (recommended)'],
   ['gemini-3.8-flash', 'Gemini 3.8 Flash'],
+  ['gemini-helium', 'Gemini Helium'],
   ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite'],
 ].map(([id, name]) => ({ id: id!, name: name!, free: true }));
 /** No longer offered, but saved installs that use them keep working. */
 const GEMINI_LEGACY_MODELS = ['gemini-3.6-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
 export const GEMINI_ALLOWED_MODELS = [...GEMINI_FREE_MODELS.map(m => m.id), ...GEMINI_LEGACY_MODELS];
 
-/** OpenRouter translation candidates, everyday to premium; checked against the live catalog before showing. */
+/** OpenRouter translation candidates, everyday to premium; checked against the live catalog before showing.
+ *  Reviewed 2026-12-24. Claude Haiku 5.5 is left out on purpose (57/100 in the 2026-12-08 Arabic comparison). */
 export const OPENROUTER_RECOMMENDED_IDS = [
   'google/gemini-3.8-flash',
+  'google/gemini-helium',
   'google/gemini-3.5-flash-lite',
-  'openai/gpt-5.4-mini',
+  'openai/gpt-6-luna',
   'deepseek/deepseek-v4.1-flash-1214',
   'qwen/qwen3.8-flash',
-  'anthropic/claude-sonnet-5.5',
-  'openai/gpt-5.6-sol',
+  'anthropic/claude-sonnet-5.6',
+  'openai/gpt-6.2-sol',
 ] as const;
 export function recommendedOpenRouterModels(models: OpenRouterModel[]): OpenRouterModel[] {
   return OPENROUTER_RECOMMENDED_IDS.flatMap(id => { const model = models.find(model => model.id === id); return model ? [model] : []; });

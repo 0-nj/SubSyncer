@@ -42,9 +42,9 @@ export function normalizeCompatibleBaseUrl(raw: unknown, allowLocal = localAIAll
 /** Safe to show and to put in logs: the host only. */
 export const compatibleHost = (baseUrl: string | undefined): string => { try { return new URL(baseUrl ?? '').host; } catch { return ''; } };
 
-/** OpenAI's own reasoning models (GPT-5 family, o-series) refuse temperature and max_tokens. */
+/** OpenAI's own reasoning models (GPT-5 and GPT-6 families, o-series) refuse temperature and max_tokens. */
 export function openAIReasoningModel(baseUrl: string | undefined, model: string): boolean {
-  return /(^|\.)openai\.com$/i.test(compatibleHost(baseUrl).replace(/:\d+$/, '')) && /^(?:gpt-5|o\d)/i.test(model);
+  return /(^|\.)openai\.com$/i.test(compatibleHost(baseUrl).replace(/:\d+$/, '')) && /^(?:gpt-[56]|o\d)/i.test(model);
 }
 
 export type CompatibleFix = 'response_format' | 'temperature' | 'max_completion_tokens' | 'thinking';
