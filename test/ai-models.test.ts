@@ -21,6 +21,17 @@ describe('OpenRouter model catalog', () => {
     expect(() => parseOpenRouterModels({ data: [] })).toThrow();
     expect(() => parseOpenRouterModels(null)).toThrow();
   });
+  it('lists every provider that can translate, newest first, without batch-only, media, tiny and other-job models', () => {
+    const chat = ['/api/v1/chat/completions', '/api/v1/responses'];
+    expect(parseOpenRouterModels({ data: [
+      model('old/model', { created: 1, endpoints: chat }), model('new/model', { created: 3, endpoints: chat }), model('mid/model:free', { created: 2, endpoints: chat }),
+      model('new/model:batch', { created: 3, endpoints: ['/api/v1/batches'] }),
+      model('google/lyria-4', { architecture: { input_modalities: ['text'], output_modalities: ['text', 'audio'] } }),
+      model('tiny/model', { context_length: 8192 }), model('big/model', { context_length: 16384 }),
+      ...['openai/gpt-6.2-cyber', 'openai/gpt-5.1-codex-max', 'qwen/qwen3-coder', 'moonshotai/kimi-k2.7-code', 'z-ai/glm-5.3-flashx-legal', 'mistralai/codestral-2508', 'openai/gpt-oss-safeguard-20b', 'relace/relace-search', 'morph/morph-v3', 'typesafe/jev-router'].map(id => model(id)),
+      model('openrouter/free'), model('vendor/decoder-1'),
+    ] }).map(m => m.id)).toEqual(['new/model', 'mid/model:free', 'old/model', 'big/model', 'openrouter/free', 'vendor/decoder-1']);
+  });
   it('shares concurrent refreshes, caches for 15 minutes, and sends no credentials or generation request', async () => {
     let time = 0;
     const fetcher = vi.fn<typeof fetch>(async () => Response.json({ data: [model('a/model')] }));

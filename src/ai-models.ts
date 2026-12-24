@@ -10,20 +10,31 @@ function catalogThinking(reasoning: any): OpenRouterModel['thinking'] {
   const named = Array.isArray(reasoning.supported_efforts) ? THINKING_LEVELS.filter(level => reasoning.supported_efforts.includes(level)) : [];
   return { levels: named.length ? named : ['low', 'medium', 'high'], ...(reasoning.mandatory === true ? { always: true } : {}) };
 }
+/** Built for another job (code, security, law, search, moderation): they answer, but are no translators. */
+const OTHER_JOB = /^(?:morph|relace)\/|[/-](?:codex|coder?|codestral|cyber|legal|guard|safeguard|search|router)(?=$|[-:])/;
+/** Instructions, a batch of lines and its answer do not fit in less. */
+const MIN_CONTEXT_TOKENS = 16_000;
+/** Every model that can translate here, from every provider, newest first. */
 export function parseOpenRouterModels(raw: unknown): OpenRouterModel[] {
   const data = (raw as { data?: unknown })?.data;
   if (!Array.isArray(data)) throw Error('Invalid model catalog');
-  const models = new Map<string, OpenRouterModel>();
+  const models = new Map<string, OpenRouterModel>(), created = new Map<string, number>();
   for (const m of data) {
     if (!m || typeof m.id !== 'string' || m.id.length > 160 || !/^[\w./:-]+$/.test(m.id) || typeof m.name !== 'string') continue;
     if (!Array.isArray(m.architecture?.input_modalities) || !m.architecture.input_modalities.includes('text') || !Array.isArray(m.architecture?.output_modalities) || !m.architecture.output_modalities.includes('text')) continue;
+    // Image, music and speech models also list text.
+    if (m.architecture.output_modalities.some((kind: unknown) => kind !== 'text') || OTHER_JOB.test(m.id)) continue;
+    // ":batch" entries are served by the batch endpoint only and refuse a normal request.
+    if (Array.isArray(m.endpoints) && !m.endpoints.includes('/api/v1/chat/completions')) continue;
+    if (typeof m.context_length === 'number' && m.context_length < MIN_CONTEXT_TOKENS) continue;
     // Translation requests require JSON mode for strict cue validation.
     if (!Array.isArray(m.supported_parameters) || !m.supported_parameters.includes('response_format')) continue;
     const thinking = catalogThinking(m.reasoning);
+    created.set(m.id, typeof m.created === 'number' ? m.created : 0);
     models.set(m.id, { id: m.id, name: m.name.slice(0, 200), free: m.pricing?.prompt === '0' && m.pricing?.completion === '0' && (!m.pricing?.request || m.pricing.request === '0'), ...(thinking ? { thinking } : {}) });
   }
   if (!models.size) throw Error('No compatible models available');
-  return [...models.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return [...models.values()].sort((a, b) => created.get(b.id)! - created.get(a.id)! || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
 export function createOpenRouterCatalog(fetcher: typeof fetch = fetch, now = Date.now) {

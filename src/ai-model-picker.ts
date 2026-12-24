@@ -1,6 +1,6 @@
 /** One editable combobox: catalog suggestions and custom model IDs share a value. */
 export const aiModelPickerScript = String.raw`
-const MODEL_OPTION_LIMIT=60,modelCatalogs={},catalogAttempts=new Set(),providerModels={gemini:'auto',openrouter:'',compatible:''};
+const MODEL_OPTION_LIMIT=500,modelCatalogs={},catalogAttempts=new Set(),providerModels={gemini:'auto',openrouter:'',compatible:''};
 // An OpenAI-compatible service's list belongs to its link; it is read only when the model field is used (it needs the key).
 const modelCatalogKey=(provider=$('ai-provider').value)=>provider+':'+setupMode+(provider==='compatible'?':'+$('ai-base-url').value.trim():'');
 let modelLoading=false,modelError=false,modelIndex=-1;
@@ -40,7 +40,7 @@ function renderModelOptions(show=false){
  const catalog=modelCatalogs[modelCatalogKey()]||[];
  // A model already chosen from the list shows the whole list; typing anything else narrows it.
  const matches=catalog.some(m=>m.id.toLowerCase()===query)?catalog:catalog.filter(m=>(m.name+' '+m.id).toLowerCase().includes(query));
- // Large catalogs (hundreds of OpenRouter models) render a bounded list; typing narrows it.
+ // Large catalogs (OpenRouter: about 300 models, newest first) are shown whole, so every provider can be found by scrolling; typing narrows it.
  for(const [i,m] of matches.slice(0,MODEL_OPTION_LIMIT).entries()){
   const row=document.createElement('li');row.id='model-option-'+i;row.role='option';row.setAttribute('aria-selected',String(m.id===input.value));
   const name=document.createElement('strong'),id=document.createElement('span');name.textContent=m.id==='auto'?modelText('Auto (recommended)','تلقائي (موصى به)'):m.name.replace(/\s*\((?:free|مجاني)\)\s*$/i,'');id.textContent=m.id;row.append(name,id);
