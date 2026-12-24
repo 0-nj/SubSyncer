@@ -20,7 +20,7 @@ it('shares a persistent allowance by provider key, counts reservations before IO
 });
 
 it('limits failed searches too while leaving a separate provider available',async()=>{
- const fetcher=vi.fn<typeof fetch>(async url=>String(url).includes('api.subdl.com')?new Response('',{status:401}):Response.json([{id:1,language:'ar',url:'https://cdn.example/sub.srt',source:'subscene'}]));
+ const fetcher=vi.fn<typeof fetch>(async url=>String(url).includes('api.subdl.com')?new Response('',{status:500}):Response.json([{id:1,language:'ar',url:'https://cdn.example/sub.srt',source:'subscene'}]));
  const hub=new ProviderHub(fetcher,undefined,new ProviderSearchBudget(1));
  const config={...loadConfig({PUBLIC_MODE:'true',PUBLIC_URL:'https://subs.example'}),subdlApiKey:'paid-key'};
  await hub.search(config,'movie','tt123');
@@ -29,3 +29,16 @@ it('limits failed searches too while leaving a separate provider available',asyn
  expect(result.errors.some(e=>e.includes('daily search limit reached'))).toBe(true);
  expect(result.subtitles).toHaveLength(1);
 });
+
+it('rests a refused own key instead of asking again on every play',async()=>{
+ const fetcher=vi.fn<typeof fetch>(async url=>String(url).includes('api.subdl.com')?new Response('',{status:401}):Response.json([{id:1,language:'ar',url:'https://cdn.example/sub.srt',source:'subscene'}]));
+ const hub=new ProviderHub(fetcher,undefined,new ProviderSearchBudget(100));
+ const config={...loadConfig({PUBLIC_MODE:'true',PUBLIC_URL:'https://subs.example'}),subdlApiKey:'refused-key'};
+ await hub.search(config,'movie','tt123');
+ const result=await hub.search(config,'movie','tt456');
+ expect(fetcher.mock.calls.filter(([u])=>String(u).includes('api.subdl.com'))).toHaveLength(1);
+ expect(result.errors.some(e=>e.includes('rejected the key'))).toBe(true);
+ await hub.search({...config,subdlApiKey:'new-key'},'movie','tt789');
+ expect(fetcher.mock.calls.filter(([u])=>String(u).includes('api.subdl.com'))).toHaveLength(2);
+});
+

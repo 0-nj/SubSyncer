@@ -149,7 +149,8 @@ export class SelectionRecheck {
  }
  /** One provider download for a pick: the file, or an error carrying the provider's status. */
  private async loadOne(url:string,language:string,selectionDeadline:number):Promise<{body:string;ttlMs:number}> {
-  const timeoutMs=Math.max(1,Math.min(PLAYBACK_FILE_MS,selectionDeadline-Date.now()-1500));
+  // The whole pick budget: a slow provider is raced by the backups after PLAYBACK_FILE_MS (download()), not dropped.
+  const timeoutMs=Math.max(1,selectionDeadline-Date.now()-1500);
   const fetched=await (this.load?this.load(url,language,timeoutMs):fetchAndInspect(url,{...DEFAULT_FETCH_OPTIONS,timeoutMs,languageHint:language}));
   if(!fetched.verification.ok||!fetched.content){
    const v=fetched.verification;
@@ -177,14 +178,36 @@ export class SelectionRecheck {
     const loaded=JSON.parse(await this.downloads.getOrLoad(id,async()=>{
      // The picked file first, then the backups: a provider down (SubSource 502) still gets the viewer a subtitle.
      const urls=[row.sourceUrl!,...(row.backupUrls??[])],held=row.alternatives?.[0];let failure:unknown;const failedSites=new Set<string>();
+     // A download still running after PLAYBACK_FILE_MS is not dropped: the next file starts beside it and the first to
+     // arrive wins (prod 2026-12-22/23: ~1,650 picks gave up on SubDL/OpenSubtitles/SubSource at 5 s, the download
+     // itself went on and was stored, and 161 picks then failed outright).
+     type Try={url:string;file?:{body:string;ttlMs:number};error?:unknown};
+     const open=new Set<Promise<Try>>();
+     const start=(url:string)=>{const p:Promise<Try>=this.loadOne(url,row.language,selectionDeadline).then(file=>({url,file}),error=>({url,error})).then(t=>{open.delete(p);return t;});open.add(p);};
+     const settle=(t:Try)=>{failure=t.error;const site=row.limitedSites?.[t.url];if(site&&!fileAtFault(t.error as {status?:number;code?:string}))failedSites.add(site);};
+     const waitFor=async(ms:number):Promise<Try|undefined>=>{
+      const end=Date.now()+ms;
+      while(open.size){
+       const left=end-Date.now();if(left<=0)return;
+       let timer:ReturnType<typeof setTimeout>|undefined;
+       const t=await Promise.race([...open,new Promise<undefined>(resolve=>{timer=setTimeout(()=>resolve(undefined),left);})]);
+       clearTimeout(timer);if(!t)return;
+       if(t.file)return t;settle(t);
+      }
+     };
+     const won=(t:Try)=>({body:JSON.stringify({body:t.file!.body,picked:t.url===urls[0],shareable:t.url===urls[0]?row.shareable===true:row.shareableBackups?.includes(t.url)===true}),ttlMs:t.file!.ttlMs});
      for(const url of urls){
       // A backup that spends a quota is not worth it when a checked file is in hand, or when its site just failed as a whole.
       const site=row.limitedSites?.[url];
       if(site&&url!==urls[0]&&(held||failedSites.has(site)))continue;
       // With a file already in hand, stop early: players give up on a link after about 15 s.
       if(url!==urls[0]&&selectionDeadline-Date.now()<(held?SELECTION_HELD_MS:2500))break;
-      try{const file=await this.loadOne(url,row.language,selectionDeadline);return {body:JSON.stringify({body:file.body,picked:url===urls[0],shareable:url===urls[0]?row.shareable===true:row.shareableBackups?.includes(url)===true}),ttlMs:file.ttlMs};}catch(error){failure=error;if(site&&!fileAtFault(error as {status?:number;code?:string}))failedSites.add(site);}
+      start(url);
+      const hit=await waitFor(PLAYBACK_FILE_MS);if(hit)return won(hit);
      }
+     // Downloads still running get the rest of the pick's time; with a checked file in hand, about 8 s in all.
+     const late=await waitFor(selectionDeadline-Date.now()-(held?7000:1500));if(late)return won(late);
+     if(open.size&&failure===undefined)failure=Object.assign(new Error('Selected subtitle download failed'),{name:'TimeoutError'});
      // Every download failed (OpenSubtitles 401, a provider down): a same-language file this list already checked
      // beats no subtitle. Kept a minute only, so a later pick gets the real file once the provider answers again.
      if(!held)throw failure;

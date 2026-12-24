@@ -24,11 +24,33 @@ export function assDialogueText(raw:string):string{
 }
 /** Whether any `{\…}` override block is closed; linear, unlike a regex over unclosed runs. */
 const hasOverride=(text:string)=>{const open=text.indexOf('{\\');return open>=0&&text.indexOf('}',open)>=0;};
+/** A large ASS file cut to its section headers, Format lines and Dialogue lines (no Comment, fonts or pictures), so it
+ *  converts as usual. Still too large: refused as before. */
+function assDialogueOnly(content:string):string{
+ const kept:string[]=[];
+ for(const line of content.replace(/^\uFEFF/,'').split(/\r?\n/))if(/^\[|^Format:|^Dialogue:/i.test(line)&&!/\\p[1-9]/.test(line))kept.push(line);
+ const out=kept.join('\n');
+ return Buffer.byteLength(out)>MAX_SUBTITLE_BYTES?convertLarge(out):out;
+}
+/** Dialogue lines with override tags stripped to what the converter keeps ({\anN}), for a file still over 2 MB. */
+function convertLarge(content:string):string{
+ return content.split('\n').map(line=>/^Dialogue:/i.test(line)?line.replace(/\{(?![^{}]*\\an[1-9])[^{}]*\}/g,''):line).join('\n');
+}
 /** Import ASS dialogue only; `{\anN}` alignment survives so signs stay off the dialogue line. */
 export function normalizeSubtitle(content:string):string{return convertSubtitle(content).content;}
 /** As normalizeSubtitle, also reporting ASS dialogue lines skipped for malformed timing. */
+/** ASS/SSA input may be larger: styling and sign typesetting take most of it, and the dialogue kept must fit 2 MB
+ *  (prod 2026-12-22/23: 15 TsukiHime/AniNZB anime tracks refused at 2 MB). */
+const MAX_ASS_INPUT_BYTES=8_000_000,MAX_SUBTITLE_BYTES=2_000_000;
 export function convertSubtitle(content:string):{content:string;skipped:number}{
- if(Buffer.byteLength(content)>2_000_000)throw Error('Subtitle exceeds 2 MB limit');
+ const bytes=Buffer.byteLength(content);
+ if(bytes>MAX_ASS_INPUT_BYTES||(bytes>MAX_SUBTITLE_BYTES&&!isAssContent(content)))throw Error('Subtitle exceeds 2 MB limit');
+ if(bytes<=MAX_SUBTITLE_BYTES)return convertWithin(content);
+ const cut=assDialogueOnly(content);
+ if(Buffer.byteLength(cut)>MAX_SUBTITLE_BYTES)throw Error('Subtitle exceeds 2 MB limit');
+ return convertWithin(cut);
+}
+function convertWithin(content:string):{content:string;skipped:number}{
  if(!isAssContent(content)){
   // Some providers put ASS overrides inside an otherwise ordinary SRT cue; `{\anN}` stays (iPlayer signs use {\an8}).
   if(!hasOverride(content))return {content,skipped:0};

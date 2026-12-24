@@ -15,6 +15,8 @@ const anyCase=(word:string)=>word.replace(/[a-z]/g,c=>`[${c}${c.toUpperCase()}]`
  *  a capitalised one is a name or handle ("Subtitles by Someone"). */
 const LATIN_STOP=String.raw`(?:the|a|an|this|that|these|those|my|your|his|her|our|their|its|me|you|him|us|them|it|one|someone|somebody|anyone|anybody|everyone|everybody|nobody|no|none|people|men|women|experts|professionals|volunteers|hand|default|force|accident|mistake|design|law|god|far|nature|machine|computer|phone|satellite|radio|now|then|tomorrow|tonight|today|yesterday|noon|midnight|morning|evening|night|next|last|end|time|myself|yourself|himself|herself|itself|ourselves|themselves|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|July|September|October|November|December|surprise|google|Google|committee|[Dd]ad|[Dd]addy|[Mm]om|[Mm]ommy|[Mm]um|[Mm]ummy|[Mm]a|[Pp]a|[Pp]apa|[Mm]ama|[Gg]randpa|[Gg]randma|[Gg]ranny|[Gg]randmother|[Gg]randfather|[Mm]other|[Ff]ather|[Uu]ncle|[Aa]unt|[Aa]untie|[Ss]ir|[Mm]adam|[Mm]a'am|[Dd]octor|[Cc]aptain|[Cc]oach|[Ss]arge|[Ss]ergeant|[Cc]olonel|[Gg]eneral|[Mm]aster|[Bb]oss|[Hh]oney|[Bb]aby|[Ss]on|[Gg]od|[Ll]ord|[Jj]esus)\b`;
 const ARABIC_STOP=String.raw`(?:هذه|هذا|هذي|ذلك|تلك|هؤلاء|كل|بعض|غير|من|في|فى|على|عن|الى|ما|لا|لم|لن|هي|هو|انا|انت|نحن|هم|كان|كانت|الرسال\S*|الكلام|النص\S*|الكتاب|الجمل\S*|الكلم\S*|اللغ\S*|الاسم|لاحقا|غدا|الان|اليوم|قريبا)(?:\s|$)`;
+/** After a card label's colon: what follows is no name when a particle or pronoun is in it. */
+const LABEL_NOT_SPEECH=String.raw`(?![^\n]*(?:^|\s|[:：])(?:هذه|هذا|ذلك|تلك|بعض|كل|من|في|فى|على|عن|الى|ما|لا|لم|لن|لي|لك|له|لها|لنا|معي|معك|انا|انت|نحن|هو|هي|هم)(?:\s|$))`;
 /** Ambiguous credit and promotion cues are only stripped near the opening or ending. */
 const INTRO_WINDOW_SECONDS = 30;
 const OUTRO_WINDOW_SECONDS = 90;
@@ -290,8 +292,9 @@ function CREDIT_LINES_20261115():Array<{test(text:string):boolean}> {
     // Arabic: "مزامنة: محمد علي", "تدقيق: محمد علي", "ترجمة: محمد & علي", "مزامنة بواسطة محمد و علي". "من قبل" needs a
     // colon: without one it is "by" in speech too ("مراجعة من قبل الطبيب").
     new RegExp(String.raw`^(?=.{0,100}$)(?![^\n]*[.?!؟…]$)${arabicVerb}(?:\s*و\s*${arabicVerb}|\s*و\s*(?:ال)?تعديل){0,3}\s*(?:[:：]|\sبواسطة\s*[:：]?|\sمن\s+قبل\s*[:：])\s*${creditName}(?:${arabicJoin}${creditName}){0,4}\s*$`,'u'),
-    // Card labels that are words in speech too ("إعداد: محمد علي", "توقيت: محمد علي", "تحرير: محمد"): a colon only.
-    new RegExp(String.raw`^(?=.{0,100}$)(?![^\n]*[.?!؟…]$)(?:ال)?(?:اعداد|توقيت|تعديل|تصحيح|تحرير|تنقيح|استخراج|سحب)(?:\s*و\s*(?:${arabicVerb}|(?:ال)?(?:اعداد|توقيت|تعديل|تصحيح|تحرير|تنقيح|استخراج|سحب))){0,3}\s*[:：]\s*(?![\p{N}])${creditName}(?:${arabicJoin}${creditName}){0,4}\s*$`,'u'),
+    // Card labels that are words in speech too ("إعداد: محمد علي", "توقيت: محمد علي", "تحرير: محمد"): a colon only, and
+    // no particle or pronoun after it ("تصحيح: وجدت بعض الادلة الجديدة" is said, prod 2026-12-22).
+    new RegExp(String.raw`^(?=.{0,100}$)(?![^\n]*[.?!؟…]$)(?:ال)?(?:اعداد|توقيت|تعديل|تصحيح|تحرير|تنقيح|استخراج|سحب)(?:\s*و\s*(?:${arabicVerb}|(?:ال)?(?:اعداد|توقيت|تعديل|تصحيح|تحرير|تنقيح|استخراج|سحب))){0,3}\s*[:：]\s*(?![\p{N}])${LABEL_NOT_SPEECH}${creditName}(?:${arabicJoin}${creditName}){0,4}\s*$`,'u'),
     // "ترجمة وتعديل محمد النعيمي & د.علي طلال & فؤاد الخفاجي": the double heading followed straight by names (unsigned,
     // mid-film). A name does not start with "ال" ("ترجمة وتعديل النصوص"), except a title ("الدكتور علي").
     new RegExp(String.raw`^(?=.{0,120}$)(?![^\n]*[.?!؟…،,]$)ترجم[ةه]\s*و\s*(?:ال)?(?:تعديل|تدقيق|مراجع[ةه]|تنسيق|توقيت|اعداد|تنفيذ)\s+${arabicCardName}(?:${arabicCardJoin}${arabicCardName}){0,4}\s*$`,'u'),
@@ -805,6 +808,16 @@ function headingName(plain:string):boolean {
 const SPEECH_WORDS=new RegExp(String.raw`^(?:معا|نعم|اجل|كلا|حسنا|شكرا|مرحبا|اهلا|هيا|ماذا|لماذا|اين|متى|كيف|انتظر|انتظري|توقف|توقفي|تعال|تعالي|اذهب|اذهبي|اسرع|ابي|امي|ربما|هنا|هناك|ايضا|ابدا|دائما|طبعا|بالتاكيد|اسف|اسفة|سيدي|يا\s+\S+|باشه|بله|اره|نه|مرسی|ممنون|چی|کجا|yes|no|nope|yeah|okay|ok|hey|hi|hello|bye|what|why|where|when|how|who|wait|stop|come|go|run|thanks|please|together|now|here|there|sorry|right|sure|well|oh|ah|wow|dad|mom|sir)[!.?]?$`,'i');
 const ARABIC_STOP_LINE=new RegExp('^'+ARABIC_STOP+'$');
 const SPEECH_WORD={test:(plain:string)=>SPEECH_WORDS.test(plain)||ARABIC_STOP_LINE.test(plain)};
+/** A line on this many cues of one file is a stamp, not a credit card. */
+const WATERMARK_CUES=3;
+/** Words of love, thanks and feeling said alone at the end of a show: speech, not a name. */
+const SHORT_SPEECH=/^(?:احبك|احبكم|احبكي|اشتقت\s+اليك|سامحني|سامحيني|وداعا|ارجوك|ارجوكي|i\s+love\s+you|love\s+you|goodbye|forgive\s+me)$/i;
+/** A short line left on a credit card that is still speech: a particle, pronoun or other speech word inside it. */
+function cardSpeech(plain:string):boolean {
+  return SPEECH_WORD.test(plain)||SHORT_SPEECH.test(plain)||ARABIC_STOP_IN.test(plain)||LATIN_SPEECH_IN.test(plain);
+}
+/** A heading that names what was translated ("ترجمة الشارتين:", "Song translation:"): lyrics follow it, not a name. */
+const WORK_HEADING=/^[:：]?\s*(?:ترجم[ةه]\s+(?:ال(?:شار|اغني|اغان|مقدم|نهاي|بداي|اوبن|اندن|تتر)\S*)|(?:song|lyrics|op|ed|opening|ending|karaoke)\s+(?:translation|translated|tl)\b[^:]*)\s*[:：]?$/i;
 /** A name card waits this long at most after its heading cue. */
 const HEADING_NAME_GAP_SECONDS = 3;
 /** A translator card after a cold open longer than the credit window: the cue after the longest silence (≥ 5 s)
@@ -940,6 +953,9 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
   const normalised = content.replace(/\r\n/g, '\n');
   const isVtt = /^\s*WEBVTT/.test(normalised);
   const blocks = parseBlocks(normalised);
+  // How many cues carry each line: a credit on many cues is a watermark over dialogue, not a card of its own.
+  const cuesWithLine=new Map<string,number>();
+  for(const b of blocks)for(const plain of new Set(b.text.split('\n').map(line=>plainText(line)).filter(Boolean)))cuesWithLine.set(plain,(cuesWithLine.get(plain)??0)+1);
 
   const lastStart = blocks.reduce((max, b) => (b.start !== null && b.start > max ? b.start : max), 0);
   const creditIntro = Math.max(INTRO_WINDOW_SECONDS, Math.min(CREDIT_INTRO_MAX_SECONDS, lastStart * 0.1));
@@ -996,7 +1012,7 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
       if(credits&&explicitCreditLine(plain)&&!(atLyrics&&atLyric(plain))){
         log(line,'explicit');
         foreignHeading=FOREIGN_LABEL.test(plain.replace(/^[-–—:：.،؛!\s=*×~"“«»]+/,'').replace(/[\s"”»«=~*-]+$/,''));
-        dropped++;headingDropped=/(?:[:：]|بواسطة|من\s+قبل|\bby)\s*[=*~-]*$/i.test(plain);return false;
+        dropped++;headingDropped=!WORK_HEADING.test(plain)&&/(?:[:：]|بواسطة|من\s+قبل|\bby)\s*[=*~-]*$/i.test(plain);return false;
       }
       if(credits&&CREDIT_ANYWHERE_LINES.some(pattern=>pattern.test(plain))){log(line,'anywhere');anywhereCredit=true;dropped++;return false;}
       const rule=WYZIE_AD_PATTERNS.some(pattern=>pattern.test(plain))?'wyzie':SITE_AD_LINES.some(pattern=>pattern.test(plain))?'site_ad':nearEdge&&looksLikeAd(line)?'ad':'';
@@ -1063,14 +1079,18 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
         const plain=plainText(line).replace(/^[-–—]\s*/,'');
         if(heading){heading=false;if(plain&&plain.length<=40&&plain.split(/\s+/).length<=4&&!/[.?!؟…،,]/.test(plain)&&!SPEECH_WORD.test(plain)&&!soundTag(line))return false;}
         if(plain&&(EDGE_CREDIT_LINES.some(pattern=>pattern.test(plain))||looksLikeCredit(line))){
-          heading=/[:：]$|^[:：]|\sby$/i.test(plain)||/^(?:تمت\s+)?(?:ال)?ترجم[ةه](?:\s*و\s*\S+)*$/.test(plain)||/^(?:ripped|synced?|translated|subtitles?)\s+(?:(?:and|&)\s+\w+\s+)?by\s*[:：]?$/i.test(plain);
+          heading=!WORK_HEADING.test(plain)&&/[:：]$|^[:：]|\sby$/i.test(plain)||/^(?:تمت\s+)?(?:ال)?ترجم[ةه](?:\s*و\s*\S+)*$/.test(plain)||/^(?:ripped|synced?|translated|subtitles?)\s+(?:(?:and|&)\s+\w+\s+)?by\s*[:：]?$/i.test(plain);
           return false;
         }
         return true;
       });
       // Credit lines the first pass already took count too: their names below must still go with them.
       const creditLines=linesBefore-lines.length+dropped;
-      if(creditLines>=2&&lines.length<=2&&lines.every(line=>{const plain=plainText(line);return plain.length<=40&&!/[.?!؟…,،"]|^[-–—]/.test(plain)&&!soundTag(line);})){if(lines.length)log(lines.join('\n'),'card_names');lines=[];}
+      // Not when the credit is a watermark stamped on many cues (overlap merging then puts it beside dialogue), nor for a
+      // line with a speech word in it: prod 2026-12-22/23 cut "لن تموت", "هذا العمل شاق" and "احبك" under a
+      // "ترجمة شريف منذر / @sharifUTD" stamp that ran over the last minutes of dialogue.
+      const watermark=b.text.split('\n').some(line=>!lines.includes(line)&&(cuesWithLine.get(plainText(line))??0)>=WATERMARK_CUES);
+      if(creditLines>=2&&lines.length<=2&&!watermark&&lines.every(line=>{const plain=plainText(line);return plain.length<=40&&!/[.?!؟…,،"]|^[-–—]/.test(plain)&&!soundTag(line)&&!cardSpeech(plain);})){if(lines.length)log(lines.join('\n'),'card_names');lines=[];}
       // The names under a credit heading: decorated (= name =, || name ||), quoted, or joined with &.
       else if(creditLines)drop('card_names',line=>{
         const plain=plainText(line);
@@ -1109,7 +1129,7 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
     if(!visible){
       // A credit cue that ends in a heading: its name may sit in the next cue.
       const last=b.text.split('\n').map(line=>plainText(line)).filter(Boolean).pop();
-      if(credits&&last&&HEADING_END.test(last)&&b.text!=='')pendingHeading=b.end??start;
+      if(credits&&last&&HEADING_END.test(last)&&!WORK_HEADING.test(last)&&b.text!=='')pendingHeading=b.end??start;
       removed++;return false;
     }
     if(text===b.text)return true;

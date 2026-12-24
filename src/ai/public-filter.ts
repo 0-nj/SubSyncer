@@ -14,6 +14,8 @@ const PHONE_PATTERN=/(?:\+|\b00)?\d(?:[\s().-]{0,2}\d){8,}/;
 const arabicWords=(words:string)=>new RegExp('(?<!\\p{L})[وفبل]?(?:ال)?(?:'+words+')(?!\\p{L})','u');
 const PLATFORM_PATTERN=/\b(?:telegram|whatsapp|whats app|instagram|snapchat|tiktok|tik tok|discord|patreon|paypal|onlyfans|facebook|youtube|twitter)\b/i;
 const ARABIC_PLATFORM=arabicWords('تيليجرام|تيليغرام|تليجرام|تلجرام|تلغرام|تيلجرام|تلقرام|واتساب|واتس اب|واتس آب|واتس|انستغرام|انستجرام|إنستغرام|إنستجرام|انستقرام|انستا|سناب شات|سناب|تيك توك|تيكتوك|ديسكورد|فيسبوك|فيس بوك|يوتيوب|تويتر');
+/** A verb that reads as a call ("انضموا", "تابعوا") told as something done: after "who", "when", "had" and the like. */
+const NARRATED_VERB=/(?<!\p{L})(?:الذين|اللذين|اللاتي|اللواتي|التي|الذي|من|قد|لقد|وقد|عندما|حين|حينما|لما|ثم|كانوا|هم)\s+[وف]?(?:انضموا|انضم|تابعوا|اشتركوا|اشترك|تواصلوا|تواصل|زاروا)(?!\p{L})/gu;
 const CALL_PATTERN=/\b(?:subscribe|follow us|join us|join our|our channel|our group|our page|visit us)\b/i;
 const ARABIC_CALL=arabicWords('تابعونا|تابعنا|تابعوا|اشتركوا|اشتركي|اشترك|انضموا|انضمم|انضم|للتواصل|تواصلوا|تواصل معنا|قناتنا|قناتي|جروبنا|مجموعتنا|صفحتنا|ادعمونا|زوروا|زورونا');
 /** Subtitle credits: site names, «ترجمة: …» / «الترجمة والمراجعة بواسطة …», fansub invitations. */
@@ -47,7 +49,9 @@ export function publicRejection(srt:string,source:AICue[],targetLanguage:string)
 function adLine(text:string,index:number,total:number):PublicRejection|undefined{
  if(CREDIT_PATTERN.test(text))return 'credit';
  const contact=URL_PATTERN.test(text)||EMAIL_PATTERN.test(text)||HANDLE_PATTERN.test(text)||PHONE_PATTERN.test(text);
- if((CALL_PATTERN.test(text)||ARABIC_CALL.test(text))&&(contact||PLATFORM_PATTERN.test(text)||ARABIC_PLATFORM.test(text)))return 'promotion';
+ // "الذين انضموا إلى مجموعات على فيسبوك" tells what people did: the same letters as "join!" but no call (prod 2026-12-24).
+ const called=CALL_PATTERN.test(text)||ARABIC_CALL.test(contact?text:text.replace(NARRATED_VERB,' '));
+ if(called&&(contact||PLATFORM_PATTERN.test(text)||ARABIC_PLATFORM.test(text)))return 'promotion';
  if((index<EDGE_CUES||index>=total-EDGE_CUES)&&HANDLE_PATTERN.test(text))return 'handle';
  return undefined;
 }

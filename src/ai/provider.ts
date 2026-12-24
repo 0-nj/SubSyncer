@@ -665,7 +665,10 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
         return cues.map(cue=>accepted.get(cue.id)!);
       }
       if (repairingLeftovers) {
-        console.log(JSON.stringify({ event: 'ai_untranslated_repair_failed', target: config.targetLanguage, cues: repairingLeftovers, error: error instanceof Error ? error.message : String(error) }));
+        // The lines it did translate still count: one line answered empty failed the whole second pass (39 times, 2026-12-22/23).
+        let fixed = 0;
+        if (error instanceof AIOmissionError) for (const [id, text] of error.valid) if (text.trim()) { accepted.set(id, text); fixed++; }
+        console.log(JSON.stringify({ event: 'ai_untranslated_repair_failed', target: config.targetLanguage, cues: repairingLeftovers, ...(fixed ? { fixed } : {}), error: error instanceof Error ? error.message : String(error) }));
         return cues.map(cue=>accepted.get(cue.id)!);
       }
       // Thinking used up the room or the time, or left no usable answer: the same lines once more at low, then without it.
@@ -683,7 +686,10 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
         const left = activeCues.filter(cue => error.cueIds.includes(cue.id));
         const droppable = (cue: AICue) => sdhOnlyCue(cue.text) || (!!options.acceptOmissions && error.blank.includes(cue.id) && plainText(cue.text).split(/\s+/).filter(word => /[\p{L}\p{N}]/u.test(word)).length <= 2);
         const kept = left.filter(cue => !droppable(cue));
-        if (left.length && (!kept.length || (options.acceptOmissions && kept.length < 3 && kept.every(cue => error.answered.includes(cue.id))))) {
+        // A batch too small to split keeps the source text of up to half its lines rather than failing the whole job: prod
+        // 2026-12-22/23 lost 19 translations of 6-20 minutes each to a few lines the model kept skipping as "sdh".
+        const keepable = Math.max(2, Math.floor(activeCues.length / 2));
+        if (left.length && (!kept.length || (options.acceptOmissions && kept.length <= keepable))) {
           for (const [id,text] of error.valid) accepted.set(id,text);
           for (const cue of left) accepted.set(cue.id, kept.includes(cue) ? cue.text : '');
           if (kept.length) console.log(JSON.stringify({ event: 'ai_cue_fallback', target: config.targetLanguage, cues: kept.length, dropped: left.length - kept.length }));

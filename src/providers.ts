@@ -97,7 +97,16 @@ function rowsArray(x:any):Item[] {return Array.isArray(x)?x:[];}
 export interface ProviderResult {subtitles:RawSubtitle[];errors:string[];stableErrors?:boolean;nextRetryAt?:number;providers?:Array<{name:string;status:'ready'|'loading'|'error';latencyMs?:number;rows?:number;problem?:string}>}
 /** Each adapter enters the same ranking/verification pipeline; credentials never enter a result URL. */
 /** Sources not waited for when the others already answered (see enough in search). */
-const SEARCH_REST_MS=120000;
+const SEARCH_REST_MS=120000,SEARCH_REST_MAX_MS=30*60000,KEY_REFUSED_REST_MS=6*3600000;
+/** How long a source's search rests after this failure, for that key (0: not at all). A 429 rests two minutes, doubling
+ *  while it keeps coming back (up to 30), or as long as the service asks; a user's own key refused (401/403) rests six
+ *  hours: prod 2026-12-22/23 sent three refused SubSource keys on every play, and Wyzie 429s came back in 67 ten-minute windows. */
+export function searchRestMs(error:unknown,ownKey:boolean,strikes:number,now=Date.now()):number{
+ if(!(error instanceof ProviderError)||error.code!=='upstream_http')return 0;
+ if(error.status===429)return Math.min(SEARCH_REST_MAX_MS,Math.max(SEARCH_REST_MS*2**Math.min(strikes,4),(error.retryAt??0)-now));
+ if(ownKey&&(error.status===401||error.status===403))return KEY_REFUSED_REST_MS;
+ return 0;
+}
 const LATE_SOURCES=new Set(['AnimeTosho','AltyaziDB','TsukiHime','TVsubtitles']);
 type SearchPart={name:string;subtitles:RawSubtitle[];error:string|null;latencyMs:number};
 type SearchState=SearchBatch<SearchPart>;
@@ -134,7 +143,7 @@ export class ProviderHub {
  private subtitlecat:SubtitleCatSource;
  private cooldowns=new Map<string,ProviderError>();
  /** Search rests after an upstream 429, per source and key (see search). */
- private searchRests=new Map<string,number>();
+ private searchRests=new Map<string,{until:number;error:ProviderError;strikes:number}>();
  private failureLogged=new Map<string,number>();
  /** Why a source search failed (status/code and the service's own message, cleaned), once per source and reason per ten minutes. */
  private logDownloadFailure(source:string,error:unknown,mediaId?:string){
@@ -557,15 +566,19 @@ export class ProviderHub {
     const restKey=(name:string)=>name+'|'+createHash('sha256').update(ownKeys[name]??'').digest('hex').slice(0,16);
     state=new SearchBatch(jobs.map(async([name,run]):Promise<SearchPart>=>{
       const started=Date.now();
-      if((this.searchRests.get(restKey(name))??0)>started)return {name,subtitles:[],error:name+searchProblem(name,new ProviderError(429)),latencyMs:0};
+      const rest=this.searchRests.get(restKey(name));
+      if(rest&&rest.until>started)return {name,subtitles:[],error:name+searchProblem(name,rest.error),latencyMs:0};
       try{
         // SubDL / SubSource spend their budget only when a search actually reaches them (sharedAnswer misses)
         const paid:Record<string,[string,string|undefined]>={OpenSubtitles:['opensubtitles',c.opensubtitlesApiKey],Wyzie:['wyzie',c.wyzieApiKey]};
         const account=paid[name];if(account?.[1])this.searchBudget.reserve(account[0],account[1]);
-        return {name,subtitles:await settleSearch(run,timeoutMs),error:null,latencyMs:Date.now()-started};
+        const subtitles=await settleSearch(run,timeoutMs);
+        if(rest)this.searchRests.delete(restKey(name));
+        return {name,subtitles,error:null,latencyMs:Date.now()-started};
       }
       catch(error){
-        if(error instanceof ProviderError&&error.status===429&&error.code==='upstream_http'){this.searchRests.set(restKey(name),Date.now()+SEARCH_REST_MS);while(this.searchRests.size>2000)this.searchRests.delete(this.searchRests.keys().next().value!);}
+        const restFor=searchRestMs(error,!!ownKeys[name],rest?.strikes??0);
+        if(restFor){const strikes=(rest?.strikes??0)+1;this.searchRests.delete(restKey(name));this.searchRests.set(restKey(name),{until:Date.now()+restFor,error:error as ProviderError,strikes});while(this.searchRests.size>2000)this.searchRests.delete(this.searchRests.keys().next().value!);}
         this.logSourceFailure(name,error);return {name,subtitles:[],error:name+searchProblem(name,error),latencyMs:Date.now()-started};
       }
     }));
