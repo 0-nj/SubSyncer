@@ -1,8 +1,8 @@
+import type {RawSubtitle} from './types.js';
 /**
  * A source's own word that a subtitle is AI-made or machine translated: a flag (OpenSubtitles ai_translated /
  * machine_translated, or a similar field), a production type, or "(AI)", "AI translated", "ترجمة آلية" in its
- * release name or comment. Used only to leave such rows out when the install asks; SubSyncer's own AI and the
- * built-in Wyzie AI rows never pass through here.
+ * release name or comment. Used only to leave such rows out when the install asks (hiddenAsAi below).
  */
 const FLAGS=['ai_translated','machine_translated','aiTranslated','machineTranslated','isAI','is_ai','isAi','ai','isMachineTranslated','auto_translated','autoTranslated'];
 const TYPES=['productionType','production_type','releaseType','release_type','translationType','translation_type','subtitleType','subtitle_type','origin'];
@@ -16,4 +16,17 @@ export function providerSaysAi(row:unknown):boolean {
  for(const k of TYPES){const v=a[k];if(typeof v==='string'&&v.length<=60&&TYPE_AI.test(v))return true;}
  const text=TEXT.flatMap(k=>{const v=a[k];return typeof v==='string'?[v]:Array.isArray(v)?v.filter((x):x is string=>typeof x==='string'):[];}).join('\n').slice(0,4000);
  return TEXT_AI.test(text);
+}
+
+/** Subtitle Cat machine translates everything it lists, also when another addon or Wyzie passes its files on. */
+const AI_SITE=/(?:^|[^a-z])subtitle[ _.-]?cat(?:[^a-z]|$)/i;
+/**
+ * "Hide AI subtitles" (hideProviderAi): every AI-made row goes, whoever lists it: Subtitle Cat, a source's or addon's own
+ * mark, SubSyncer's shared AI files and Wyzie AI. Only an install with its own AI key keeps its own translations.
+ */
+export function hiddenAsAi(row:RawSubtitle,config:{hideProviderAi?:boolean;ai?:{builtin?:boolean}}):boolean {
+ if(config.hideProviderAi!==true)return false;
+ if(row.id.startsWith('own-ai:')&&row.origin==='builtin')return !config.ai||config.ai.builtin===true;
+ return row.providerAi===true||row.machineTranslated===true||row.sharedAi===true||row.wyzieAiCached===true||providerSaysAi(row)||
+  [row.id,row.upstream,row.source,row.url].some(v=>typeof v==='string'&&AI_SITE.test(v));
 }

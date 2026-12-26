@@ -18,7 +18,7 @@ import { extractSubtitle, joinDiscs, isArchive, NoSubtitleInArchive, EpisodeNotI
 import { absoluteEpisodeFor } from './meta/episode.js';
 import { beforeDeadline } from './search-readiness.js';
 import { communityBase, communitySearch, type PublicSubtitle } from './public-sources.js';
-import { providerSaysAi } from './provider-ai.js';
+import { hiddenAsAi, providerSaysAi } from './provider-ai.js';
 import { validateSources, type SourceValidation } from './source-validation.js';
 import { SubtitleCatSource, SUBTITLECAT_HEADERS } from './subtitlecat.js';
 import { gestdownSearch } from './gestdown.js';
@@ -548,7 +548,7 @@ export class ProviderHub {
    if(res.status===404){await res.arrayBuffer().catch(()=>{});return [];}
    if(!res.ok){const body:any=res.status===400?await res.clone().json().catch(()=>null):null;if(body?.message==='No subtitles found')return [];throw await providerError(res);}
    const r=await res.json();
-   return rows(r).filter(s=>s.ai!==true&&s.source!=='ai'&&!/(?:yify|yts)/i.test(String(s.source??''))).slice(0,200).flatMap(s=>typeof s.url!=='string'?[]:[hiMarked(this.ticket(c,'wyzie-'+(s.source??'all'),s.id===undefined||s.id===null||String(s.id)==='undefined'?s.url:String(s.id),s.language??'en',s.release??s.fileName??'',()=>this.text(s.url,{}, {language:s.language}),id),s.isHearingImpaired===true||s.hearingImpaired===true)]);
+   return rows(r).filter(s=>s.ai!==true&&s.source!=='ai'&&!/(?:yify|yts)/i.test(String(s.source??''))).slice(0,200).flatMap(s=>typeof s.url!=='string'?[]:[hiMarked(aiMarked(this.ticket(c,'wyzie-'+(s.source??'all'),s.id===undefined||s.id===null||String(s.id)==='undefined'?s.url:String(s.id),s.language??'en',s.release??s.fileName??'',()=>this.text(s.url,{}, {language:s.language}),id),providerSaysAi(s)),s.isHearingImpaired===true||s.hearingImpaired===true)]);
   }]);
   const sourceKeys:Record<string,string>={Gestdown:'gestdown',TVsubtitles:'tvsubtitles','Moviesubtitles.org':'moviesubtitles',Subtitulamos:'subtitulamos',AltyaziDB:'altyazidb','Titlovi.com':'titlovi','Subs.ro':'subsro',Jimaku:'jimaku','AltyaziDB API':'altyazidb-api',AnimeTosho:'animetosho',TsukiHime:'tsukihime',aninzb:'aninzb',TheSubtitleDB:'thesubtitledb','Subtitle Cat':'subtitlecat','Stremio Community Subtitles':'community',OpenSubtitles:'opensubtitles',SubDL:'subdl',SubSource:'subsource',Wyzie:'wyzie-byok',YIFY:'yify'};
   if(onlySources()||disabledSources())jobs.splice(0,jobs.length,...jobs.filter(([name])=>sourceAllowed(sourceKeys[name]??name)));
@@ -611,7 +611,7 @@ export class ProviderHub {
   let aiHidden=0;
   for(const s of results.flatMap(x=>x.subtitles)){
    if(others.has(s.lang))continue;
-   if(c.hideProviderAi&&s.providerAi===true){aiHidden++;continue;}
+   if(hiddenAsAi(s,c)){aiHidden++;continue;}
    const token=/\/file\/([A-Za-z0-9_-]{32})\.srt$/.exec(s.url)?.[1];const t=token?this.tickets.get(token):undefined;
    // A storage fault in these checks keeps the row (and the rest of the list) rather than failing the search.
    if(t&&!accountCooldowns.has(t.account))accountCooldowns.set(t.account,Promise.resolve().then(()=>this.cooldowns.get(t.account)??this.disk.getCooldown(t.account)).catch(()=>undefined));

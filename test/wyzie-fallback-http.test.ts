@@ -24,15 +24,15 @@ let server:Server|undefined,dir:string;
 beforeEach(()=>{state.confirmed=false;state.normal=true;state.cachedConfirmed=false;state.fallbackReady=false;dir=mkdtempSync(join(tmpdir(),'wyzie-http-'));vi.stubEnv('CONFIG_DIR',join(dir,'configs'));vi.stubEnv('AI_CACHE_DIR',join(dir,'ai'));});
 // Each app opens its SQLite indexes; close them so ~15 apps in one worker stay under low fd limits.
 afterEach(async()=>{if(server)await new Promise<void>(resolve=>server!.close(()=>resolve()));server=undefined;closeStorageIndexes();vi.unstubAllEnvs();vi.restoreAllMocks();rmSync(dir,{recursive:true,force:true});});
-async function fixture(rows:any[],options:{provider?:'gemini'|'openrouter';maxResults?:4|6|8;aiEnabled?:boolean;builtin?:boolean}={}){
+async function fixture(rows:any[],options:{provider?:'gemini'|'openrouter';maxResults?:4|6|8;aiEnabled?:boolean;builtin?:boolean;hideAi?:boolean}={}){
  if(options.builtin){vi.stubEnv('BUILTIN_OPENROUTER_KEY','sk-or-test');options={...options,aiEnabled:false};}
  const provider=options.provider??'gemini',name=provider==='gemini'?'Gemini':'OpenRouter';
- const users=new UserConfigStore(join(dir,'configs')),owner=users.save(validateUserConfig({maxResults:options.maxResults,aiEnabled:options.aiEnabled??true,aiProvider:provider,aiApiKey:'private-ai-key',aiModel:'gemini-test'}));
+ const users=new UserConfigStore(join(dir,'configs')),owner=users.save(validateUserConfig({hideProviderAi:options.hideAi===true,maxResults:options.maxResults,aiEnabled:options.aiEnabled??true,aiProvider:provider,aiApiKey:'private-ai-key',aiModel:'gemini-test'}));
  const network=vi.fn<typeof fetch>(async url=>String(url).includes('/search?')?Response.json(rows):new Response('1\n00:00:01,000 --> 00:00:03,000\nمرحبا\n'));
  const shared=new WyzieFallback({dir:join(dir,'wyzie'),fetch:network,active:o=>!!users.get(o)});shared.setKey('wyzie-private-test-key-12345');
  const providers=new ProviderHub(vi.fn<typeof fetch>());vi.spyOn(providers,'search').mockResolvedValue({subtitles:[],errors:[]});
  const offer=vi.fn(()=>[{id:name+' offer',url:'https://example/ai',lang:'ara'}]);
- const ai={setSourceTimingService(){},setQueueResolver(){},setRequestCompletionHandler(){},handle:async()=>false,publicRevision:()=>0,shared:async()=>({subtitles:[],localSubtitles:new Map()}),mediaMetadata:async()=>null,offer,offerExternalPreferred:offer,builtinRemaining:()=>true} as unknown as AISubtitleHTTP;
+ const ai={setSourceTimingService(){},setQueueResolver(){},setRequestCompletionHandler(){},handle:async()=>false,publicRevision:()=>0,shared:async()=>({subtitles:options.hideAi?[{id:'shared-ai:1',url:'https://subs.example/ai/download/x.srt',lang:'ara',origin:'builtin',machineTranslated:true,sharedAi:true}]:[],localSubtitles:new Map()}),mediaMetadata:async()=>null,offer,offerExternalPreferred:offer,builtinRemaining:()=>true} as unknown as AISubtitleHTTP;
  const ids=new MediaIdResolver();const mapping=vi.spyOn(ids,'imdb').mockResolvedValue('tt123456:2:4');
  const base=loadConfig({PUBLIC_MODE:'true',PUBLIC_URL:'https://subs.example'});
  server=createServer(createApp(base,{users,providers,ai,wyzieFallback:shared,mediaIds:ids}));await new Promise<void>(r=>server!.listen(0,'127.0.0.1',r));
@@ -51,6 +51,20 @@ it('exposes lazy Wyzie and Gemini choices when no human subtitle was found',asyn
  expect((await fetch(f.origin+path)).status).toBe(200);expect(f.shared.remaining(f.owner)).toBe(4);
  expect((await fetch(f.origin+path)).status).toBe(200);expect(f.network).toHaveBeenCalledTimes(2);
  expect(JSON.stringify(payload)).not.toContain('opaque');expect(JSON.stringify(payload)).not.toContain('private-test-key');
+});
+it('hide AI subtitles removes Wyzie AI, the built-in AI offer and shared AI files',async()=>{
+ state.normal=false;const f=await fixture([aiRow],{builtin:true,hideAi:true});
+ const payload=await f.get();expect(payload.subtitles).toEqual([]);expect(f.offer).not.toHaveBeenCalled();
+});
+it('hide AI subtitles keeps the offer of the install\'s own AI key',async()=>{
+ state.normal=false;const f=await fixture([aiRow],{hideAi:true});
+ const payload=await f.get();expect(payload.subtitles.map((r:any)=>r.id)).toEqual(['Gemini offer']);
+});
+it('turning hide AI on at the same link is not answered from the earlier list',async()=>{
+ state.normal=false;const f=await fixture([aiRow],{builtin:true});
+ expect((await f.get()).subtitles).toHaveLength(2);
+ f.users.save(validateUserConfig({hideProviderAi:true}),f.owner);
+ expect((await f.get()).subtitles).toEqual([]);
 });
 it('reserves shared Wyzie recovery time inside the 24-second response budget',async()=>{
  const f=await fixture([aiRow]);const requestedAt=Date.now();await f.get();

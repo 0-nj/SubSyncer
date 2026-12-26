@@ -36,7 +36,7 @@ export interface Config {
   streamOwnFormat?: boolean;
   /** Digits SubSyncer writes (subtitle text, list labels, stream rows): ١٢٣٤ (default) or 1234. */
   digits?: 'arabic' | 'latin';
-  /** Leave out subtitles a source itself marks as AI or machine translated (never SubSyncer's own or Wyzie AI rows). */
+  /** Leave out every AI subtitle: marked by its source, Subtitle Cat, SubSyncer's shared and built-in AI, Wyzie AI. The install's own AI key stays. */
   hideProviderAi?: boolean;
   /** Server-issued selected HTTP video; never accepted from install configuration. */
   playbackVideo?: import('./video-sync/sources.js').VideoFile;

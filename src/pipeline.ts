@@ -1,3 +1,4 @@
+import {looksMachineTranslated} from './verify/machine-translation.js';
 import { isAssContent } from './shift/timestamps.js';
 import {preferSyncedSubtitles} from './result-order.js';
 import {partialTiming,timingReady,timingTier,videoBackedTiming} from './label/timing.js';
@@ -20,7 +21,7 @@ import { detectForced, isForced } from './parse/forced.js';
 import { applyTimingScore, rank, scoreAll, hasHashMatch, hashBonus, releaseAffinity, langMatches } from './score/score.js';
 import { isTrustedSubtitleOrigin } from './source-priority.js';
 /** Only our own human rows may be published for other installs (addon rows can carry any text). */
-const shareableRow=(raw:RawSubtitle)=>isTrustedSubtitleOrigin(raw)&&raw.machineTranslated!==true&&raw.sharedAi!==true;
+const shareableRow=(raw:RawSubtitle)=>isTrustedSubtitleOrigin(raw)&&raw.machineTranslated!==true&&raw.sharedAi!==true&&raw.providerAi!==true;
 import type { Candidate, ParsedRelease, RawSubtitle, RequestExtras, SubtitleOrigin } from './types.js';
 import { DEFAULT_FETCH_OPTIONS, fetchAndInspect, inspectContent, withAlignment, type Fetched } from './verify/fetch.js';
 import { align, isTrustworthy, type Timeline } from './verify/cues.js';
@@ -807,6 +808,8 @@ export async function runPipeline(
   ordered=rank(applyTimingScore(ordered,config.autoShift));
   // Timed from a file guessed from the TorBox account or AIOStreams' log (the app named none): shown as a guess, not a confirmed sync.
   if(extras.videoGuess)ordered=ordered.map(c=>videoBackedTiming(c.verification)?{...c,raw:{...c.raw,videoGuess:extras.videoGuess==='log'?'log':true}}:c);
+  // Hide AI subtitles: a checked file whose own text reads as machine translation goes too, though its source never said so.
+  if(config.hideProviderAi)ordered=ordered.filter(c=>{const body=c.raw.machineTranslated===true?undefined:inspectedContent?.get(c.raw.url);return body===undefined||!looksMachineTranslated(body);});
   if(config.verify)ordered=withoutRepeatedFiles(ordered,identity.pickedRows);
 
   // Keep the ready file above unchecked metadata matches in deferred mode.
@@ -888,7 +891,7 @@ export async function runPipeline(
         if(needsShift||(identity.deferTiming&&timingReady(v,config.autoShift)))identity.onPreparedSubtitle?.({url:repairedUrl,body,filename:compactSubtitleFilename(c.releaseText,{targetFilename:extras.filename,title:identity.mediaTitle,season:identity.season,episode:identity.episode})});
         // Only our own rows or local bytes may publish an automatic sync for others.
         // Machine translations (incl. the owner's private uploads) never enter the shared library: they need admin review.
-        const trusted=(isTrustedSubtitleOrigin(c.raw)||!!identity.localSubtitles?.has(c.raw.url))&&c.raw.machineTranslated!==true&&c.raw.sharedAi!==true;
+        const trusted=(isTrustedSubtitleOrigin(c.raw)||!!identity.localSubtitles?.has(c.raw.url))&&c.raw.machineTranslated!==true&&c.raw.sharedAi!==true&&c.raw.providerAi!==true;
         if(trusted&&(needsShift||(c.raw.syncFallback===true&&timingReady(v,config.autoShift)))&&(v.timingSource==='embedded'||(c.raw.syncFallback===true&&['hash','release'].includes(String(v.timingSource))))&&extras.videoHash&&/^[a-f0-9]{16}$/i.test(extras.videoHash)&&canonicalLanguage(c.raw.lang)==='ar'&&(c.raw.sharedSync!==true||c.raw.syncFallback===true)){const shared=sharedSyncBody(original,{...applied,url:c.raw.url,flags},body);identity.onAutomaticSync?.({url:repairedUrl,agreement:v.agreement!,body:shared,offset:applied.offset,rate:applied.rate,bodyHash:createHash('sha256').update(shared).digest('hex')});}
       }
       const alternatives:SelectionAlternative[]=[];

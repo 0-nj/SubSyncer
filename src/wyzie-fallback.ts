@@ -1,3 +1,4 @@
+import {providerSaysAi} from './provider-ai.js';
 import { yifyEnabled } from './yify.js';
 import {buildWyzieAIResultLabel} from './label/label.js';
 import {createHash} from 'node:crypto';
@@ -177,7 +178,7 @@ export class WyzieFallback {
     while(this.ticketExpiry.size>20000)this.ticketExpiry.delete(this.ticketExpiry.keys().next().value!);
    }
    const label=ai?buildWyzieAIResultLabel(cachedOnly,'en'):undefined;
-   return {id:label??'wyzie-'+row.source+':'+row.id,url:publicUrl+'/file/'+token+'.srt',lang:'ar',releaseName:row.release??row.fileName??'',upstream:'wyzie-'+(row.source??'all'),origin:'builtin',...(label?{label,machineTranslated:true}:{} )};
+   return {id:label??'wyzie-'+row.source+':'+row.id,url:publicUrl+'/file/'+token+'.srt',lang:'ar',releaseName:row.release??row.fileName??'',upstream:'wyzie-'+(row.source??'all'),origin:'builtin',...(label?{label,machineTranslated:true}:providerSaysAi(row)?{providerAi:true}:{})};
  }
  /** Cache-only: this must never search, reserve credits, or start generation. */
  async cachedAI(owner:string,type:string,id:string,publicUrl:string):Promise<{raw:RawSubtitle;body:string}|null>{

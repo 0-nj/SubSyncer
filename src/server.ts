@@ -38,7 +38,7 @@ import {faqPage} from './faq.js';
 import {formatterGuidePage,formatterGuideText} from './formatter-guide.js';
 import { GEMINI_FREE_MODELS, createOpenRouterCatalog, recommendedOpenRouterModels } from './ai-models.js';
 import { isRemovedSubtitleSource } from './public-sources.js';
-import { providerSaysAi } from './provider-ai.js';
+import { hiddenAsAi } from './provider-ai.js';
 import { restrictSources, sourceAllowed } from './yify.js';
 import { AISubtitleHTTP } from './ai-http.js';
 import { validateAIProvider, validateAIConfig } from './ai-config.js';
@@ -167,7 +167,7 @@ const SECURITY_HEADERS={
 function cacheFingerprint(c: Config): string {
   return createHash('sha256').update(JSON.stringify([c.langPref,c.resultLocale,c.subdlApiKey,c.subsourceApiKey,c.wyzieApiKey,c.opensubtitlesApiKey,c.opensubtitlesUsername,c.opensubtitlesPassword,c.communityToken,c.subtitlecat,c.ai,c.torboxApiKey,c.premiumizeApiKey,c.realdebridApiKey,c.alldebridApiKey,c.titloviUsername,c.titloviPassword,c.subsroApiKey,c.jimakuApiKey,c.altyazidbApiKey,c.streamAddons,c.streamWrapper,c.playbackVideo?.url])+[
     c.upstreamBases.join(','),
-    c.maxResults,c.preferSynced===true,
+    c.maxResults,c.preferSynced===true,c.hideProviderAi===true,
     c.verify ? 1 : 0,
     c.verifyLimit,
     c.dropMismatches ? 1 : 0,
@@ -1020,7 +1020,8 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
       const primaryDeadline=playbackWorkDeadline(targetDeadline,useSharedWyzieFallback);
       const requestDeadline=targetDeadline;
       let readyBody:string|undefined;
-      const playbackConfig={...config,playbackDeadlineAt:Math.min(primaryDeadline,requestStarted+PLAYBACK_WORK_MS)};
+      // Hide AI subtitles: the server's built-in AI is not offered either; the install's own key still is.
+      const playbackConfig={...config,...(config.hideProviderAi&&config.ai?.builtin?{ai:undefined}:{}),playbackDeadlineAt:Math.min(primaryDeadline,requestStarted+PLAYBACK_WORK_MS)};
       const cachedBody = await beforeDeadline(cache.getOrLoad(key, async () => {
         if(active >= playbackConfig.maxConcurrentRequests || (activeByOwner.get(owner)??0) >= OWNER_SEARCHES) throw new ServerBusy();
         active++;activeByOwner.set(owner,(activeByOwner.get(owner)??0)+1);
@@ -1077,7 +1078,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             pending=Promise.all([
               fetchForRequest(searchConfig.upstreamBases,sourcePath(route.rest,language),playbackConfig.searchDeadlineMs??20000,resolvedPath?sourcePath(resolvedPath,language):null,playbackConfig.playbackDeadlineAt,searchDeadlineAt),
               userConfig?providers.search(searchConfig,parsed.type,directId,parsed.extras):Promise.resolve<ProviderResult>({subtitles:[],errors:[]})
-            ]).then(([mergedSource,directSource])=>[...directSource.subtitles,...mergedSource.subtitles].filter(s=>(language?canonicalLanguage(s.lang)===canonicalLanguage(language):canonicalLanguage(s.lang)!==targetLanguage)&&!isRemovedSubtitleSource(s))).catch(()=>{aiSearchCut=true;return [];});
+            ]).then(([mergedSource,directSource])=>[...directSource.subtitles,...mergedSource.subtitles].filter(s=>(language?canonicalLanguage(s.lang)===canonicalLanguage(language):canonicalLanguage(s.lang)!==targetLanguage)&&!isRemovedSubtitleSource(s)&&!hiddenAsAi(s,playbackConfig))).catch(()=>{aiSearchCut=true;return [];});
             languageSearches.set(language,pending);return pending;
           };
           const dualCandidatesPromise=dualLanguage?searchLanguage(dualLanguage):undefined;
@@ -1117,7 +1118,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           const searchElapsedMs=Date.now()-started;
           const noSharedSync=()=>({subtitles:[],localSubtitles:new Map<string,string>()});
           const sharedSync=arabicInstall&&sourceAllowed('shared')&&!audioOnly()?await syncLibrary.candidates(playbackConfig,{id:directId,type:parsed.type},parsed.extras).catch(noSharedSync):noSharedSync();
-          let subs = [...direct.subtitles,...(sourceAllowed('wyzie')?builtinWyzie.regular:[]), ...merged.subtitles,...shared.subtitles,...sharedSync.subtitles].filter(s=>!isRemovedSubtitleSource(s)&&!(playbackConfig.hideProviderAi&&merged.subtitles.includes(s)&&providerSaysAi(s)));
+          let subs = [...direct.subtitles,...(sourceAllowed('wyzie')?builtinWyzie.regular:[]), ...merged.subtitles,...shared.subtitles,...sharedSync.subtitles].filter(s=>!isRemovedSubtitleSource(s)&&!hiddenAsAi(s,playbackConfig));
           const localSubtitles=new Map([...shared.localSubtitles,...sharedSync.localSubtitles]);
 
           // Hash-first: ask the official API for subtitles linked to this exact file (they rank above id-only results).
@@ -1330,7 +1331,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           const deferTiming=!!userRoute&&playbackConfig.autoShift&&(hasVideoConnection(playbackConfig)||!!englishReference)&&!!(parsed.extras.videoHash||parsed.extras.filename||parsed.extras.clickedFile||playbackConfig.playbackVideo);
           // The secondary language's own list (up to Maximum results), checked against the same video; never AI.
           const secondaryPromise=secondaryLanguage&&secondaryCandidatesPromise?secondaryCandidatesPromise.then(candidates=>{
-            const rows=candidates.filter(s=>!(playbackConfig.hideProviderAi&&providerSaysAi(s)));
+            const rows=candidates.filter(s=>!hiddenAsAi(s,playbackConfig));
             if(!rows.length)return undefined;
             return runPipeline(rows,parsed.extras,{...playbackConfig,ai:undefined,dualLanguage:undefined,secondaryLanguage:undefined,preferSynced:false,langPref:expandLangs([secondaryLanguage]),dropOtherLangs:true,subtitlecat:false,verifyLimit:Math.min(playbackConfig.verifyLimit,8),verifyScanLimit:Math.min(playbackConfig.verifyScanLimit??48,16),resultRankTotal:playbackConfig.maxResults},{...identity,localSubtitles,readLocal,onPreparedSubtitle,onSelection,deferTiming});
           }).catch(()=>undefined):Promise.resolve(undefined);
@@ -1365,7 +1366,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           const spokenInTarget=async()=>{const original=(await metadataPromise)?.originalLanguage;return !!original&&canonicalLanguage(original)===targetLanguage;};
           const appendWyzieAI=async()=>{
             // The install's own AI key (Gemini or OpenRouter) replaces Wyzie AI; the server's built-in key does not.
-            if(!useSharedWyzieFallback||!sourceAllowed('wyzie-ai')||(!!playbackConfig.ai&&!playbackConfig.ai.builtin)||req.method!=='GET'||!shouldOfferWyzieAI(finalizeRows().filter(row=>!aiUrls.has(row.url)).length))return;
+            if(!useSharedWyzieFallback||playbackConfig.hideProviderAi||!sourceAllowed('wyzie-ai')||(!!playbackConfig.ai&&!playbackConfig.ai.builtin)||req.method!=='GET'||!shouldOfferWyzieAI(finalizeRows().filter(row=>!aiUrls.has(row.url)).length))return;
             if(await spokenInTarget())return;
             try{
               const cachedAI=await wyzieFallback.cachedAI(owner,parsed.type,directId,playbackConfig.publicUrl);
