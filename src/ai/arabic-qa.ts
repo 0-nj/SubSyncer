@@ -97,6 +97,12 @@ const LETTERS = new Map([
   ...letterMap('абвгдеёжзийклмнопрстуфхцчшщъыьэюяіїєґ', 'ا ب ف غ د ي يو ج ز ي ي ك ل م ن و ب ر س ت و ف خ تس تش ش ش - ي - ي يو يا ي ي ي غ'),
   ...letterMap('αβγδεζηθικλμνξοπρσςτυφχψω', 'ا ف غ د ي ز ي ث ي ك ل م ن كس و ب ر س س ت ي ف خ بس و'),
 ]);
+/** Three or more words of another alphabet, and more of them than Arabic ones. */
+function foreignSentence(text: string): boolean {
+  const words = visibleText(text).match(/[\p{L}\p{M}'׳״]{2,}/gu) ?? [];
+  const foreign = words.filter(word => /[^\p{Script=Arabic}\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(word)).length;
+  return foreign >= 3 && foreign > words.filter(word => /\p{Script=Arabic}/u.test(word)).length;
+}
 /**
  * The last word on letters of another alphabet: the model is asked again first (provider.ts), and what still has them is
  * respelled in Arabic letters (דרגונסטון → درغونستون), or loses them where no letter map exists. Hebrew hints left Hebrew
@@ -104,6 +110,9 @@ const LETTERS = new Map([
  */
 export function arabicLettersOnly(source: string, text: string): string {
   if (!strayLetters(source, text)) return tidyMarks(source, text);
+  // A whole sentence in another alphabet is not a name to respell: letter for letter it came out as "سفيدرمن نمتسا بديرا"
+  // (Hebrew hints, prod 2026-12-24). The source line stays, and the shared catalog counts it as untranslated.
+  if (foreignSentence(text)) return source;
   const mixed = /[\p{Script=Latin}\p{Script=Arabic}]/u.test(visibleText(source));
   const out = text.replace(/(<[^<>]*>|\{[^{}]*\})|((?:(?=[\p{L}\p{M}])[^\p{Script=Arabic}\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]|\u30fc|(?<=\p{Script=Hebrew})['׳](?=\p{Script=Hebrew}|(?![\p{L}])))+)/gu, (all: string, tag: string | undefined, run: string, at: number, whole: string) => {
     if (tag || (mixed && source.includes(run))) return all;

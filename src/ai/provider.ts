@@ -689,7 +689,9 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
         const kept = left.filter(cue => !droppable(cue));
         // A batch too small to split keeps the source text of up to half its lines rather than failing the whole job: prod
         // 2026-12-22/23 lost 19 translations of 6-20 minutes each to a few lines the model kept skipping as "sdh".
-        const keepable = Math.max(2, Math.floor(activeCues.length / 2));
+        // Half of the batch, not of the lines still open: those shrink every round, so three stuck lines of seven failed the
+        // job (prod 2026-12-25, one episode five times in a row).
+        const keepable = Math.max(2, Math.floor(cues.length / 2));
         if (left.length && (!kept.length || (options.acceptOmissions && kept.length <= keepable))) {
           for (const [id,text] of error.valid) accepted.set(id,text);
           for (const cue of left) accepted.set(cue.id, kept.includes(cue) ? cue.text : '');
@@ -712,6 +714,12 @@ ${genderOutput}- Do not return a glossary or any other fields except "src", ${ge
         repairingOmissions = true;
         attempt--;
         continue;
+      }
+      // Auto: a model that keeps answering some lines unusably hands just those lines to the next one before the job fails.
+      if (error instanceof AIOmissionError && options.acceptOmissions && nextModel() >= 0) {
+        for (const [id,text] of error.valid) accepted.set(id,text);
+        activeCues = activeCues.filter(cue => error.cueIds.includes(cue.id));
+        omissionRounds = 0; repairingOmissions = true; moveTo(nextModel()); attempt = -1; continue;
       }
       if (error instanceof AIOmissionError) throw error;
       // Fail over credentials/access, rate limits and provider/connection failures.

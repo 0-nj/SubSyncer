@@ -808,6 +808,15 @@ function headingName(plain:string):boolean {
 const SPEECH_WORDS=new RegExp(String.raw`^(?:معا|نعم|اجل|كلا|حسنا|شكرا|مرحبا|اهلا|هيا|ماذا|لماذا|اين|متى|كيف|انتظر|انتظري|توقف|توقفي|تعال|تعالي|اذهب|اذهبي|اسرع|ابي|امي|ربما|هنا|هناك|ايضا|ابدا|دائما|طبعا|بالتاكيد|اسف|اسفة|سيدي|يا\s+\S+|باشه|بله|اره|نه|مرسی|ممنون|چی|کجا|yes|no|nope|yeah|okay|ok|hey|hi|hello|bye|what|why|where|when|how|who|wait|stop|come|go|run|thanks|please|together|now|here|there|sorry|right|sure|well|oh|ah|wow|dad|mom|sir)[!.?]?$`,'i');
 const ARABIC_STOP_LINE=new RegExp('^'+ARABIC_STOP+'$');
 const SPEECH_WORD={test:(plain:string)=>SPEECH_WORDS.test(plain)||ARABIC_STOP_LINE.test(plain)};
+/** Every visible line of the cue is on the allow list (the admin's or the hub's). */
+function allowedCue(text:string):boolean {
+  let any=false;
+  for(const line of text.split('\n')){
+    if(adMemory().decision(line)==='allow')any=true;
+    else if(plainText(line).trim())return false;
+  }
+  return any;
+}
 /** A line on this many cues of one file is a stamp, not a credit card. */
 const WATERMARK_CUES=3;
 /** Words of love, thanks and feeling said alone at the end of a show: speech, not a name. */
@@ -988,6 +997,9 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
     if (b.text.length > MAX_CUE_TEXT || countLines(b.text) > MAX_CUE_LINES) { pendingHeading = null; return true; }
     const headingBefore = pendingHeading;
     pendingHeading = null;
+    // A cue whose every line the admin allowed (Ads tab) stays, whatever rule would take it. The allow list used to stop
+    // only the score: "مع تحيات الرجل غريب الأطوار في الحي." and "إهداء إلى HGW XX/7" still went (prod 2026-12-25).
+    if (allowedCue(b.text)) return true;
     // The name under a heading that had a cue of its own ("Translated by:" / "John Smith").
     if (credits && headingBefore !== null && start - headingBefore <= HEADING_NAME_GAP_SECONDS) {
       const names = b.text.split('\n').filter(line => line.trim());
@@ -1079,6 +1091,8 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
         const plain=plainText(line).replace(/^[-–—]\s*/,'');
         if(heading){heading=false;if(plain&&plain.length<=40&&plain.split(/\s+/).length<=4&&!/[.?!؟…،,]/.test(plain)&&!SPEECH_WORD.test(plain)&&!soundTag(line))return false;}
         if(plain&&(EDGE_CREDIT_LINES.some(pattern=>pattern.test(plain))||looksLikeCredit(line))){
+          // An allowed line stays beside other dialogue too ("... / بواسطة Daybreak.").
+          if(adMemory().decision(line)==='allow')return true;
           heading=!WORK_HEADING.test(plain)&&/[:：]$|^[:：]|\sby$/i.test(plain)||/^(?:تمت\s+)?(?:ال)?ترجم[ةه](?:\s*و\s*\S+)*$/.test(plain)||/^(?:ripped|synced?|translated|subtitles?)\s+(?:(?:and|&)\s+\w+\s+)?by\s*[:：]?$/i.test(plain);
           return false;
         }
@@ -1128,8 +1142,9 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
     const text=lines.join('\n');
     if(!visible){
       // A credit cue that ends in a heading: its name may sit in the next cue.
+      // An AI marker ("skip:") ends in a colon too, but heads nothing: the dialogue after it went as its "name".
       const last=b.text.split('\n').map(line=>plainText(line)).filter(Boolean).pop();
-      if(credits&&last&&HEADING_END.test(last)&&!WORK_HEADING.test(last)&&b.text!=='')pendingHeading=b.end??start;
+      if(credits&&last&&!aiMarkerLine(last)&&HEADING_END.test(last)&&!WORK_HEADING.test(last)&&b.text!=='')pendingHeading=b.end??start;
       removed++;return false;
     }
     if(text===b.text)return true;

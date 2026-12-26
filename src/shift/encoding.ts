@@ -143,6 +143,20 @@ export function repairMojibakeRuns(line: string): string {
   });
 }
 
+/** Arabic (Windows-1256) saved as Western text: "ÊÜÑÌãÉ" for «ترجمة». Every letter is an accented one, which no Latin
+ *  language does, so half of the letters is enough; kept only when it reads as Arabic (prod 2026-12-25). */
+function repairArabicAsLatin(text: string): string | null {
+  const visible = text.replace(/<[^<>]*>|\{[^{}]*\}/g, '');
+  const letters = visible.match(/\p{L}/gu)?.length ?? 0, accented = visible.match(/[\u00c0-\u00ff]/g)?.length ?? 0;
+  if (accented < 40 || accented < letters * 0.5) return null;
+  // Direction marks added since are not in Windows-1252 and carry no text.
+  const bytes = toCp1252(text.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ''));
+  if (bytes === null) return null;
+  const fixed = new TextDecoder('windows-1256').decode(bytes), shown = fixed.replace(/<[^<>]*>|\{[^{}]*\}/g, '');
+  const arabic = shown.match(/\p{Script=Arabic}/gu)?.length ?? 0;
+  return arabic >= (shown.match(/\p{L}/gu)?.length ?? 0) * 0.6 ? fixed : null;
+}
+
 /** Decode subtitle bytes to correct text, repairing encoding faults. */
 export function decodeSubtitle(buf: Buffer, languageHint?: string): DecodeResult {
   // Checked before UTF-8: NUL bytes are valid UTF-8, so UTF-16 text would pass as it.
@@ -160,6 +174,8 @@ export function decodeSubtitle(buf: Buffer, languageHint?: string): DecodeResult
       const fixed = repairDoubleEncoding(text);
       if (fixed !== null) return { text: fixed, encoding: 'utf-8 (double-encoded)', repaired: true };
     }
+    const arabic = repairArabicAsLatin(text);
+    if (arabic !== null) return { text: arabic, encoding: 'utf-8 (windows-1256 read as 1252)', repaired: true };
     return { text, encoding: 'utf-8', repaired: false };
   }
 
