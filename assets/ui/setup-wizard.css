@@ -324,13 +324,13 @@ body.wizard.wiz-baby .baby-intro{display:block}
 #config .card-top h3 .free-pill.paid-pill{color:var(--error);background:color-mix(in srgb,var(--error) 16%,transparent);border-color:color-mix(in srgb,var(--error) 40%,transparent)}
 
 /* ---------- Built-in sources: posters pass from right to left under the key cards ---------- */
-#config .sources>.builtin-sources{grid-column:1/-1;min-width:0;margin:18px 0 0;padding:24px 0 72px;border-top:1px solid var(--line)}
+#config .sources>.builtin-sources{grid-column:1/-1;min-width:0;margin:18px 0 0;padding:24px 0 0;border-top:1px solid var(--line)}
 .builtin-sources h3{margin:0 0 6px;font-size:22px;line-height:1.3}
 .builtin-sources p{max-width:64ch;margin:0;color:var(--muted);font-size:16px;line-height:1.6}
 /* direction:ltr in Arabic too: the strip always moves to the left. */
 .builtin-strip{direction:ltr;overflow:hidden;margin-top:12px;-webkit-mask-image:linear-gradient(90deg,transparent,#000 7%,#000 93%,transparent);mask-image:linear-gradient(90deg,transparent,#000 7%,#000 93%,transparent)}
 .builtin-track{display:flex;width:max-content;animation:builtin-pass calc(var(--posters)*4s) linear infinite}
-.builtin-track ul{display:flex;flex:none;margin:0;padding:18px 0 30px;list-style:none}
+.builtin-track ul{display:flex;flex:none;margin:0;padding:14px 0 24px;list-style:none}
 .builtin-track li{flex:none;width:132px;margin:0 18px 0 0;padding:0;animation:builtin-float 5s ease-in-out infinite alternate}
 .builtin-track li:nth-child(even){animation-delay:-2.5s}
 .builtin-track li:nth-child(3n){animation-delay:-4s}
@@ -338,6 +338,36 @@ body.wizard.wiz-baby .baby-intro{display:block}
 .builtin-strip:hover .builtin-track,.builtin-strip:hover li{animation-play-state:paused}
 @keyframes builtin-pass{to{transform:translateX(-50%)}}
 @keyframes builtin-float{from{transform:translateY(-6px)}to{transform:translateY(6px)}}
-@media (max-width:640px){.builtin-track li{width:104px;margin-right:14px}#config .sources>.builtin-sources{padding-bottom:48px}}
+@media (max-width:640px){.builtin-track li{width:104px;margin-right:14px}}
 /* No motion wanted: a still row to scroll by hand. */
 @media (prefers-reduced-motion:reduce){.builtin-strip{overflow-x:auto}.builtin-track,.builtin-track li{animation:none}.builtin-track ul[aria-hidden]{display:none}}
+/* In the guide the strip is the last thing of its step: Back and Continue follow right under it. */
+body.wizard [data-wiz=sources]{margin-bottom:-32px!important}
+
+/* ---------- Source boxes: compact, with the check result and "Get key" on one line ---------- */
+body:not(.landing) #config .sources{gap:12px}
+body:not(.landing) #config .sources>.card{display:flex;flex-wrap:wrap;align-content:flex-start;padding:12px 16px 14px}
+#config .sources>.card>*{flex:1 1 100%;min-width:0}
+#config .sources>.card>.card-top{gap:10px;margin-bottom:2px}
+#config .sources .source-icon{width:28px;height:28px}
+#config .sources .source-icon img{width:24px;height:24px}
+#config .sources .source-icon.lang-flag-icon{font-size:20px}
+#config .sources .card-top h3{font-size:17px}
+#config .sources .card-top h3 .free-pill{padding:0 8px;font-size:12px}
+#config .sources .card .field{margin:4px 0;font-size:14px}
+#config .sources .card input{height:40px;min-height:40px}
+#config .sources>.card>.check-line{flex:1 1 auto;margin-top:8px}
+#config .sources>.card>.getkey{flex:0 0 auto;margin-top:8px}
+#config .sources>.card .settings-grid{row-gap:0}
+/* Titlovi: name and password side by side, so its row is no taller than the others. */
+@media (min-width:781px){
+ body:not(.landing) #config .sources>.card[data-source=titlovi]{display:grid;grid-template-columns:1fr 1fr;column-gap:24px}
+ #config .card[data-source=titlovi]>*{grid-column:1/-1}
+ #config .card[data-source=titlovi]>label[for=titlovi-username]{grid-area:2/1}
+ #config .card[data-source=titlovi]>:is(#titlovi-username,.secret-field:has(#titlovi-username)){grid-area:3/1}
+ #config .card[data-source=titlovi]>label[for=titlovi-password]{grid-area:2/2}
+ #config .card[data-source=titlovi]>:is(#titlovi-password,.secret-field:has(#titlovi-password)){grid-area:3/2}
+ #config .card[data-source=titlovi]>.check-line{grid-area:4/1}
+ #config .card[data-source=titlovi]>.getkey{grid-area:4/1;justify-self:start}
+ #config .card[data-source=titlovi]>.check-line:not([hidden])~.getkey{grid-area:4/2;justify-self:end}
+}
