@@ -3,7 +3,7 @@ import { mockNetwork } from './mock-network.js';
 import { fetchUpstreams, rememberKey, resetUpstreamMemory } from '../src/upstream/fetch.js';
 import { INCLUDED_OPENSUBTITLES } from '../src/included-sources.js';
 import { compareNumbering, flatEpisode, placeOf, resetSiteSeasons, siteNumbering, withoutClash } from '../src/site-seasons.js';
-import { napisy24Rows, napisy24Search } from '../src/napisy24.js';
+import { napisy24Rows, napisy24Search, withoutStyleCodes } from '../src/napisy24.js';
 import { openSubtitlesLanguages, canonicalLanguage } from '../src/languages.js';
 import { thesubtitledbSearch } from '../src/thesubtitledb.js';
 import { existsSync } from 'node:fs';
@@ -33,6 +33,8 @@ describe('free OpenSubtitles addon: remembered lists and rest after 429', () => 
     expect((await ask(film('tt1'))).subtitles).toHaveLength(1); expect(net).toHaveBeenCalledTimes(2);
     expect((await ask(film('tt2'))).failed).toEqual([{ base: INCLUDED_OPENSUBTITLES, error: 'HTTP 429' }]);
     expect(net).toHaveBeenCalledTimes(2);
+    // another file of the title known: its list is better than none
+    expect((await ask('/subtitles/movie/tt1/videoHash=abc.json')).subtitles).toHaveLength(1); expect(net).toHaveBeenCalledTimes(2);
     limited = false; await vi.advanceTimersByTimeAsync(601_000);
     expect((await ask(film('tt2'))).subtitles).toHaveLength(1); expect(net).toHaveBeenCalledTimes(3);
   });
@@ -98,6 +100,7 @@ describe('Napisy24', () => {
     const show = { name: 'Game of Thrones', year: 2011, season: 5, episode: 3 };
     expect(napisy24Rows([item(base), item({ ...base, id: '2', title: 'My Game of Thrones 5x03' }), item({ ...base, id: '3', year: '1999' }), item({ ...base, id: '4', title: 'Game of Thrones 5x04', episode: '4' })].join(''), 'tt0944947', show).map(r => r.id)).toEqual(['1']);
   });
+  it('removes style codes, keeps the text', () => expect(withoutStyleCodes('{y:u}<i>GRA O TRON</i> {\\an8}{ok}')).toBe('<i>GRA O TRON</i> {\\an8}{ok}'));
   it('asks nothing for other languages', async () => { const net = vi.fn(); expect(await napisy24Search(net as any, 'movie', 'tt1', undefined, undefined, ['ar'])).toEqual([]); expect(net).not.toHaveBeenCalled(); });
 });
 

@@ -9,6 +9,8 @@ import { cinemetaMeta } from './cinemeta.js';
 export const NAPISY24_BASE='https://napisy24.pl';
 /** The download page answers only with the site itself as referer. */
 export const NAPISY24_HEADERS={'User-Agent':'SubSyncer',Referer:NAPISY24_BASE+'/'};
+/** {y:u}, {c:$0000ff}: MicroDVD style codes left in converted files; players print them as text. */
+export const withoutStyleCodes=(text:string)=>text.replace(/\{[ycfsp]:[^{}\n]{1,40}\}/gi,'');
 const decode=(s:string)=>s.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#0?39;|&apos;/g,"'").replace(/&amp;/g,'&').trim();
 /** The answer is a run of <subtitle> elements without a root, with stray <br>: read tag by tag. */
 const plain=(s:string)=>s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu,'');

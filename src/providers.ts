@@ -31,7 +31,7 @@ import { tsukihimeSearch, anidbEpisode, TSUKIHIME_STORAGE } from './tsukihime.js
 import { aninzbSearch, ANINZB_FILES } from './aninzb.js';
 import { thesubtitledbFile, thesubtitledbSearch, withoutKeyMarks } from './thesubtitledb.js';
 import { runningNumbers } from './anime-numbering.js';
-import { napisy24Search, NAPISY24_HEADERS } from './napisy24.js';
+import { napisy24Search, NAPISY24_HEADERS, withoutStyleCodes } from './napisy24.js';
 import { siteNumbering, withoutClash, type SiteNumbering } from './site-seasons.js';
 import { convertSubtitle, MAX_ASS_INPUT_BYTES } from './shift/formats.js';
 import { isAssContent } from './shift/timestamps.js';
@@ -445,7 +445,7 @@ export class ProviderHub {
   // Napisy24.pl: Polish films and episodes, keyless.
   if(imdb && asked.includes('pl') && sourceAllowed('napisy24')) jobs.push(['Napisy24',async()=>{
    const list=await this.library.list('napisy24',[type,imdb,season,episode],()=>napisy24Search(this.fetchImpl,type,imdb,season,episode,asked));
-   return list.map(s=>this.ticket(c,'napisy24',s.id,s.language,s.release,()=>this.text(s.url,NAPISY24_HEADERS,{...ep,language:s.language}),id));
+   return list.map(s=>this.ticket(c,'napisy24',s.id,s.language,s.release,async()=>withoutStyleCodes(await this.text(s.url,NAPISY24_HEADERS,{...ep,language:s.language})),id));
   }]);
   // Language-specific sources with the install's own account or key (keyed-sources.ts).
   if(imdb && c.titloviUsername && c.titloviPassword) jobs.push(['Titlovi.com',async()=>{

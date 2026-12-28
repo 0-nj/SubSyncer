@@ -58,7 +58,7 @@ function shortName(base: string): string {
  * long as it asks. While it rests, or fails, an older list is used. The idea of a shared result cache comes from Stremio
  * Community Subtitles (MIT, skoruppa/stremio-community-subtitles).
  */
-const LIST_FRESH_MS=6*3600_000,LIST_EMPTY_MS=30*60_000,LIST_KEEP_MS=3*86400_000,MAX_REMEMBERED=4000;
+const LIST_FRESH_MS=6*3600_000,LIST_EMPTY_MS=30*60_000,LIST_KEEP_MS=3*86400_000,MAX_REMEMBERED=6000;
 const REST_MS=2*60_000,REST_MAX_MS=60*60_000;
 /** Compressed: a list is up to 500 rows, and thousands of them are kept. */
 const remembered=new Map<string,{at:number;rows:number;body:Buffer}>();
@@ -78,6 +78,8 @@ function remember(key:string,subtitles:RawSubtitle[]):void{
   remembered.delete(key);remembered.set(key,{at:Date.now(),rows:subtitles.length,body:gzipSync(JSON.stringify(subtitles))});
   while(remembered.size>MAX_REMEMBERED)remembered.delete(remembered.keys().next().value!);
 }
+/** The title's latest list: the same bytes under a second name. */
+function shareEntry(key:string,title:string):void{const entry=remembered.get(key);if(entry){remembered.delete(title);remembered.set(title,entry);}}
 /** Seconds or a date; undefined when the addon does not say. */
 function retryAfterMs(value:string|null|undefined):number|undefined{
   if(!value)return;const seconds=Number(value),ms=Number.isFinite(seconds)?seconds*1000:Date.parse(value)-Date.now();
@@ -90,10 +92,12 @@ async function fetchOne(base:string,path:string,timeoutMs:number):Promise<{ base
   const key=base===INCLUDED_OPENSUBTITLES?rememberKey(path):undefined;
   const fresh=key?recall(key,rows=>rows?LIST_FRESH_MS:LIST_EMPTY_MS):undefined;
   if(fresh)return {base,subtitles:fresh};
-  const older=()=>key?recall(key,rows=>rows?LIST_KEEP_MS:0):undefined;
+  // this file's own older list, else the latest one of the same title
+  const title=key?'title:'+key.split('/').slice(0,2).join('/'):undefined;
+  const older=()=>key?recall(key,rows=>rows?LIST_KEEP_MS:0)??recall(title!,rows=>rows?LIST_KEEP_MS:0):undefined;
   if((rests.get(base)?.until??0)>Date.now()){const subtitles=older();return subtitles?{base,subtitles}:{base,error:'HTTP 429'};}
   const answer=await requestOne(base,path,timeoutMs);
-  if(answer.subtitles){rests.delete(base);if(key)remember(key,answer.subtitles);return answer;}
+  if(answer.subtitles){rests.delete(base);if(key){remember(key,answer.subtitles);if(answer.subtitles.length)shareEntry(key,title!);}return answer;}
   if(answer.error==='HTTP 429'){
     const strikes=rests.get(base)?.strikes??0,until=Date.now()+Math.min(REST_MAX_MS,Math.max(REST_MS*2**Math.min(strikes,4),answer.retryAfterMs??0));
     // requests already under way when the first refusal came count as one
