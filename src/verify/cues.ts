@@ -118,7 +118,7 @@ interface Pair { candidate: number; reference: number }
 interface Hypothesis extends Alignment { pairs: Pair[]; error: number }
 
 function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
+  const sorted = Float64Array.from(values).sort();
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }

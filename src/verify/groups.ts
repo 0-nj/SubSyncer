@@ -95,7 +95,6 @@ const SHAPES = [[1, 1], [1, 2], [2, 1], [1, 3], [3, 1]] as const;
 const BAND = 16;
 const SKIP_COST = 1.5;
 interface Match { i: number; j: number; a: number; b: number; previous?: Match }
-interface State { cost: number; matched: number; groups: number; matchCost: number; j: number; segments: number[]; path?: Match }
 
 /** Validate where the unmatched dialogue occurs, in both directions. */
 function distributedMatches(target: CueInterval[], reference: CueInterval[], path: Match | undefined) {
@@ -144,15 +143,20 @@ function distributedMatches(target: CueInterval[], reference: CueInterval[], pat
   return { referenceCoverage, windowsChecked, consistent: consistent && windowsChecked >= 6 };
 }
 
-function group(cues: CueInterval[], start: number, count: number): CueInterval | null {
-  if (start + count > cues.length) return null;
-  let end = cues[start]!.end;
-  for (let i = start + 1; i < start + count; i++) {
-    // Joining separated dialogue would conceal a missing scene.
-    if (cues[i]!.start - end > 1) return null;
-    end = Math.max(end, cues[i]!.end);
-  }
-  return { start: cues[start]!.start, end };
+/** How a cell of the matching grid was reached: a cue left out on either side, or a SHAPES entry. */
+const SKIP_TARGET = 1, SKIP_REFERENCE = 2, FIRST_SHAPE = 3;
+/** Ends of the groups of 1, 2 and 3 cues that start at each cue; NaN when there is no such group. */
+function groupEnds(cues: CueInterval[]): Float64Array[] {
+  return [1, 2, 3].map(count => Float64Array.from(cues, (_, start) => {
+    if (start + count > cues.length) return NaN;
+    let end = cues[start]!.end;
+    for (let i = start + 1; i < start + count; i++) {
+      // Joining separated dialogue would conceal a missing scene.
+      if (cues[i]!.start - end > 1) return NaN;
+      end = Math.max(end, cues[i]!.end);
+    }
+    return end;
+  }));
 }
 
 /** Bounded ordered matching of 1:1, 1:2, 2:1, 1:3 and 3:1 cue groups; validates the affine correction only. */
@@ -171,42 +175,67 @@ export function matchCueGroups(target: CueInterval[], reference: CueInterval[], 
   const segmentOf = (i: number) => span > 0 ? Math.min(2, Math.floor((mapped[i]!.start - first) / span * 3)) : 0;
   const totals = [0, 0, 0];
   mapped.forEach((_, i) => totals[segmentOf(i)]!++);
-  const rows = Array.from({ length: target.length + 1 }, () => new Map<number, State>());
-  const initial: State = { cost: 0, matched: 0, groups: 0, matchCost: 0, j: 0, segments: [0, 0, 0] };
-  rows[0]!.set(0, initial);
-  function offer(i: number, j: number, state: State): void {
-    if (i > target.length || j > reference.length || Math.abs(j - centers[i]!) > BAND) return;
-    const old = rows[i]!.get(j);
-    if (!old || state.cost < old.cost) rows[i]!.set(j, state);
-  }
+  // The grid as flat arrays: a map and an object per step took 0.5-1.4 s for one subtitle against one track, and a player
+  // that opened 15 rows of a many-track video held the whole server for up to 22 s (prod 2026-12-26..28).
+  const count = target.length, width = 2 * BAND + 1;
+  const costs = new Float64Array((count + 1) * width).fill(Infinity), steps = new Uint8Array((count + 1) * width);
+  const offer = (i: number, j: number, cost: number, step: number): void => {
+    if (i > count || j > reference.length) return;
+    const column = j - centers[i]! + BAND;
+    if (column < 0 || column >= width) return;
+    const cell = i * width + column;
+    if (cost < costs[cell]!) { costs[cell] = cost; steps[cell] = step; }
+  };
   // Allow leading reference-only cues, but do not allocate an unbounded grid.
-  for (let j = 1; j <= Math.min(reference.length, centers[0]! + BAND); j++) {
-    rows[0]!.set(j, { ...initial, cost: j * SKIP_COST, j });
-  }
-  let terminal: State | null = null;
-  for (let i = 0; i <= target.length; i++) {
+  for (let j = 0; j <= Math.min(reference.length, centers[0]! + BAND); j++) offer(0, j, j * SKIP_COST, SKIP_REFERENCE);
+  const targetEnds = groupEnds(mapped), referenceEnds = groupEnds(reference);
+  let terminalAt = -1, terminalCost = Infinity;
+  for (let i = 0; i <= count; i++) {
     const low = Math.max(0, centers[i]! - BAND), high = Math.min(reference.length, centers[i]! + BAND);
     for (let j = low; j <= high; j++) {
-      const state = rows[i]!.get(j);
-      if (!state) continue;
-      if (i === target.length && (!terminal || state.cost + (reference.length - j) * SKIP_COST < terminal.cost + (reference.length - terminal.j) * SKIP_COST)) terminal = state;
-      offer(i + 1, j, { ...state, cost: state.cost + SKIP_COST, j });
-      offer(i, j + 1, { ...state, cost: state.cost + SKIP_COST, j: j + 1 });
-      for (const [a, b] of SHAPES) {
-        const left = group(mapped, i, a), right = group(reference, j, b);
-        if (!left || !right) continue;
-        const startError = Math.abs(left.start - right.start), endError = Math.abs(left.end - right.end);
-        if (startError > 0.75 || endError > 0.75) continue;
-        const cost = (startError + endError) / 1.5 + (a + b - 2) * 0.05;
-        const segments = [...state.segments];
-        for (let k = i; k < i + a; k++) segments[segmentOf(k)]!++;
-        offer(i + a, j + b, { cost: state.cost + cost, matched: state.matched + a, groups: state.groups + 1,
-          matchCost: state.matchCost + cost, j: j + b, segments,
-          ...(embeddedReference ? { path: { i, j, a, b, previous: state.path } } : {}) });
+      const cost = costs[i * width + j - centers[i]! + BAND]!;
+      if (cost === Infinity) continue;
+      if (i === count && cost + (reference.length - j) * SKIP_COST < terminalCost) { terminalAt = j; terminalCost = cost + (reference.length - j) * SKIP_COST; }
+      const skipped = cost + SKIP_COST;
+      if (i < count) {
+        const column = j - centers[i + 1]! + BAND, cell = (i + 1) * width + column;
+        if (column >= 0 && column < width && skipped < costs[cell]!) { costs[cell] = skipped; steps[cell] = SKIP_TARGET; }
+      }
+      if (j < high) {
+        const cell = i * width + j + 1 - centers[i]! + BAND;
+        if (skipped < costs[cell]!) { costs[cell] = skipped; steps[cell] = SKIP_REFERENCE; }
+      }
+      if (i === count || j === reference.length) continue;
+      // Every shape starts at the same two cues: too far apart, none of them fits.
+      const startError = Math.abs(mapped[i]!.start - reference[j]!.start);
+      if (startError > 0.75) continue;
+      for (let shape = 0; shape < SHAPES.length; shape++) {
+        const [a, b] = SHAPES[shape]!;
+        // NaN when the group runs past the end or would join separated dialogue.
+        const endError = Math.abs(targetEnds[a - 1]![i]! - referenceEnds[b - 1]![j]!);
+        if (!(endError <= 0.75)) continue;
+        offer(i + a, j + b, cost + ((startError + endError) / 1.5 + (a + b - 2) * 0.05), FIRST_SHAPE + shape);
       }
     }
-    // Only the current row and the next three rows can receive transitions.
-    rows[i]!.clear();
+  }
+  let terminal: { matched: number; groups: number; matchCost: number; segments: number[]; path?: Match } | null = null;
+  if (terminalAt >= 0) {
+    const found: Array<[number, number, number, number]> = [];
+    // The first row holds only skipped reference cues, counted from the start even below the band.
+    for (let i = count, j = terminalAt; i > 0;) {
+      const step = steps[i * width + j - centers[i]! + BAND]!;
+      if (step === SKIP_TARGET) i--;
+      else if (step === SKIP_REFERENCE) j--;
+      else { const [a, b] = SHAPES[step - FIRST_SHAPE]!; i -= a; j -= b; found.push([i, j, a, b]); }
+    }
+    terminal = { matched: 0, groups: found.length, matchCost: 0, segments: [0, 0, 0] };
+    for (const [i, j, a, b] of found.reverse()) {
+      const startError = Math.abs(mapped[i]!.start - reference[j]!.start), endError = Math.abs(targetEnds[a - 1]![i]! - referenceEnds[b - 1]![j]!);
+      terminal.matched += a;
+      terminal.matchCost += (startError + endError) / 1.5 + (a + b - 2) * 0.05;
+      for (let k = i; k < i + a; k++) terminal.segments[segmentOf(k)]!++;
+      if (embeddedReference) terminal.path = { i, j, a, b, previous: terminal.path };
+    }
   }
   const onsetFallback = () => embeddedReference ? validateEmbeddedOnsets(mapped, reference, alignment) : undefined;
   if (!terminal) return { coverage: 0, averageCost: Infinity, consistent: false, ...onsetFallback() };

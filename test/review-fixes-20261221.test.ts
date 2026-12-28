@@ -1,10 +1,9 @@
-// Fixes from the 2026-12-21 log review: Hebrew letters in Arabic AI subtitles, silent failures, TVsubtitles, no-source jobs.
+// Fixes from the 2026-12-21 log review: Hebrew letters in Arabic AI subtitles, silent failures, no-source jobs.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { arabicLettersOnly, arabicProblems, strayLetters } from '../src/ai/arabic-qa.js';
 import { translateBatch } from '../src/ai/provider.js';
 import { isSourceBusy, markSourceBusy } from '../src/ai/source-timing.js';
 import { SharedSyncLibrary } from '../src/shared-sync.js';
-import { _resetTvsubtitlesTls, tvsubtitlesTried } from '../src/tvsubtitles.js';
 import type { AICue } from '../src/ai/subtitles.js';
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -65,34 +64,6 @@ describe('asking again for lines with letters of another alphabet', () => {
     const stuck = await run('كل شيء בסדר', 'كل شيء בסדר', 'كل شيء בסדר');
     expect(stuck.asked).toHaveLength(3);
     expect(stuck.out).toHaveLength(2);
-  });
-});
-
-describe('TVsubtitles, slow and often unreachable', () => {
-  beforeEach(() => _resetTvsubtitlesTls());
-  const reset = () => Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
-  it('tries a dropped connection once more, but not a refusal', async () => {
-    const dropped = vi.fn().mockRejectedValueOnce(reset()).mockResolvedValue('page');
-    expect(await tvsubtitlesTried(dropped)).toBe('page');
-    expect(dropped).toHaveBeenCalledTimes(2);
-    const refused = vi.fn().mockRejectedValue(Error('HTTP 404'));
-    await expect(tvsubtitlesTried(refused)).rejects.toThrow('404');
-    expect(refused).toHaveBeenCalledOnce();
-  });
-  it('rests after four network failures in a row, then asks again', async () => {
-    vi.useFakeTimers();const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const down = vi.fn(async () => { throw new DOMException('timed out', 'TimeoutError'); });
-    for (let i = 0; i < 4; i++) await expect(tvsubtitlesTried(down)).rejects.toThrow('timed out');
-    expect(warn.mock.calls.join()).toMatch(/tvsubtitles_resting/);
-    await expect(tvsubtitlesTried(down)).rejects.toThrow(/resting/);
-    expect(down).toHaveBeenCalledTimes(4);
-    vi.advanceTimersByTime(3 * 60_000 + 1);
-    expect(await tvsubtitlesTried(async () => 'back')).toBe('back');
-  });
-  it('does not rest for errors that are not the network', async () => {
-    const missing = vi.fn(async () => { throw Error('HTTP 404'); });
-    for (let i = 0; i < 6; i++) await expect(tvsubtitlesTried(missing)).rejects.toThrow('404');
-    expect(missing).toHaveBeenCalledTimes(6);
   });
 });
 

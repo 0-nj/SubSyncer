@@ -126,37 +126,3 @@ ${ARABIC.map((t, i) => `Dialogue: 0,0:0${1 + i}:00.00,0:0${1 + i}:02.00,Default,
     expect(libraryBody(srt)).toBe(srt);
   });
 });
-
-describe('TVsubtitles pages', () => {
-  it('asks the slow site for a season page once and keeps it for the next episode', async () => {
-    const { tvsubtitlesSearch, _resetTvsubtitlesPages } = await import('../src/tvsubtitles.js');
-    _resetTvsubtitlesPages();
-    const asked: string[] = [];
-    const rows = '<tr><td>1x01</td><td><a href="subtitle-11.html"><img src="images/flags/ar.gif"></a></td></tr><tr><td>1x02</td><td><a href="subtitle-12.html"><img src="images/flags/ar.gif"></a></td></tr>';
-    const fetcher = (async (url: string | URL | Request) => {
-      const u = String(url); asked.push(u.replace(/^https?:\/\/[^/]+/, ''));
-      if (u.includes('cinemeta')) return new Response(JSON.stringify({ meta: { name: 'Slow Show' } }), { headers: { 'content-type': 'application/json' } });
-      if (u.endsWith('/search2.php')) return new Response('<a href="/tvshow-9.html">Slow Show (2001-2003)</a>');
-      if (u.endsWith('/tvshow-9-1.html')) return new Response(rows);
-      return new Response('', { status: 404 });
-    }) as typeof fetch;
-    expect((await tvsubtitlesSearch(fetcher, 'series', 'tt0000009', '1', '1', ['ar'])).map(r => r.id)).toEqual(['11']);
-    expect((await tvsubtitlesSearch(fetcher, 'series', 'tt0000009', '1', '2', ['ar'])).map(r => r.id)).toEqual(['12']);
-    expect(asked.filter(p => p === '/tvshow-9-1.html')).toHaveLength(1);
-  });
-  it('does not keep a page that failed', async () => {
-    const { tvsubtitlesSearch, _resetTvsubtitlesPages } = await import('../src/tvsubtitles.js');
-    _resetTvsubtitlesPages();
-    let fail = true;
-    const fetcher = (async (url: string | URL | Request) => {
-      const u = String(url);
-      if (u.includes('cinemeta')) return new Response(JSON.stringify({ meta: { name: 'Flaky Show' } }), { headers: { 'content-type': 'application/json' } });
-      if (u.endsWith('/search2.php')) return new Response('<a href="/tvshow-8.html">Flaky Show</a>');
-      if (u.endsWith('/tvshow-8-1.html')) { if (fail) throw new Error('ECONNRESET'); return new Response('<tr><td>1x01</td><td><a href="subtitle-5.html"><img src="images/flags/ar.gif"></a></td></tr>'); }
-      return new Response('', { status: 404 });
-    }) as typeof fetch;
-    await expect(tvsubtitlesSearch(fetcher, 'series', 'tt0000008', '1', '1', ['ar'])).rejects.toThrow();
-    fail = false;
-    expect((await tvsubtitlesSearch(fetcher, 'series', 'tt0000008', '1', '1', ['ar'])).map(r => r.id)).toEqual(['5']);
-  });
-});

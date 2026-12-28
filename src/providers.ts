@@ -22,7 +22,6 @@ import { hiddenAsAi, providerSaysAi } from './provider-ai.js';
 import { validateSources, type SourceValidation } from './source-validation.js';
 import { SubtitleCatSource, SUBTITLECAT_HEADERS } from './subtitlecat.js';
 import { gestdownSearch } from './gestdown.js';
-import { tvsubtitlesSearch, tvsubtitlesTried, tvsubtitlesZipUrl, TVSUBTITLES_HEADERS, TVSUBTITLES_TIMEOUT_MS } from './tvsubtitles.js';
 import { moviesubtitlesSearch, MOVIESUBTITLES_HEADERS } from './moviesubtitles.js';
 import { subtitulamosSearch } from './subtitulamos.js';
 import { altyazidbSearch, altyazidbDownload } from './altyazidb.js';
@@ -32,7 +31,8 @@ import { tsukihimeSearch, anidbEpisode, TSUKIHIME_STORAGE } from './tsukihime.js
 import { aninzbSearch, ANINZB_FILES } from './aninzb.js';
 import { thesubtitledbFile, thesubtitledbSearch, withoutKeyMarks } from './thesubtitledb.js';
 import { runningNumbers } from './anime-numbering.js';
-import { convertSubtitle } from './shift/formats.js';
+import { convertSubtitle, MAX_ASS_INPUT_BYTES } from './shift/formats.js';
+import { isAssContent } from './shift/timestamps.js';
 import { yifyEnabled, yifySearch, YIFY_HEADERS, sourceAllowed, onlySources, disabledSources } from './yify.js';
 import { WorkLimiter, workLimit } from './work-limit.js';
 import { readFileSync } from 'node:fs';
@@ -42,7 +42,7 @@ import { SearchLibrary } from './search-library.js';
 import { parseTimeline } from './verify/cues.js';
 import {xzUncompressedSize} from './xz-size.js';
 /** Largest decompressed AnimeTosho track accepted (ASS tracks with styling run larger than the 2 MB SRT cap). */
-const MAX_XZ_SUBTITLE_BYTES=8_000_000;
+const MAX_XZ_SUBTITLE_BYTES=MAX_ASS_INPUT_BYTES;
 const OS='https://api.opensubtitles.com/api/v1';
 const SS='https://api.subsource.net/api/v1';
 /** Archive target plus a lazy lookup of the absolute episode, tried only when the pack has no SxxEyy match. */
@@ -107,7 +107,7 @@ export function searchRestMs(error:unknown,ownKey:boolean,strikes:number,now=Dat
  if(ownKey&&(error.status===401||error.status===403))return KEY_REFUSED_REST_MS;
  return 0;
 }
-const LATE_SOURCES=new Set(['AnimeTosho','AltyaziDB','TsukiHime','TVsubtitles']);
+const LATE_SOURCES=new Set(['AnimeTosho','AltyaziDB','TsukiHime']);
 type SearchPart={name:string;subtitles:RawSubtitle[];error:string|null;latencyMs:number};
 type SearchState=SearchBatch<SearchPart>;
 export class ProviderHub {
@@ -241,13 +241,13 @@ export class ProviderHub {
   await r.arrayBuffer().catch(()=>{});await new Promise(done=>setTimeout(done,1000));
   return this.fetchImpl(url,{...init,signal:AbortSignal.timeout(timeoutMs)});
  }
- private async text(url:string,headers:Record<string,string>={}, archive: ArchiveOptions = {},timeoutMs?:number):Promise<string> {
-  return this.bodyText(await this.fetchRetry(url,{headers},timeoutMs),archive);
+ private async text(url:string,headers:Record<string,string>={}, archive: ArchiveOptions = {},timeoutMs?:number,maxBytes=10_000_000):Promise<string> {
+  return this.bodyText(await this.fetchRetry(url,{headers,...(maxBytes>10_000_000?{maxBytes}:{})} as RequestInit,timeoutMs),archive,maxBytes);
  }
- private async bodyText(r:Response,archive:ArchiveOptions):Promise<string> {
+ private async bodyText(r:Response,archive:ArchiveOptions,maxBytes=10_000_000):Promise<string> {
   if(!r.ok) throw await providerError(r);
   // readBoundedBody already refuses anything over the limit.
-  const b=new Uint8Array(await readBoundedBody(r,10_000_000));
+  const b=new Uint8Array(await readBoundedBody(r,maxBytes));
   if(isArchive(b)) return extractFromPack(b,archive);
   return decodeSubtitle(Buffer.from(b),archive.language).text;
  }
@@ -261,8 +261,8 @@ export class ProviderHub {
   const r=await this.fetchImpl(url,{headers:{'User-Agent':'SubSyncer'},signal:AbortSignal.timeout(15000)});if(!r.ok) throw await providerError(r);
   const {xz}=await import('@napi-rs/lzma');
   // 2 MB of xz can expand ~6500:1; check the size the file declares before allocating any output.
-  const packed=new Uint8Array(await readBoundedBody(r,2_000_000)),size=xzUncompressedSize(packed);
-  if(size===undefined||size>MAX_XZ_SUBTITLE_BYTES)throw Error('AnimeTosho subtitle is too large or damaged');
+  const packed=new Uint8Array(await readBoundedBody(r,4_000_000)),size=xzUncompressedSize(packed);
+  if(size===undefined||size>MAX_XZ_SUBTITLE_BYTES)throw Error('AnimeTosho subtitle is too large or damaged'+(size===undefined?'':' ('+Math.ceil(size/1e6)+' MB)'));
   const text=decodeSubtitle(Buffer.from(await xz.decompress(packed)),language).text;
   return convertSubtitle(text).content;
  }
@@ -295,6 +295,8 @@ export class ProviderHub {
    if(cooldown)this.cooldowns.delete(t.account);
    return t.load();
   }).then(async body=>{
+   // A typeset ASS file is mostly styling: over 2 MB it is served as its dialogue only, like AnimeTosho's tracks.
+   if(Buffer.byteLength(body)>2000000&&isAssContent(body))body=convertSubtitle(body).content;
    const bytes=Buffer.byteLength(body);if(bytes>2000000) throw Error('Subtitle too large');
    if(parseTimeline(body).length>=5){await this.disk.set(t.key,body);this.rememberDownload(token,t.key);}
    if(this.tickets.get(token)===t) {
@@ -401,7 +403,7 @@ export class ProviderHub {
    const list=await communitySearch(this.fetchImpl,type,id,asked[0]??'ar',extras);
    return list.flatMap(s=>!s.id||s.id==='undefined'?[]:[aiMarked(this.ticket(c,'community',s.id,s.language,s.release,()=>this.text(s.url,{}, {language:s.language}),id),s.ai===true)]);
   }]);
-  // Free sources without keys (no daily search cap): Addic7ed through Gestdown and TVsubtitles for TV episodes,
+  // Free sources without keys (no daily search cap): Addic7ed through Gestdown for TV episodes,
   // AnimeTosho for the subtitle tracks of anime releases.
   // Absolutely numbered anime packs ("Show - 19.srt" for S2E7): looked up only when a pack has no SxxEyy match.
   const absolute=imdb&&season&&episode&&Number(season)>1?()=>beforeDeadline(absoluteEpisodeFor(imdb,Number(season),Number(episode)),Date.now()+3000,()=>undefined):undefined;
@@ -414,10 +416,6 @@ export class ProviderHub {
   if(imdb && type==='series' && season && episode) jobs.push(['Gestdown',async()=>{
    const list=await this.library.list('gestdown',[type,imdb,season,episode,asked],()=>gestdownSearch(this.fetchImpl,type,imdb,season,episode,asked));
    return list.map(s=>this.ticket(c,'gestdown',s.id,s.language,s.release,()=>this.text(s.url,{'User-Agent':'SubSyncer'},{language:s.language}),id));
-  }]);
-  if(imdb && type==='series' && season && episode) jobs.push(['TVsubtitles',async()=>{
-   const list=await this.library.list('tvsubtitles',[type,imdb,season,episode,asked],()=>tvsubtitlesSearch(this.fetchImpl,type,imdb,season,episode,asked));
-   return list.map(s=>this.ticket(c,'tvsubtitles',s.id,s.language,s.release,async()=>{const zip=await tvsubtitlesZipUrl(this.fetchImpl,s.id);return tvsubtitlesTried(()=>this.text(zip,TVSUBTITLES_HEADERS,{...ep,language:s.language},TVSUBTITLES_TIMEOUT_MS));},id));
   }]);
   // Keyless sites added 2026-12-02 (from USS's source list): Moviesubtitles.org (films, many languages incl. Arabic and
   // Brazilian Portuguese), Subtitulamos.tv (series: English, Spanish, French, Catalan, Galician), AltyaziDB (Turkish, English).
@@ -509,7 +507,7 @@ export class ProviderHub {
    const r=await this.sharedAnswer(shareKey,4*3600_000,async()=>{this.searchBudget.reserve('subdl',c.subdlApiKey!);return this.json('https://api.subdl.com/api/v1/subtitles?'+q);});
    return rows(r.subtitles).slice(0,100).flatMap(s=>{
     const match=/\/subtitle\/([\w-]+)\.zip/.exec(s.url??'');if(!match) return [];
-    return [hiMarked(aiMarked(this.ticket(c,'subdl',match[1]!,s.language??s.lang??'en',s.release_name??s.name??'',()=>this.text('https://dl.subdl.com/subtitle/'+match[1]+'.zip?api_key='+encodeURIComponent(c.subdlApiKey!),{}, {season:season?Number(season):undefined,episode:episode?Number(episode):undefined,language:s.language??s.lang,...(absolute?{absolute}:{})}),id),providerSaysAi(s)),s.hi===true||s.hearing_impaired===true)];
+    return [hiMarked(aiMarked(this.ticket(c,'subdl',match[1]!,s.language??s.lang??'en',s.release_name??s.name??'',()=>this.text('https://dl.subdl.com/subtitle/'+match[1]+'.zip?api_key='+encodeURIComponent(c.subdlApiKey!),{}, {season:season?Number(season):undefined,episode:episode?Number(episode):undefined,language:s.language??s.lang,...(absolute?{absolute}:{})},undefined,ARCHIVE_BYTES),id),providerSaysAi(s)),s.hi===true||s.hearing_impaired===true)];
    });
   }]);
   if(c.subsourceApiKey && imdb) jobs.push(['SubSource',async()=>{
@@ -550,7 +548,7 @@ export class ProviderHub {
    const r=await res.json();
    return rows(r).filter(s=>s.ai!==true&&s.source!=='ai'&&!/(?:yify|yts)/i.test(String(s.source??''))).slice(0,200).flatMap(s=>typeof s.url!=='string'?[]:[hiMarked(aiMarked(this.ticket(c,'wyzie-'+(s.source??'all'),s.id===undefined||s.id===null||String(s.id)==='undefined'?s.url:String(s.id),s.language??'en',s.release??s.fileName??'',()=>this.text(s.url,{}, {language:s.language}),id),providerSaysAi(s)),s.isHearingImpaired===true||s.hearingImpaired===true)]);
   }]);
-  const sourceKeys:Record<string,string>={Gestdown:'gestdown',TVsubtitles:'tvsubtitles','Moviesubtitles.org':'moviesubtitles',Subtitulamos:'subtitulamos',AltyaziDB:'altyazidb','Titlovi.com':'titlovi','Subs.ro':'subsro',Jimaku:'jimaku','AltyaziDB API':'altyazidb-api',AnimeTosho:'animetosho',TsukiHime:'tsukihime',aninzb:'aninzb',TheSubtitleDB:'thesubtitledb','Subtitle Cat':'subtitlecat','Stremio Community Subtitles':'community',OpenSubtitles:'opensubtitles',SubDL:'subdl',SubSource:'subsource',Wyzie:'wyzie-byok',YIFY:'yify'};
+  const sourceKeys:Record<string,string>={Gestdown:'gestdown','Moviesubtitles.org':'moviesubtitles',Subtitulamos:'subtitulamos',AltyaziDB:'altyazidb','Titlovi.com':'titlovi','Subs.ro':'subsro',Jimaku:'jimaku','AltyaziDB API':'altyazidb-api',AnimeTosho:'animetosho',TsukiHime:'tsukihime',aninzb:'aninzb',TheSubtitleDB:'thesubtitledb','Subtitle Cat':'subtitlecat','Stremio Community Subtitles':'community',OpenSubtitles:'opensubtitles',SubDL:'subdl',SubSource:'subsource',Wyzie:'wyzie-byok',YIFY:'yify'};
   if(onlySources()||disabledSources())jobs.splice(0,jobs.length,...jobs.filter(([name])=>sourceAllowed(sourceKeys[name]??name)));
   const timeoutMs=searchTimeoutMs(c.searchDeadlineMs);
   const identity=createHash('sha256').update(JSON.stringify([type,id,asked,extras,c.subdlApiKey,c.subsourceApiKey,c.wyzieApiKey,c.opensubtitlesApiKey,c.opensubtitlesUsername,c.opensubtitlesPassword,c.titloviUsername,c.titloviPassword,c.subsroApiKey,c.jimakuApiKey,c.altyazidbApiKey,c.communityToken,c.subtitlecat,c.publicUrl,yifyEnabled(),process.env.ONLY_SOURCES??'',timeoutMs,!!c.playbackDeadlineAt,!!c.testingLimitBypass,
@@ -591,7 +589,6 @@ export class ProviderHub {
   }
   // Stremio receives a single response; late background rows cannot update its picker.
   // Plenty of rows already in: stop waiting for the slow sources (after SearchBatch's short grace).
-  // TVsubtitles joined them on 2026-12-21: 8-17 s for one page, p90 12 s.
   // Slow sources that rarely add a row (prod 2026-12-08: AnimeTosho p90 8 s on anime with rows 8% of the time, AltyaziDB
   // over 3 s in 1,168 searches with rows 6%) are not waited for once every other source has answered with something:
   // they finish in the background and the next request (same search, kept 5 minutes) has their rows.

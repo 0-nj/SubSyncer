@@ -23,7 +23,11 @@ export class NoSubtitleInArchive extends Error {
 
 /** A pack that has subtitles, but none for the requested episode. Permanent for that upload and episode. */
 export class EpisodeNotInArchive extends Error {
-  constructor() { super('Episode not found in subtitle archive'); this.name = 'EpisodeNotInArchive'; }
+  /** A few of the pack's file names, so the log shows whether the episode was missing or only named oddly. */
+  constructor(names: string[] = []) {
+    super('Episode not found in subtitle archive' + (names.length ? ` (${names.length} files: ${names.slice(0, 3).map(n => baseName(n).slice(0, 60)).join(' | ')})` : ''));
+    this.name = 'EpisodeNotInArchive';
+  }
 }
 
 /** An archive format we cannot open (7z). Permanent for that upload. */
@@ -33,6 +37,9 @@ export class UnsupportedArchive extends Error {
 
 /** Largest subtitle we will decompress/serve (a real one is tens of KB). */
 const MAX_SUB_BYTES = 2_000_000;
+/** An ASS/SSA file may be larger: styling takes most of it, and it is cut to its dialogue when served. */
+const MAX_ASS_BYTES = 8_000_000;
+const maxEntry = (name: string) => /\.(ass|ssa)$/i.test(name) ? MAX_ASS_BYTES : MAX_SUB_BYTES;
 /** Largest archive opened from inside another one. */
 const MAX_INNER_ARCHIVE = 10_000_000;
 const SUBTITLE = /\.(srt|ass|ssa|vtt)$/i;
@@ -54,7 +61,7 @@ function admit(name: string, size: number, budget: Budget, depth: number): boole
   const inner = depth === 0 && INNER.test(name);
   if (SUBTITLE.test(name)) budget.named = true;
   else if (!inner) return false;
-  if (size > (inner ? MAX_INNER_ARCHIVE : MAX_SUB_BYTES) || budget.total + size > 16_000_000 || budget.count >= 400) return false;
+  if (size > (inner ? MAX_INNER_ARCHIVE : maxEntry(name)) || budget.total + size > 32_000_000 || budget.count >= 400) return false;
   budget.total += size; budget.count++; return true;
 }
 
@@ -164,7 +171,7 @@ async function rarFiles(rar: Uint8Array, budget: Budget, depth: number): Promise
   // The unpacked length is checked too, not only the header's unpSize that admit() saw.
   for (const file of files) if (file.extraction) {
     const name = file.fileHeader.name, inner = depth === 0 && INNER.test(name);
-    if (file.extraction.length > (inner ? MAX_INNER_ARCHIVE : MAX_SUB_BYTES) || file.extraction.length > file.fileHeader.unpSize) throw new Error('Subtitle in archive is larger than declared');
+    if (file.extraction.length > (inner ? MAX_INNER_ARCHIVE : maxEntry(name)) || file.extraction.length > file.fileHeader.unpSize) throw new Error('Subtitle in archive is larger than declared');
     out[name] = file.extraction;
   }
   return out;
@@ -209,7 +216,8 @@ function varyingNumber(bases: string[], e: number, s: number, names: string[]): 
 /** macOS resource forks (`__MACOSX/`, `._name.srt`) are not subtitles. */
 const JUNK = /(?:^|\/)(?:__MACOSX\/|\._)/;
 
-const baseName = (n: string) => n.replace(/\\/g, '/').split('/').at(-1)!;
+/** The file's own name, with Arabic digits as Latin ones ("الحلقة ٠٥"). */
+const baseName = (n: string) => n.replace(/\\/g, '/').split('/').at(-1)!.replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x660));
 
 /** The pack entry for episode `e` of season `s`: SxxEyy (also inside a multi-episode SxxEyyEzz), then looser
  *  episode markers in names that do not state another season. */
@@ -221,7 +229,30 @@ function findEpisode(names: string[], e: number, s: number, seasonMarkers = true
     ?? loose.find(n => new RegExp('(?:^|[ ._-])(?:e|ep)[ ._-]*0*' + e + '(?![0-9])', 'i').test(baseName(n)))
     ?? loose.find(n => new RegExp('\\s-\\s*0*' + e + '(?:v\\d)?(?![0-9])').test(baseName(n)))
     ?? loose.find(n => new RegExp('(?:episode|الحلق[ةه]|حلق[ةه])[ ._-]*0*' + e + '(?![0-9])', 'i').test(baseName(n)))
-    ?? (loose.length > 1 ? varyingNumber(loose.map(baseName), e, s, loose) : undefined);
+    ?? (loose.length > 1 ? varyingNumber(loose.map(baseName), e, s, loose) : undefined)
+    ?? (seasonMarkers ? inRange(loose, e, s) : undefined)
+    ?? edgeNumber(loose, e);
+}
+
+/** A file of two or three episodes together: "S01E07-08", "S01E07-E09". */
+function inRange(names: string[], e: number, s: number): string | undefined {
+  const hits = names.filter(n => {
+    const m = /s0*(\d{1,2})[ ._-]*e0*(\d{1,3})\s*-\s*e?0*(\d{1,3})(?![0-9])/i.exec(baseName(n));
+    return m && Number(m[1]) === s && Number(m[2]) <= e && e <= Number(m[3]) && Number(m[3]) - Number(m[2]) <= 2;
+  });
+  return hits.length === 1 ? hits[0] : undefined;
+}
+
+/** Every file opens (or closes) with its own number and nothing else tells them apart ("05 - Ozymandias 2.srt"). */
+function edgeNumber(names: string[], e: number): string | undefined {
+  if (names.length < 3) return undefined;
+  for (const edge of [/^[\s[(]*0*(\d{1,3})(?=[\s._)\]-])/, /[\s._([-]0*(\d{1,3})[\s)\]]*$/]) {
+    const numbers = names.map(n => edge.exec(baseName(n).replace(/\.[a-z]{2,4}$/i, ''))?.[1]);
+    if (numbers.some(n => n === undefined) || new Set(numbers).size !== names.length) continue;
+    const at = numbers.findIndex(n => Number(n) === e);
+    if (at >= 0) return names[at];
+  }
+  return undefined;
 }
 
 /** The files of the language: those named for it, else all. */
@@ -298,14 +329,17 @@ export function joinDiscs(parts: string[]): string | undefined {
 export function pickSubtitle(files: Files, opts: ArchiveTarget = {}): string {
   const names = Object.keys(files).filter(n => !JUNK.test(n.replace(/\\/g, '/'))).sort();
   if (!names.length) throw new NoSubtitleInArchive();
+  // A very large ASS file (typesetting) is used only when the archive has nothing else for the request.
+  const usual = names.filter(n => files[n]!.length <= MAX_SUB_BYTES);
   let name: string | undefined;
   if (opts.episode !== undefined && names.length > 1) {
     const e = opts.episode, s = opts.season ?? 1, abs = opts.absoluteEpisode;
-    name = findEpisode(names, e, s)
-      ?? (abs !== undefined && abs !== e ? findEpisode(names, abs, s, false) : undefined);
-    if (!name) throw new EpisodeNotInArchive();
+    const find = (list: string[]) => findEpisode(list, e, s)
+      ?? (abs !== undefined && abs !== e ? findEpisode(list, abs, s, false) : undefined);
+    name = (usual.length && usual.length < names.length ? find(usual) : undefined) ?? find(names);
+    if (!name) throw new EpisodeNotInArchive(names);
   } else {
-    const pool = languagePool(names, opts.language);
+    const pool = languagePool(usual.length ? usual : names, opts.language);
     name = pickFile(files, pool);
     // A film split over discs (CD1 + CD2): the discs joined, unless one whole file is about as large as them together.
     const discs = opts.episode === undefined ? discSet(pool) : undefined;

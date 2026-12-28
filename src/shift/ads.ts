@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { isAssContent } from './timestamps.js';
 import { adMemory, isSoundOrRecap, normaliseLine } from './ad-memory.js';
 import { aiMarkerLine } from './ai-markers.js';
+import {kept} from '../kept.js';
 
 /** First words after "by" / "ترجمة" that make a sentence, not a name ("Synced by tomorrow", "Ripped by a bear",
  *  "Subtitles by default", "ترجمة هذه الرسالة صعبة"). Text after plainText() (no diacritics, أإآ → ا). */
@@ -594,7 +595,10 @@ const EDGE_CREDIT_LINES = [
 function foreignNames(plain:string):boolean {
   return plain.length<=80&&!/[.?!؟…¿¡]\s*$|^[-–—]/.test(plain)&&plain.split(/\s*(?:[,/&|]|\s-\s)\s*/).every(part=>part.length>0&&part.split(/\s+/).length<=3);
 }
-function explicitCreditLine(plain:string):boolean {
+const anywhereCreditLine=kept(plain=>CREDIT_ANYWHERE_LINES.some(pattern=>pattern.test(plain)));
+const siteRule=kept(plain=>WYZIE_AD_PATTERNS.some(pattern=>pattern.test(plain))?'wyzie':SITE_AD_LINES.some(pattern=>pattern.test(plain))?'site_ad':'');
+const explicitCreditLine=kept(isExplicitCreditLine);
+function isExplicitCreditLine(plain:string):boolean {
   if(plain.length>300)return false;
   // Official cards quote the whole line ("تمت الترجمة بواسطة كابتيفيت ارابيا"); trailing decoration goes too.
   // Right-to-left files can open with » and close with « as well.
@@ -685,7 +689,8 @@ function decodeEntities(text: string): string {
 }
 /** The second byte of a UTF-8 "é" read as cp1252/cp1250/cp1256 ("Ã©", "Ă©", "أ©"). "louis_cypher©" is a real sign. */
 const MOJIBAKE_COPYRIGHT=/(?<=[ÃĂأ])©/gu;
-function plainText(text: string): string {
+const plainText = kept(makePlainText);
+function makePlainText(text: string): string {
   // An ASS line break left in an SRT line ("{\c}\N{\c&HC48338&}@wahab_94") hid the handle from every rule: one at the
   // start of a line is dropped (later ones stay, some rules read them).
   return decodeEntities(text.replace(/\{[^{}]*\}/g, '').replace(/<[^<>]+>/g, ' ').replace(/^(?:[ \t]*\\[Nn])+/gm, ''))
@@ -867,6 +872,9 @@ const SCORE_COLOUR=/<font[^<>]*color/i;
 const NAME=String.raw`[\p{L}\p{N}_.'’-]+(?: [\p{L}\p{N}_.'’-]+){0,2}`;
 const SCORE_NAMES=new RegExp(String.raw`^(?:[\p{L} ]{2,30}[:：]\s*)?${NAME}(?:\s*(?:\|{1,2}|\/\/)\s*${NAME})+$|^[\p{L} ]{2,30}[:：]\s*${NAME}(?:\s*[,&]\s*${NAME}){2,}$`,'u');
 const SCRIPTS:Array<[string,RegExp]>=[['arabic',/\p{Script=Arabic}/gu],['latin',/\p{Script=Latin}/gu],['cyrillic',/\p{Script=Cyrillic}/gu],['greek',/\p{Script=Greek}/gu],['hebrew',/\p{Script=Hebrew}/gu],['han',/\p{Script=Han}/gu],['hangul',/\p{Script=Hangul}/gu],['thai',/\p{Script=Thai}/gu],['kana',/[\p{Script=Hiragana}\p{Script=Katakana}]/gu]];
+const lineScripts=kept(scriptCounts);
+const scoreLink=kept(plain=>SCORE_LINK.test(plain));
+const scoreNames=kept(plain=>SCORE_NAMES.test(plain));
 function scriptCounts(text:string):Map<string,number> {const m=new Map<string,number>();for(const [name,re] of SCRIPTS){const n=text.match(re)?.length??0;if(n)m.set(name,n);}return m;}
 /** The file's own alphabet when one clearly dominates (70% of its letters). */
 function mainScript(text:string):string|undefined {
@@ -884,7 +892,7 @@ const LATIN_SPEECH_IN=/\b(?:i|i'm|i'll|you|you're|we|we're|they|he|she|it's|don'
  *  between words or one everyday word ("ما زلت منقلب على ظهري", "خلامع، انا بغاية اللمعانس", "باشه": learned from one
  *  song or show and removed at the edges of other files, prod 2026-12-20). */
 function learnedSpeech(plain:string):boolean {
-  if(SCORE_LINK.test(plain)||/[@#©|_\d]/.test(plain)||CREDIT_HINT.test(plain)||TEAM_WORD.test(plain))return false;
+  if(scoreLink(plain)||/[@#©|_\d]/.test(plain)||CREDIT_HINT.test(plain)||TEAM_WORD.test(plain))return false;
   return SPEECH_WORD.test(plain)||ARABIC_STOP_IN.test(plain)||LATIN_SPEECH_IN.test(plain)||/\p{L}[،,]\s*\p{L}/u.test(plain);
 }
 export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:string[];learned:boolean} {
@@ -898,17 +906,17 @@ export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:stri
   if(decision==='block')return {score:SCORE_REMOVE,reasons:['blocked'],learned:false};
   // A sound or song caption with no credit word or sign in it is never scored away ("[Just Got Lucky playing]",
   // "♪ Dexter 8x07 ♪" at the edge of an Arabic file: edge, alphabet and colour added up, prod 2026-12-18).
-  if(soundTag(line)&&!SCORE_LINK.test(plain)&&!/[@#©|]/.test(plain))return {score:0,reasons:['sound'],learned:false};
+  if(soundTag(line)&&!scoreLink(plain)&&!/[@#©|]/.test(plain))return {score:0,reasons:['sound'],learned:false};
   const add=(n:number,why:string)=>{score+=n;reasons.push(why);};
   const words=plain.split(/\s+/).length,spoken=words>=3&&/[.!?؟…]\s*["'”»]?\s*$/.test(plain)&&!/^[\s\S]*[|]{2}/.test(plain);
   // "Yeah, it's x@hotmail.com." and "Our website: x.com." are said; an address in a sentence is a weaker sign.
   // ...and so is one inside a sentence of four words or more (Netflix's "للمساعدة … زوروا FINDAHELPLINE.COM").
   const otherWords=plain.split(/\s+/).filter(w=>!/[.@©]|^www|^https?:/i.test(w)&&/\p{L}{2}/u.test(w)).length;
-  if(SCORE_LINK.test(plain))add(spoken||otherWords>=4||/\.\s*$/.test(plain)?1:2,'link');
+  if(scoreLink(plain))add(spoken||otherWords>=4||/\.\s*$/.test(plain)?1:2,'link');
   // A short sentence with no sign in it is speech, however often it repeats ("Terima kasih.", ".תודה", "ووו!",
   // "Now!"; prod 2026-12-05: learned or flagged once by an AI translator, then removed at the edges of every file).
   // Right-to-left lines can carry their full stop at the start.
-  const bareSpeech=words<=6&&/^[-–—\s]*[.!?؟…]|[.!?؟…]\s*["'”»]?\s*$/.test(plain)&&!SCORE_LINK.test(plain)&&!/[@#©|\d]/.test(plain)&&!CREDIT_HINT.test(plain);
+  const bareSpeech=words<=6&&/^[-–—\s]*[.!?؟…]|[.!?؟…]\s*["'”»]?\s*$/.test(plain)&&!scoreLink(plain)&&!/[@#©|\d]/.test(plain)&&!CREDIT_HINT.test(plain);
   const learned=!bareSpeech&&!learnedSpeech(plain)&&adMemory().learned(line);if(learned)add(2,'learned');
   // An AI translator answered this line as an ad before: as strong as learned, still needs one more sign alone.
   if(!bareSpeech&&adMemory().aiFlagged(line))add(2,'ai');
@@ -916,8 +924,8 @@ export function adScore(line:string,ctx:ScoreContext):{score:number;reasons:stri
   // Lyrics are coloured too ("The sunshine in"): a colour counts on a name or handle, not on lowercase words.
   const colourCard=SCORE_COLOUR.test(line)&&words<=4&&!/[.,?!؟،…:：]/.test(plain.replace(/[:：]\s*$/,''))&&(words===1||/[@#©_\d]/.test(plain)||!/(?:^|\s)\p{Ll}{3,}(?:\s|$)/u.test(plain));
   if(SCORE_DECORATION.test(line.replace(/\{[^{}]*\}|<[^<>]+>/g,''))||colourCard)add(1,'style');
-  if(SCORE_NAMES.test(plain))add(1,'names');
-  if(ctx.script){const counts=scriptCounts(plain),total=[...counts.values()].reduce((a,b)=>a+b,0);
+  if(scoreNames(plain))add(1,'names');
+  if(ctx.script){const counts=lineScripts(plain),total=[...counts.values()].reduce((a,b)=>a+b,0);
     if(total>=4&&(counts.get(ctx.script)??0)/total<0.2)add(1,'script');}
   if(/^[-–—]/.test(plain))add(-2,'dash');
   // Mid-file, a line seen in other files written in another alphabet is on-screen text as often as a credit
@@ -1026,8 +1034,8 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
         foreignHeading=FOREIGN_LABEL.test(plain.replace(/^[-–—:：.،؛!\s=*×~"“«»]+/,'').replace(/[\s"”»«=~*-]+$/,''));
         dropped++;headingDropped=!WORK_HEADING.test(plain)&&/(?:[:：]|بواسطة|من\s+قبل|\bby)\s*[=*~-]*$/i.test(plain);return false;
       }
-      if(credits&&CREDIT_ANYWHERE_LINES.some(pattern=>pattern.test(plain))){log(line,'anywhere');anywhereCredit=true;dropped++;return false;}
-      const rule=WYZIE_AD_PATTERNS.some(pattern=>pattern.test(plain))?'wyzie':SITE_AD_LINES.some(pattern=>pattern.test(plain))?'site_ad':nearEdge&&looksLikeAd(line)?'ad':'';
+      if(credits&&anywhereCreditLine(plain)){log(line,'anywhere');anywhereCredit=true;dropped++;return false;}
+      const rule=siteRule(plain)||(nearEdge&&looksLikeAd(line)?'ad':'');
       if(rule){log(line,rule);dropped++;}
       return !rule;
     });
@@ -1116,7 +1124,7 @@ export function stripAds(content: string, options: { removeCredits?: boolean; pa
       const plain=plainText(line);if(!plain)continue;
       learnAll.push(line);
       // What a credit or ad could be: short lines in the credit windows, and lines that carry a sign anywhere.
-      if(creditEdge&&plain.split(/\s+/).length<=10||SCORE_LINK.test(plain)||SCORE_NAMES.test(plain))learnCandidates.push(line);
+      if(creditEdge&&plain.split(/\s+/).length<=10||scoreLink(plain)||scoreNames(plain))learnCandidates.push(line);
     }
     if(credits){
       const next:string[]=[],card=lines.length<b.text.split('\n').length;

@@ -9,7 +9,7 @@ import { buildLabel, buildRowLabel } from '../src/label/label.js';
 import type { Candidate } from '../src/types.js';
 import { zipSync, strToU8 } from 'fflate';
 // These tests watch one provider's requests through a mock fetch; the keyless sources would add their own.
-beforeEach(()=>vi.stubEnv('DISABLED_SOURCES','gestdown,tvsubtitles,animetosho,tsukihime,aninzb,thesubtitledb,moviesubtitles,subtitulamos,altyazidb'));
+beforeEach(()=>vi.stubEnv('DISABLED_SOURCES','gestdown,animetosho,tsukihime,aninzb,thesubtitledb,moviesubtitles,subtitulamos,altyazidb'));
 afterEach(()=>vi.unstubAllEnvs());
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });

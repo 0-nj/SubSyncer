@@ -1,7 +1,7 @@
 import { canonicalLanguage } from './languages.js';
 import type { PublicSubtitle } from './public-sources.js';
 import { cinemetaMeta } from './cinemeta.js';
-import { nameSimilarity } from './tvsubtitles.js';
+import { nameSimilarity } from './name-similarity.js';
 // Subtitulamos.tv: TV series in English and Spanish (Spain and Latin America), plus some French, Catalan and Galician.
 // Keyless and open source (github.com/subtitulamos/subtitulamos). /search/query?q= gives show ids; /shows/N opens its latest
 // episode, whose season and episode pickers link to the others; each episode lists versions per language with a

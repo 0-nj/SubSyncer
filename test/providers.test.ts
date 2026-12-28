@@ -4,7 +4,7 @@ import { loadConfig } from '../src/config.js';
 import { applyUserConfig,validateUserConfig } from '../src/user-config.js';
 import { zipSync,strToU8 } from 'fflate';
 // These tests watch one provider's requests through a mock fetch; the keyless sources would add their own.
-beforeEach(()=>vi.stubEnv('DISABLED_SOURCES','gestdown,tvsubtitles,animetosho,tsukihime,aninzb,thesubtitledb,moviesubtitles,subtitulamos,altyazidb'));
+beforeEach(()=>vi.stubEnv('DISABLED_SOURCES','gestdown,animetosho,tsukihime,aninzb,thesubtitledb,moviesubtitles,subtitulamos,altyazidb'));
 afterEach(()=>vi.unstubAllEnvs());
 const srt='1\n00:00:01,000 --> 00:00:03,000\nمرحبا\n';
 // Adapter unit tests isolate a single provider; personal-install defaults are tested separately.

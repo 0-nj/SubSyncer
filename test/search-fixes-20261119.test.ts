@@ -143,7 +143,7 @@ describe('1.6 archive episode picking', () => {
 });
 
 describe('provider adapters', () => {
-  beforeEach(() => vi.stubEnv('DISABLED_SOURCES', 'gestdown,tvsubtitles,animetosho,tsukihime,aninzb,thesubtitledb,moviesubtitles,subtitulamos,altyazidb'));
+  beforeEach(() => vi.stubEnv('DISABLED_SOURCES', 'gestdown,animetosho,tsukihime,aninzb,thesubtitledb,moviesubtitles,subtitulamos,altyazidb'));
   afterEach(() => vi.unstubAllEnvs());
   const config = (r: Record<string, unknown>) => ({ ...loadConfig({ PUBLIC_MODE: 'true', PUBLIC_URL: 'https://subs.example', LANG_PREF: 'ar' }), ...r });
 

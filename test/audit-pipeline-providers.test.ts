@@ -4,7 +4,7 @@ import { loadConfig } from '../src/config.js';
 import { extractSrt, toRawSubtitles } from '../src/upstream/subdl.js';
 import { zipSync, strToU8 } from 'fflate';
 // These tests watch one provider's requests through a mock fetch; the keyless sources would add their own.
-beforeEach(()=>vi.stubEnv('DISABLED_SOURCES','gestdown,tvsubtitles,animetosho,tsukihime,aninzb,thesubtitledb,moviesubtitles,subtitulamos,altyazidb'));
+beforeEach(()=>vi.stubEnv('DISABLED_SOURCES','gestdown,animetosho,tsukihime,aninzb,thesubtitledb,moviesubtitles,subtitulamos,altyazidb'));
 afterEach(()=>vi.unstubAllEnvs());
 
 const config = (r: Record<string, unknown>) => ({ ...loadConfig({ PUBLIC_MODE: 'true', PUBLIC_URL: 'https://subs.example', LANG_PREF: 'ar' }), ...r });

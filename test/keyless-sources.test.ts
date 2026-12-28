@@ -1,33 +1,11 @@
 import { afterEach,describe,it,expect,vi } from 'vitest';
 import { ProviderHub } from '../src/providers.js';
 import { loadConfig } from '../src/config.js';
-import { episodeLinks, nameSimilarity, tvsubtitlesSearch, tvsubtitlesZipUrl } from '../src/tvsubtitles.js';
 import { gestdownSearch } from '../src/gestdown.js';
 import { anidbTarget, animetoshoSearch } from '../src/animetosho.js';
 import { episodeRange, fileEpisode, runningNumber, runningNumbers } from '../src/anime-numbering.js';
 function json(x:unknown){return new Response(JSON.stringify(x),{headers:{'content-type':'application/json'}});}
 const meta=(name:string,tvdb?:number)=>json({meta:{name,...(tvdb?{tvdb_id:tvdb}:{})}});
-const row=`<tr><td>1x01</td><td><a href="episode-203.html"><b>Pilot</b></a></td><td>13</td><td><nobr><a href="episode-203-en.html"><img src="images/flags/en.gif" width="18" height="12" alt="en" border=0></a>&nbsp;<a href="subtitle-14819.html"><img src="images/flags/ar.gif" width="18" height="12" alt="ar" border=0></a>&nbsp;<a href="subtitle-9.html"><img src="images/flags/gr.gif" alt="gr"></a></nobr></td></tr><tr><td>1x02</td><td><a href="subtitle-15000.html"><img src="images/flags/ar.gif"></a></td></tr>`;
-describe('TVsubtitles',()=>{
- it('reads one episode row and resolves the download page script',async()=>{
-  expect(episodeLinks(row,1,1)).toEqual([{href:'episode-203-en.html',flag:'en'},{href:'subtitle-14819.html',flag:'ar'},{href:'subtitle-9.html',flag:'gr'}]);
-  expect(nameSimilarity('Prison Break','Prison Break')).toBe(1);expect(nameSimilarity('Prison Break','Breaking In')).toBeLessThan(0.5);
-  const fetcher=(async()=>new Response("var s1= 'fil'\nvar s2= 'es/P'\nvar s3= 'ri'\nvar s4= 'son Break_1x01_ar.zip'")) as typeof fetch;
-  expect(await tvsubtitlesZipUrl(fetcher,'14819')).toBe('https://www.tvsubtitles.net/files/Prison%20Break_1x01_ar.zip');
-  await expect(tvsubtitlesZipUrl((async()=>new Response("var s1='../';var s2='x';var s3='y';var s4='.zip'")) as typeof fetch,'1')).rejects.toThrow();
- });
- it('finds the show by name and keeps only the asked languages',async()=>{
-  const fetcher=(async(url:string|URL|Request)=>{const u=String(url);
-   if(u.includes('cinemeta'))return meta('Prison Break',75340);
-   if(u.endsWith('/search2.php'))return new Response('<a href="/tvshow-351.html">Men Behaving Badly (1992-1998)</a><a href="/tvshow-2.html">Prison Break (2005-2017)</a>');
-   if(u.endsWith('/tvshow-2-1.html'))return new Response(row);
-   if(u.endsWith('/episode-203-en.html'))return new Response('<a href="subtitle-11131.html">a</a><a href="subtitle-1165.html">b</a>');
-   return new Response('',{status:404});}) as typeof fetch;
-  const rows=await tvsubtitlesSearch(fetcher,'series','tt0455275','1','1',['ar']);
-  expect(rows).toEqual([{id:'14819',language:'ar',release:'Prison Break S01E01',url:'https://www.tvsubtitles.net/download-14819.html'}]);
-  expect((await tvsubtitlesSearch(fetcher,'series','tt0455275','1','1',['ar','en'])).map(r=>r.id)).toEqual(['11131','1165','14819']);
- });
-});
 describe('Gestdown',()=>{
  it('looks the show up by TVDB id and asks for each language by its English name',async()=>{
   const asked:string[]=[];
@@ -110,7 +88,7 @@ describe('long anime numbering',()=>{
 describe('long anime on the key-based sources',()=>{
  afterEach(()=>vi.unstubAllEnvs());
  it('asks for S1E<running number> instead of the player season and episode',async()=>{
-  vi.stubEnv('DISABLED_SOURCES','gestdown,tvsubtitles,animetosho,tsukihime,aninzb,thesubtitledb,moviesubtitles,subtitulamos,altyazidb');
+  vi.stubEnv('DISABLED_SOURCES','gestdown,animetosho,tsukihime,aninzb,thesubtitledb,moviesubtitles,subtitulamos,altyazidb');
   const asked:string[]=[];
   const sizes={1:8,2:22,3:17,4:13,5:9,6:22};
   const fetcher=(async(url:string|URL|Request)=>{const u=String(url);
@@ -144,21 +122,5 @@ describe('TVDB absolute numbers',()=>{
    expect(await fresh(fetcher,'tt0388627',2,1)).toEqual([4,3]);        // TVDB says 4 (a special counted in between), counting says 3
    expect(tvdbCalls).toContain('episodes/555');
   }finally{globalThis.fetch=realFetch;}
- });
-});
-
-import { tvsubtitlesBase, _resetTvsubtitlesTls } from '../src/tvsubtitles.js';
-describe('TVsubtitles with an expired certificate (2026-11-28)',()=>{
- it('switches to http for a while and keeps working',async()=>{
-  _resetTvsubtitlesTls();const asked:string[]=[];
-  const fetcher=(async(url:string|URL|Request)=>{const u=String(url);asked.push(u);if(u.startsWith('https://www.tvsubtitles.net'))throw Object.assign(new Error('fetch failed'),{cause:{code:'CERT_HAS_EXPIRED'}});return new Response("var s1='files/';var s2='Show';var s3='_1x01_';var s4='ar.zip'");}) as typeof fetch;
-  expect(await tvsubtitlesZipUrl(fetcher,'5')).toBe('http://www.tvsubtitles.net/files/Show_1x01_ar.zip');
-  expect(asked[0]).toMatch(/^https:/);expect(asked[1]).toMatch(/^http:/);expect(tvsubtitlesBase()).toMatch(/^http:/);
-  _resetTvsubtitlesTls();expect(tvsubtitlesBase()).toMatch(/^https:/);
- });
- it('another network error is not a certificate problem: no http',async()=>{
-  _resetTvsubtitlesTls();
-  const fetcher=(async()=>{throw new Error('ECONNRESET');}) as typeof fetch;
-  await expect(tvsubtitlesZipUrl(fetcher,'5')).rejects.toThrow();expect(tvsubtitlesBase()).toMatch(/^https:/);
  });
 });

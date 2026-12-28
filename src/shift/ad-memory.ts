@@ -12,6 +12,7 @@
 import {createHash} from 'node:crypto';
 import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {kept} from '../kept.js';
 
 /** Distinct titles a line must appear in before it counts as learned. */
 export const MIN_TITLES=5;
@@ -37,7 +38,8 @@ export interface AdShareBatch {ai:Array<{text:string;count:number}>;learned:Arra
 
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex').slice(0,12);
 /** A line as it is compared: no tags, no bidi marks or diacritics, lower case, digits kept. */
-export function normaliseLine(line:string):string {
+export const normaliseLine=kept(makeNormalLine);
+function makeNormalLine(line:string):string {
   return line.replace(/\{[^{}]*\}|<[^<>]+>/g,'').replace(/[؜​-‏‪-‮⁠⁦-⁩﻿]/g,'')
     .replace(/[ً-ٰٟـ]/g,'').replace(/[أإآ]/g,'ا').replace(/\s+/g,' ').trim().toLowerCase();
 }

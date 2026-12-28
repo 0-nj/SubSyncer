@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
+import {breathe} from './breathe.js';
 import {readdirSync} from 'node:fs';
 import type {Config} from './config.js';
 import type {RequestExtras} from './types.js';
@@ -225,7 +226,7 @@ export class SelectionRecheck {
    const english=this.external?.peek(row.owner,prepared.extras,row.type,row.mediaId,reference??undefined)??external;
    if(config.verify&&(reference||english)){
     let needsMore=false;
-    const check=(file:SelectionAlternative):SelectionResult=>({...checkFile(file),shareable:file.shareable===true});
+    const check=async(file:SelectionAlternative):Promise<SelectionResult>=>{await breathe('pick_timing');return {...checkFile(file),shareable:file.shareable===true};};
     const checkFile=(file:SelectionAlternative):SelectionResult=>{
     const clean=rewriteSubtitle(file.original,{url:originalUrl,offset:0,rate:1,flags:row.fallback.flags});
     const inspected=inspectContent(Buffer.from(clean));
@@ -249,7 +250,7 @@ export class SelectionRecheck {
     const corrected=config.autoShift&&safe&&(verification.withinSecond!==true||verification.shiftImproves===true)&&isShiftSafeToApply(shift,verification.agreement,{...shift,agreement:verification.agreement??0,runnerUp:verification.runnerUp,differentCut:verification.differentCut,groupConsistent:verification.groupConsistent,maxMovement:verification.maxMovement})||(!!config.autoShift&&safe&&verification.shiftVerified===true);
     return {body:corrected?rewriteSubtitle(file.original,{...shift,url:originalUrl,flags:row.fallback.flags}):clean,timingStatus:safe?(corrected?'corrected':'confirmed'):partialTiming(verification)?'partial':verification.differentCut?'mismatch':'unconfirmed',agreement:safe?verification.agreement:undefined,offset:corrected?shift.offset:0,rate:corrected?shift.rate:1,cached:!!cached,filename:file.filename,referenceSource:referenceSource==='embedded'||referenceSource==='hash'||referenceSource==='release'?referenceSource:'none',...(corrected?{moved:verification.maxMovement??Math.abs(shift.offset)}:{})};
     };
-    result={...check(selected),attempts:1,fallbackUsed:false};
+    result={...await check(selected),attempts:1,fallbackUsed:false};
     const synced=(r:SelectionResult)=>r.timingStatus==='confirmed'||r.timingStatus==='corrected';
     const track=reference&&!reference.speech?[...reference.timeline].sort((a,b)=>a-b):undefined;
     const closeness=(r:SelectionResult)=>track?nearShare(inspectContent(Buffer.from(r.body)).timeline,track):r.agreement??0;
@@ -260,7 +261,7 @@ export class SelectionRecheck {
      for(const alternative of row.alternatives??[]){
       if(Date.now()>=selectionDeadline)break;
       if(canonicalLanguage(alternative.language)!==canonicalLanguage(row.language))continue;
-      const next=check(alternative);result.attempts=(result.attempts??1)+1;
+      const next=await check(alternative);result.attempts=(result.attempts??1)+1;
       if(!synced(next))continue;
       const near=closeness(next);
       if(near>=own+CLOSER&&near>(best?.closeness??0))best={result:next,closeness:near};
@@ -274,7 +275,7 @@ export class SelectionRecheck {
      for(const alternative of row.alternatives??[]){
       if(Date.now()>=selectionDeadline)break;
       if(canonicalLanguage(alternative.language)!==canonicalLanguage(row.language))continue;
-      const next=check(alternative);result.attempts=(result.attempts??1)+1;
+      const next=await check(alternative);result.attempts=(result.attempts??1)+1;
       if(next.timingStatus==='confirmed'||next.timingStatus==='corrected'){
        result={...next,attempts:result.attempts,fallbackUsed:true};break;
       }
@@ -284,6 +285,7 @@ export class SelectionRecheck {
     // (another release of the same text, for another cut or frame rate), and served when that puts it on the synced one.
     if(result.fallbackUsed===true&&result.closer!==true&&!held&&synced(result)&&Date.now()<selectionDeadline){
      const clean=rewriteSubtitle(selected.original,{url:originalUrl,offset:0,rate:1,flags:row.fallback.flags});
+     await breathe('pick_words');
      const plan=planByWords(clean,result.body),body=plan?retimeSubtitle(clean,plan):null;
      if(plan&&body){
       result={...result,body,timingStatus:plan.segments.every(s=>Math.abs(s.delta)<.05)&&(plan.rate??1)===1?'confirmed':'corrected',shareable:false,filename:selected.filename,fallbackUsed:false,wordTimed:true,offset:0,rate:1,moved:Math.max(...plan.segments.map(s=>Math.abs(s.delta)))};

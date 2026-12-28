@@ -1,5 +1,6 @@
 import {readBoundedBody,BodyLimitError} from '../bounded-body.js';
 import { remoteFetch } from '../public-fetch.js';
+import { breathe } from '../breathe.js';
 /** Candidate download and inspection. Many links are dead; host-specific refusals (e.g. 403 from AWS) count as unverified, not dropped. */
 import type { Verification } from '../types.js';
 import { align, parseTimeline, sameTimingFit, type AlignOptions, type Timeline } from './cues.js';
@@ -55,7 +56,7 @@ export async function fetchAndInspect(
 
   try {
     const local=await options.readLocal?.(url,timeoutMs);
-    if(local!==undefined){if(Buffer.byteLength(local)>options.maxBytes)return {verification:{ok:false,status:null,error:'BodyLimitError'},timeline:[],blocked:false};return inspectContent(Buffer.from(local),options);}
+    if(local!==undefined){if(Buffer.byteLength(local)>options.maxBytes)return {verification:{ok:false,status:null,error:'BodyLimitError'},timeline:[],blocked:false};await breathe('file_check');return inspectContent(Buffer.from(local),options);}
     const res = await remoteFetch(url, {
       signal: controller.signal,
       redirect: 'follow',
@@ -74,6 +75,7 @@ export async function fetchAndInspect(
     }
 
     const buf = await readBoundedBody(res,options.maxBytes);
+    await breathe('file_check');
     const inspected = inspectContent(Buffer.from(buf), options, res.status);
     if (inspected.verification.failureCode === 'wrong_language' && options.languageHint) rememberWrongLanguage(url, options.languageHint);
     return inspected;
@@ -204,8 +206,9 @@ export function withAlignment(
   let groups = matchCueGroups(cues, referenceCues, a, sharedVideo);
   if (groups) {
     // Only near-complete, low-cost interval matches may pick between equal onset offsets; never override a different-cut result.
-    const tested = [a, ...(a.alternatives ?? [])].map(h => ({
-      hypothesis: h, groups: matchCueGroups(cues, referenceCues, { ...a, ...h }, sharedVideo),
+    const tested = [a, ...(a.alternatives ?? [])].map((h, index) => ({
+      // The first is the alignment just matched.
+      hypothesis: h, groups: index === 0 ? groups : matchCueGroups(cues, referenceCues, { ...a, ...h }, sharedVideo),
     }));
     const strong = tested.filter(t => t.groups?.consistent && t.groups.coverage >= 0.98 && t.groups.averageCost <= 0.15);
     const winner = strong.sort((x, y) => y.groups!.coverage - x.groups!.coverage || x.groups!.averageCost - y.groups!.averageCost)[0];

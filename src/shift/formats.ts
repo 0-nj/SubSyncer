@@ -41,7 +41,8 @@ export function normalizeSubtitle(content:string):string{return convertSubtitle(
 /** As normalizeSubtitle, also reporting ASS dialogue lines skipped for malformed timing. */
 /** ASS/SSA input may be larger: styling and sign typesetting take most of it, and the dialogue kept must fit 2 MB
  *  (prod 2026-12-22/23: 15 TsukiHime/AniNZB anime tracks refused at 2 MB). */
-const MAX_ASS_INPUT_BYTES=8_000_000,MAX_SUBTITLE_BYTES=2_000_000;
+export const MAX_ASS_INPUT_BYTES=16_000_000;
+const MAX_SUBTITLE_BYTES=2_000_000;
 export function convertSubtitle(content:string):{content:string;skipped:number}{
  const bytes=Buffer.byteLength(content);
  if(bytes>MAX_ASS_INPUT_BYTES||(bytes>MAX_SUBTITLE_BYTES&&!isAssContent(content)))throw Error('Subtitle exceeds 2 MB limit');

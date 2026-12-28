@@ -24,7 +24,8 @@ import { isTrustedSubtitleOrigin } from './source-priority.js';
 const shareableRow=(raw:RawSubtitle)=>isTrustedSubtitleOrigin(raw)&&raw.machineTranslated!==true&&raw.sharedAi!==true&&raw.providerAi!==true;
 import type { Candidate, ParsedRelease, RawSubtitle, RequestExtras, SubtitleOrigin } from './types.js';
 import { DEFAULT_FETCH_OPTIONS, fetchAndInspect, inspectContent, withAlignment, type Fetched } from './verify/fetch.js';
-import { align, isTrustworthy, type Timeline } from './verify/cues.js';
+import { align, isTrustworthy, type Alignment, type Timeline } from './verify/cues.js';
+import { breathe } from './breathe.js';
 import { isShiftSafeToApply } from './shift/rewrite.js';
 import { buildShiftPath, isFetchableUrl,rewriteSubtitle, sharedSyncBody } from './shift/route.js';
 import { WorkLimiter, WorkDeadlineError, workLimit } from './work-limit.js';
@@ -88,6 +89,14 @@ export function identityReference(identityTimelines: Timeline[]): Timeline | nul
   return reference.length >= MIN_USABLE_CUES ? reference : null;
 }
 
+/** Two subtitles compared at the same speed; the votes below ask for each pair several times. */
+const compared=new WeakMap<Timeline,WeakMap<Timeline,Alignment>>();
+function sameRate(a:Timeline,b:Timeline):Alignment{
+  let row=compared.get(a);if(!row)compared.set(a,row=new WeakMap());
+  let fit=row.get(b);if(!fit)row.set(b,fit=align(a,b,{rates:[1],maxOffset:30}));
+  return fit;
+}
+
 /** A verified candidate reduced to the two things cut-selection needs. */
 export interface Cut {
   parsed: ParsedRelease;
@@ -109,7 +118,7 @@ export function releaseMatchedReference(cuts: Cut[], target: ParsedRelease): Con
   for (const c of usable) {
     let placed = false;
     for (const cl of clusters) {
-      const a = align(c.timeline, cl[0]!.timeline, { rates: [1], maxOffset: 30 });
+      const a = sameRate(c.timeline, cl[0]!.timeline);
       if (a.agreement >= SAME_CUT_AGREEMENT) {
         cl.push(c);
         placed = true;
@@ -150,7 +159,7 @@ export function consensusTimeline(timelines: Timeline[]): Consensus {
     for (const other of usable) {
       if (other === candidate) continue;
       // Rate 1 and a tight offset on purpose: a stretched alignment would let a bad timeline "agree" with all.
-      const a = align(other, candidate, { rates: [1], maxOffset: 30 });
+      const a = sameRate(other, candidate);
       if (a.agreement >= SAME_CUT_AGREEMENT) agreeing += 1;
     }
     const support = agreeing / (usable.length - 1);
@@ -365,6 +374,7 @@ async function verifyTop(
     }).map(task=>task.then(value=>{completed.push(value);return value;})));
     const batch=config.playbackDeadlineAt?await beforeDeadline(work,deadline,()=>[...completed]):await work;
     for(const f of batch){
+      await breathe('list_cleaning');
       if(f.result.verification.ok && f.result.timeline.length<MIN_USABLE_CUES)f.result.verification={...f.result.verification,ok:false,error:'placeholder or incomplete subtitle'};
       if(f.result.verification.ok && f.result.content){
         let cleaned=cleanupCues(stripAds(f.result.content,{removeCredits:config.removeCredits !== false,...(extras.adLearnId&&!localSubtitles?.has(f.c.raw.url)?{learn:extras.adLearnId}:{})}).content,{removeHearingImpaired:config.removeHearingImpaired,fixUppercase:config.fixUppercase,fixOcr:config.fixOcr}).content;
@@ -393,7 +403,7 @@ async function verifyTop(
     if(deferTiming&&(videoReference||externalReference)&&playbackTimingChecks<3&&playbackTimingTries<6){
       const timingBatch=fetched.slice(-batch.length);
       playbackTimingTries+=timingBatch.length;
-      for(const c of assessTimings(timingBatch,extras,target,videoReference,externalReference,false,config.playbackDeadlineAt?config.playbackDeadlineAt-300:undefined,originalLanguage)){
+      for(const c of await assessTimings(timingBatch,extras,target,videoReference,externalReference,false,config.playbackDeadlineAt?config.playbackDeadlineAt-300:undefined,originalLanguage)){
         assessedTimings.set(c.raw.url,c);
         if(c.verification?.speechNeedsMore!==true)playbackTimingChecks++;
         if(timingReady(c.verification,config.autoShift)&&!isForced(detectForced(c.releaseText,c.verification)))readyLanguages.add(canonicalLanguage(c.raw.lang));
@@ -417,10 +427,10 @@ async function verifyTop(
   // Batches downloaded before a reference arrived were never assessed: assess
   // them now, which also drops failed downloads instead of listing them.
   const late=deferTiming&&(videoReference||externalReference)?fetched.filter(f=>!assessedTimings.has(f.c.raw.url)):[];
-  if(late.length)for(const c of assessTimings(late,extras,target,videoReference,externalReference,false,config.playbackDeadlineAt?config.playbackDeadlineAt-300:undefined,originalLanguage))assessedTimings.set(c.raw.url,c);
+  if(late.length)for(const c of await assessTimings(late,extras,target,videoReference,externalReference,false,config.playbackDeadlineAt?config.playbackDeadlineAt-300:undefined,originalLanguage))assessedTimings.set(c.raw.url,c);
   const checked=deferTiming&&(videoReference||externalReference)
     ?fetched.map(({c,result})=>assessedTimings.get(c.raw.url)??{...c,verification:result.verification,...(!result.verification.ok?{dropped:result.blocked?'download not verified':'unusable download'}:{})})
-    :assessTimings(fetched,extras,target,videoReference,externalReference,!!config.playbackDeadlineAt&&!videoReference&&!externalReference,config.playbackDeadlineAt?config.playbackDeadlineAt-300:undefined,originalLanguage);
+    :await assessTimings(fetched,extras,target,videoReference,externalReference,!!config.playbackDeadlineAt&&!videoReference&&!externalReference,config.playbackDeadlineAt?config.playbackDeadlineAt-300:undefined,originalLanguage);
   return [...checked,...(deadlineHit?keepUnchecked(checked,rest.filter(c=>!attempted.has(c.raw)),config.maxResults):[]),...(deadlineHit?rest.filter(c=>attempted.has(c.raw)):rest)];
 }
 
@@ -493,14 +503,14 @@ export function endsTooEarly(timeline:number[],reference:VideoTimingReference):b
 }
 
 /** Assess only the downloaded candidates; reused by the first-ready scan. */
-function assessTimings(
+async function assessTimings(
   fetched:Array<{c:Candidate;result:Fetched}>,extras:RequestExtras,target:ParsedRelease,
   videoReference?:VideoTimingReference,externalReference?:ExternalTimingReference,
   skipUnanchoredTiming=false,
   /** Playback lists stop exact-video alignment before this time; selection checks finish it. */
   timingDeadlineAt?:number,
   originalLanguage?:string,
-):Candidate[]{
+):Promise<Candidate[]>{
   // Consensus alignment is synchronous and can starve the HTTP deadline timer.
   // A playback request without a verified reference cannot confirm video timing.
   if(skipUnanchoredTiming&&!videoReference&&!externalReference)return fetched.map(({c,result})=>({
@@ -514,6 +524,11 @@ function assessTimings(
   const full=alive.filter(f=>!isForced(detectForced(f.c.releaseText,f.result.verification)));
   const usable=full.length?full:alive;
   const hashAnchor=usable.find(f=>hasHashMatch(f.c.raw,extras));
+  // Every pair is compared here, file by file, so 48 files never hold the server; the votes below then only look up.
+  if(!videoReference&&!hashAnchor)for(const f of usable){
+    await breathe('subtitle_vote');
+    for(const o of usable)if(o!==f&&o.result.timeline.length>=5&&f.result.timeline.length>=5)sameRate(f.result.timeline,o.result.timeline);
+  }
   const identityAnchor=!videoReference&&!hashAnchor?identityReference(usable.filter(f=>f.c.identity).map(f=>f.result.timeline)):null;
   const releaseCut=!videoReference&&!hashAnchor&&!identityAnchor?releaseMatchedReference(usable.map(f=>({parsed:f.c.parsed,timeline:f.result.timeline})),target):null;
   const releaseAnchor=usable.find(f=>
@@ -537,16 +552,17 @@ function assessTimings(
   // Share of the other usable subtitles whose lines start at the same moments (rate 1, within CONSENSUS_MAX_OFFSET).
   const inSync=!videoReference&&!hashAnchor&&usable.length>=3?new Map(usable.map(f=>{
     const others=usable.filter(o=>o.result.timeline!==f.result.timeline);
-    const same=others.filter(o=>{const a=align(f.result.timeline,o.result.timeline,{rates:[1],maxOffset:30});return a.agreement>=SAME_CUT_AGREEMENT&&Math.abs(a.offset)<=CONSENSUS_MAX_OFFSET;}).length;
+    const same=others.filter(o=>{const a=sameRate(f.result.timeline,o.result.timeline);return a.agreement>=SAME_CUT_AGREEMENT&&Math.abs(a.offset)<=CONSENSUS_MAX_OFFSET;}).length;
     return [f.result.timeline,others.length?same/others.length:0] as const;
   })):undefined;
   const verified: Candidate[] = [];
   for (const { c, result } of fetched) {
+    await breathe('list_timing');
     if (result.verification.ok) {
       // A reference cannot confirm its own timing. Compare it to another
       // independently downloaded timeline that agrees with it instead.
       const comparison = result.timeline === reference
-        ? alive.find(f => f.result.timeline !== reference && align(f.result.timeline, reference, { rates: [1], maxOffset: 30 }).agreement >= SAME_CUT_AGREEMENT)?.result.timeline
+        ? alive.find(f => f.result.timeline !== reference && sameRate(f.result.timeline, reference).agreement >= SAME_CUT_AGREEMENT)?.result.timeline
         : reference;
       let verification = videoReference ? withVideoTiming(result.verification,result.timeline,result.cues,videoReference,{deadlineAt:timingDeadlineAt,language:c.raw.lang,originalLanguage}) : anchored && comparison
         ? withAlignment(result.verification, result.timeline, comparison,undefined,false,result.cues,

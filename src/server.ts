@@ -1,3 +1,4 @@
+import { watchBlocking } from './breathe.js';
 import { pathToFileURL } from 'node:url';
 import {readRequestBody,RequestBodyLimitError} from './request-body.js';
 import {buildRevision} from './build-info.js';
@@ -1559,6 +1560,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   server.requestTimeout=30000;
   server.keepAliveTimeout=5000;
   server.maxConnections=512;
+  watchBlocking();
   server.listen(config.port, config.host, () => {
     console.log(`SubSyncer listening on ${config.host}:${config.port}`);
     const ignored=lockedSelfHostSettings();

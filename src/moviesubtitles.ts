@@ -1,7 +1,7 @@
 import { canonicalLanguage } from './languages.js';
 import type { PublicSubtitle } from './public-sources.js';
 import { cinemetaMeta } from './cinemeta.js';
-import { nameSimilarity } from './tvsubtitles.js';
+import { nameSimilarity } from './name-similarity.js';
 // Moviesubtitles.org: films only, keyless. The site has no IMDb ids: a film is found by its title and year (Cinemeta), its
 // page lists every subtitle with a flag per language (ar, br = Brazilian Portuguese, es, en, fr, gr = Greek, ua …), and
 // download-N.html redirects to a zip under /files/. Pages are windows-1252/latin-1 in places: read as bytes.
