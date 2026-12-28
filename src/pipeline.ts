@@ -715,6 +715,8 @@ export interface RequestIdentity {
   episode?: number;
   /** The requested episode counted from the series start, for absolutely numbered anime releases. */
   absoluteEpisode?: number;
+  /** Season and number the subtitle sites file this episode under (site-seasons.ts). */
+  alternate?: {season:number;episode:number};
   episodeTitle?: string;
   /** Keywords naming the requested arc (anime filed across season numbers). */
   arcKeywords?: string[];
@@ -745,6 +747,7 @@ async function rankSubtitles(subs:RawSubtitle[],extras:RequestExtras,config:Conf
     ...(config.langPref.length ? { langPref: config.langPref } : {}),
     ...(identity.episodeTitle !== undefined ? { episodeTitle: identity.episodeTitle } : {}),
     ...(identity.absoluteEpisode !== undefined ? { absoluteEpisode: identity.absoluteEpisode } : {}),
+    ...(identity.alternate ? { alternate: identity.alternate } : {}),
     ...(identity.arcKeywords ? { arcKeywords: identity.arcKeywords } : {}),
     ...(identity.foreignArcKeywords ? { foreignArcKeywords: identity.foreignArcKeywords } : {}),
     ...(identity.otherEpisodeTitles?.length ? { otherEpisodeTitles: identity.otherEpisodeTitles } : {}),

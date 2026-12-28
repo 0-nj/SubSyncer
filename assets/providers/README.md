@@ -21,3 +21,5 @@ These marks identify their respective services and do not imply endorsement.
 
 - `premiumize.png`: Premiumize apple-touch-icon from https://www.premiumize.me/apple-touch-icon.png (2026-12-01), unchanged, for the Premiumize video-timing connection.
 - `titlovi.png` (16 px favicon via Google's favicon service; titlovi.com sits behind a Cloudflare check), `subsro.png` (subs.ro/apple-touch-icon.png), `jimaku.png` (jimaku.cc/static/icons/apple-touch-icon.png), `altyazidb.png` (altyazidb.com/templates/altyazidb_v2/images/favicon.png), 2026-12-02, unchanged, for the language-specific source cards.
+
+Posters of the built-in sources on the Setup page (`assets/landing-posters`): TheSubtitleDB, Gestdown, Moviesubtitles.org, Subtitulamos, AltyaziDB, AnimeTosho, TsukiHime, aninzb and Napisy24 were drawn for SubSyncer on 2026-12-28 after each site's own mark and colours (aninzb uses the site's icon.svg). They identify the sources and do not imply endorsement.

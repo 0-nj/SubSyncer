@@ -55,7 +55,9 @@ const MAX_LANGUAGES=4;
 const TEXT=new Set(['srt','ass','ssa','vtt']);
 /** Its codes where they differ from ours (OpenSubtitles' older two-letter ones). */
 const TO_API:Record<string,string>={'pt-br':'pb','zh-tw':'zt'};
-const FROM_API:Record<string,string>={pb:'pt-br',zt:'zh-tw',sp:'es'};
+const FROM_API:Record<string,string>={pb:'pt-br',zt:'zh-tw',sp:'es',ea:'es'};
+/** Codes asked besides the language's own: Latin American Spanish is filed apart, as `ea`. */
+const ALSO:Record<string,string[]>={es:['ea']};
 type Row=PublicSubtitle&{durationS?:number};
 const lists=new Map<string,{at:number;value:Promise<Row[]>}>();
 /** Rows filed under the wrong title or episode (a 90-minute film among an hour-long episode's uploads, another
@@ -84,9 +86,9 @@ export function thesubtitledbPaths(type:string,id:string,season:string|undefined
 export async function thesubtitledbSearch(fetcher:typeof fetch,type:string,id:string,season:string|undefined,episode:string|undefined,languages:string[],anime?:{aid:number;n:number}|null):Promise<PublicSubtitle[]> {
  const series=type==='series';
  const asked=[...new Set(languages.map(canonicalLanguage))].slice(0,MAX_LANGUAGES);
- const lookups=thesubtitledbPaths(type,id,season,episode,anime).flatMap(p=>asked.map(language=>({...p,language})));
- const results=await Promise.all(lookups.map(({path,anime,language})=>{
-  const code=TO_API[language]??language,key=path+'|'+code;
+ const lookups=thesubtitledbPaths(type,id,season,episode,anime).flatMap(p=>asked.flatMap(language=>[TO_API[language]??language,...(ALSO[language]??[])].map(code=>({...p,language,code}))));
+ const results=await Promise.all(lookups.map(({path,anime,language,code})=>{
+  const key=path+'|'+code;
   const hit=lists.get(key);if(hit&&Date.now()-hit.at<6*3600_000)return hit.value;
   const value=(async()=>{
    const r=await fetcher(THESUBTITLEDB_API+path+'?limit='+PER_LANGUAGE+'&lang='+encodeURIComponent(code)+'&client=subsyncer',{headers:thesubtitledbHeaders(),signal:AbortSignal.timeout(8000)});

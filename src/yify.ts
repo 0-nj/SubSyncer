@@ -6,7 +6,7 @@ export const YIFY_HEADERS={'User-Agent':'Mozilla/5.0 (compatible; SubSyncer/1.2)
 export const yifyEnabled=()=>process.env.YIFY_SOURCE?.trim().toLowerCase()==='true';
 /**
  * Testing switches. ONLY_SOURCES (comma list) turns every other source off; DISABLED_SOURCES turns the
- * named ones off. Names: yify, upstream, subtitlecat, community, gestdown, animetosho, tsukihime, aninzb, thesubtitledb, subdl, subsource, opensubtitles,
+ * named ones off. Names: yify, upstream, subtitlecat, community, gestdown, animetosho, tsukihime, aninzb, thesubtitledb, napisy24, subdl, subsource, opensubtitles,
  * wyzie (built-in regular rows, no Charlie), wyzie-byok, wyzie-ai, ai (install's own), shared.
  */
 const sourceList=(raw:string|undefined)=>{raw=raw?.trim().toLowerCase();return raw?new Set(raw.split(',').map(s=>s.trim()).filter(Boolean)):null;};

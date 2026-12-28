@@ -33,7 +33,7 @@ import { testingConfig } from './testing-limits.js';
 import {AutomaticSyncPublisher} from './automatic-sync.js';
 import {subtitleDisposition} from './subtitle-filename.js';
 import {SharedSyncLibrary,libraryBody} from './shared-sync.js';
-import {landingPosters} from './landing-posters.js';
+import {landingPosters,builtinPosters} from './landing-posters.js';
 import {MediaWorkflow} from './media-workflow.js';
 import {faqPage} from './faq.js';
 import {formatterGuidePage,formatterGuideText} from './formatter-guide.js';
@@ -83,6 +83,8 @@ import { fetchShifted, parseShiftPath, rewriteSubtitle, sharedSyncBody } from '.
 import { buildDualPath, dualLayoutFor, dualSourcePath, mergeDual, parseDualPath, DUAL_SOURCE_LIMIT } from './dual.js';
 import { fetchForRequest } from './upstream/fetch.js';
 import { imdbPathFor } from './upstream/kitsu.js';
+import { remoteFetch } from './public-fetch.js';
+import { siteNumbering, withoutClash, type SiteNumbering } from './site-seasons.js';
 import { ResponseCache } from './response-cache.js';
 import { PlaybackHints } from './video-sync/context.js';
 import { VideoTimingService,hasVideoConnection } from './video-sync/service.js';
@@ -694,7 +696,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
     if (pathname === '/api/landing/posters') {
       return send(res, 200, JSON.stringify({ posters: landingPosters }));
     }
-    if(landingPosters.some(poster=>poster.poster===pathname))return sendAsset(req,res,'landing-posters/'+pathname.split('/').at(-1),'public, max-age=31536000, immutable');
+    if([...landingPosters,...builtinPosters].some(poster=>poster.poster===pathname))return sendAsset(req,res,'landing-posters/'+pathname.split('/').at(-1),'public, max-age=31536000, immutable');
     if(pathname==='/brand/subsyncer-icon.png')return sendAsset(req,res,'branding/subsyncer-icon.png','public, max-age=86400');
     if(pathname==='/brand/owner-avatar'&&ownerAvatarFile){let body:Buffer;try{body=readFileSync(ownerAvatarFile);}catch{return send(res,404,'');}
       res.writeHead(200,{'Content-Type':assetTypes[ownerAvatarFile.split('.').at(-1)!.toLowerCase().replace('jpg','jpeg')]??'application/octet-stream','X-Content-Type-Options':'nosniff','Cache-Control':'public, max-age=86400'});res.end(req.method==='HEAD'?undefined:body);return;}
@@ -1107,7 +1109,15 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
               return {metadata,sources};
             } catch {return null;}
           })();
-          const [merged, direct, shared, builtinWyzie] = await Promise.all([
+          // Anime the subtitle sites cut into other seasons: the addons are asked for the sites' number too.
+          const askedEpisode=parsed.type==='series'?parseSeriesId(directId):null;
+          const siteNumbers:Promise<SiteNumbering>=askedEpisode&&!audioOnly()?beforeDeadline(siteNumbering(remoteFetch,askedEpisode.imdbId,askedEpisode.season,askedEpisode.episode).catch(()=>({})),Date.now()+3000,()=>({})):Promise.resolve({});
+          const alternateRows=siteNumbers.then(async({alternate})=>{
+            if(!alternate||!askedEpisode)return [];
+            const path=`/subtitles/series/${askedEpisode.imdbId}:${alternate.season}:${alternate.episode}.json`;
+            return (await fetchForRequest(playbackConfig.upstreamBases,path,playbackConfig.searchDeadlineMs??20000,null,playbackConfig.playbackDeadlineAt)).subtitles;
+          }).catch(()=>[]);
+          const [merged, direct, shared, builtinWyzie, site, siteRows] = await Promise.all([
             fetchForRequest(playbackConfig.upstreamBases, route.rest, playbackConfig.searchDeadlineMs??20000, resolvedPath, playbackConfig.playbackDeadlineAt),
             // One failing source must not empty the whole list (each guarded call below falls back the same way).
             userConfig ? providers.search({...playbackConfig,queryLangs},parsed.type,directId,parsed.extras).catch((error):ProviderResult=>{console.warn(JSON.stringify({event:'provider_search_failed',error:error instanceof Error?error.name:'error'}));return {subtitles:[],errors:[]};}) : Promise.resolve<ProviderResult>({ subtitles: [], errors: [] }),
@@ -1115,7 +1125,13 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
             useSharedWyzieFallback&&req.method==='GET'
               ?beforeDeadline(wyzieFallback.search(owner,parsed.type,directId,playbackConfig.publicUrl,primaryDeadline,rateSubject(ip)),primaryDeadline,()=>({regular:[],ai:null})).catch(()=>({regular:[],ai:null}))
               :Promise.resolve({regular:[],ai:null}),
+            siteNumbers,
+            alternateRows,
           ]);
+          if(askedEpisode){
+            const known=new Set(merged.subtitles.map(s=>s.url));
+            merged.subtitles=[...withoutClash(merged.subtitles,site,askedEpisode.season,askedEpisode.episode,s=>[s.releaseName,s.fileName,s.title].filter(Boolean).join(' ')),...siteRows.filter(s=>!known.has(s.url))];
+          }
           const searchElapsedMs=Date.now()-started;
           const noSharedSync=()=>({subtitles:[],localSubtitles:new Map<string,string>()});
           const sharedSync=arabicInstall&&sourceAllowed('shared')&&!audioOnly()?await syncLibrary.candidates(playbackConfig,{id:directId,type:parsed.type},parsed.extras).catch(noSharedSync):noSharedSync();
@@ -1197,6 +1213,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
               episode: sid.episode,
               ...(episodeTitle !== undefined ? { episodeTitle } : {}),
               ...(absoluteEpisode !== undefined ? { absoluteEpisode } : {}),
+              ...(site.alternate ? { alternate: site.alternate } : {}),
               ...(otherEpisodeTitles.length ? { otherEpisodeTitles } : {}),
               ...(arc.length > 0 ? { arcKeywords: arc } : {}),
               ...(foreign.length > 0 ? { foreignArcKeywords: foreign } : {}),

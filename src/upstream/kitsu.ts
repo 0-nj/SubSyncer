@@ -1,6 +1,7 @@
 import {readFileSync} from 'node:fs';
 import { cinemetaMeta } from '../cinemeta.js';
 import { TVDBMetadata } from '../tvdb-metadata.js';
+import { flatEpisode } from '../site-seasons.js';
 
 /**
  * Kitsu -> IMDb id resolution. Most subtitle addons index only IMDb ids (Kitsu ids return almost
@@ -170,6 +171,12 @@ export async function tvmazeToImdb(id:string):Promise<string|null>{
 
 /** Preserve type and extras while resolving anime catalog IDs to IMDb. */
 export async function imdbPathFor(path: string): Promise<string | null> {
+  // An anime listed as one long season by the metadata addon: the season and number everything else here goes by.
+  const flat = /^(\/subtitles\/series\/tt\d+)(:|%3A)1(?::|%3A)(\d+)((?:\/.+)?\.json)$/i.exec(path);
+  if (flat) {
+    const place = await flatEpisode(fetch, /tt\d+/.exec(flat[1]!)![0], 1, Number(flat[3]));
+    return place ? `${flat[1]}:${place.season}:${place.episode}${flat[4]}` : null;
+  }
   const m = /^\/subtitles\/([^/]+)\/((?:kitsu|mal|myanimelist|anilist|anidb|tvdb|tvmaze)(?::|%3A)[^/]+?)(\/.+)?\.json$/i.exec(path);
   if (!m) return null;
   let id:string;try{id=decodeURIComponent(m[2]!);}catch{return null;}

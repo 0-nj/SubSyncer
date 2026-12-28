@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import { remoteFetch } from '../public-fetch.js';
 /** Upstream fetching: all upstreams in parallel, merged (OpenSubtitles adds hashes, SubSense breadth). */
 import type { RawSubtitle } from '../types.js';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { imdbPathFor } from './kitsu.js';
 import { isRemovedSubtitleSource } from '../public-sources.js';
 import { INCLUDED_OPENSUBTITLES } from '../included-sources.js';
@@ -51,16 +52,73 @@ function shortName(base: string): string {
   }
 }
 
-async function fetchOne(
+/**
+ * The included OpenSubtitles addon allows a server only so many requests: on 2026-12-26..28 it answered 429 for hours each
+ * evening, and 2,200 lists went without it. So its lists are remembered, and an addon that says 429 is left alone for as
+ * long as it asks. While it rests, or fails, an older list is used. The idea of a shared result cache comes from Stremio
+ * Community Subtitles (MIT, skoruppa/stremio-community-subtitles).
+ */
+const LIST_FRESH_MS=6*3600_000,LIST_EMPTY_MS=30*60_000,LIST_KEEP_MS=3*86400_000,MAX_REMEMBERED=4000;
+const REST_MS=2*60_000,REST_MAX_MS=60*60_000;
+/** Compressed: a list is up to 500 rows, and thousands of them are kept. */
+const remembered=new Map<string,{at:number;rows:number;body:Buffer}>();
+const rests=new Map<string,{until:number;strikes:number}>();
+/** One list per title and file hash. The file name changes nothing in the answer, and would make every viewer's request new. */
+export function rememberKey(path:string):string{
+  const m=/^\/subtitles\/([^/]+)\/([^/]+?)(?:\/(.+))?\.json$/.exec(path);if(!m)return path;
+  const extras=(m[3]??'').split('&').filter(part=>!/^filename=/i.test(part)).sort().join('&');
+  return m[1]+'/'+decodeURIComponentSafe(m[2]!)+'/'+extras;
+}
+function decodeURIComponentSafe(s:string):string{try{return decodeURIComponent(s);}catch{return s;}}
+function recall(key:string,maxAge:(rows:number)=>number):RawSubtitle[]|undefined{
+  const hit=remembered.get(key);if(!hit||Date.now()-hit.at>=maxAge(hit.rows))return;
+  try{return JSON.parse(gunzipSync(hit.body).toString('utf8')) as RawSubtitle[];}catch{remembered.delete(key);return;}
+}
+function remember(key:string,subtitles:RawSubtitle[]):void{
+  remembered.delete(key);remembered.set(key,{at:Date.now(),rows:subtitles.length,body:gzipSync(JSON.stringify(subtitles))});
+  while(remembered.size>MAX_REMEMBERED)remembered.delete(remembered.keys().next().value!);
+}
+/** Seconds or a date; undefined when the addon does not say. */
+function retryAfterMs(value:string|null|undefined):number|undefined{
+  if(!value)return;const seconds=Number(value),ms=Number.isFinite(seconds)?seconds*1000:Date.parse(value)-Date.now();
+  return Number.isFinite(ms)&&ms>0?ms:undefined;
+}
+/** Test hook. */
+export function resetUpstreamMemory():void{remembered.clear();rests.clear();}
+
+async function fetchOne(base:string,path:string,timeoutMs:number):Promise<{ base: string; subtitles?: RawSubtitle[]; error?: string }> {
+  const key=base===INCLUDED_OPENSUBTITLES?rememberKey(path):undefined;
+  const fresh=key?recall(key,rows=>rows?LIST_FRESH_MS:LIST_EMPTY_MS):undefined;
+  if(fresh)return {base,subtitles:fresh};
+  const older=()=>key?recall(key,rows=>rows?LIST_KEEP_MS:0):undefined;
+  if((rests.get(base)?.until??0)>Date.now()){const subtitles=older();return subtitles?{base,subtitles}:{base,error:'HTTP 429'};}
+  const answer=await requestOne(base,path,timeoutMs);
+  if(answer.subtitles){rests.delete(base);if(key)remember(key,answer.subtitles);return answer;}
+  if(answer.error==='HTTP 429'){
+    const strikes=rests.get(base)?.strikes??0,until=Date.now()+Math.min(REST_MAX_MS,Math.max(REST_MS*2**Math.min(strikes,4),answer.retryAfterMs??0));
+    // requests already under way when the first refusal came count as one
+    if((rests.get(base)?.until??0)<=Date.now()){
+      rests.delete(base);rests.set(base,{until,strikes:strikes+1});while(rests.size>1000)rests.delete(rests.keys().next().value!);
+      console.log(JSON.stringify({event:'upstream_rest',host:shortName(base),seconds:Math.round((until-Date.now())/1000)}));
+    }
+  }
+  const subtitles=older();
+  return subtitles?{base,subtitles}:{base,error:answer.error??'error'};
+}
+
+async function requestOne(
   base: string,
   path: string,
   timeoutMs: number,
-): Promise<{ base: string; subtitles?: RawSubtitle[]; error?: string }> {
+): Promise<{ base: string; subtitles?: RawSubtitle[]; error?: string; retryAfterMs?: number }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await remoteFetch(`${base}${path}`, { signal: controller.signal });
-    if (!res.ok) return { base, error: `HTTP ${res.status}` };
+    if (!res.ok) {
+      const wait=res.status===429?retryAfterMs(res.headers?.get('retry-after')):undefined;
+      return { base, error: `HTTP ${res.status}`, ...(wait!==undefined?{retryAfterMs:wait}:{}) };
+    }
     const payload = (await res.json()) as { subtitles?: RawSubtitle[] };
     const subtitles = Array.isArray(payload.subtitles) ? payload.subtitles : [];
     const tag = shortName(base);

@@ -110,6 +110,8 @@ export interface ScoreOptions {
   dropOtherLangs?: boolean;
   /** Episode counted from the series start, for absolutely numbered anime releases. */
   absoluteEpisode?: number;
+  /** Season and number the subtitle sites file this episode under, when they cut the anime differently. */
+  alternate?: {season:number;episode:number};
   /** The title is anime: its arcs are filed under conflicting season numbers, so seasons are not compared. */
   anime?: boolean;
 }
@@ -121,10 +123,13 @@ export const OTHER_EPISODE_PENALTY = 200;
 export const SEASON_MISMATCH_PENALTY = 30;
 
 /** 'match', 'mismatch', or 'unknown' (possibly absolute anime numbering); multi-episode releases match their range. */
-export function episodeMatch(p: Pick<ParsedRelease,'parser'|'season'|'episode'|'episodeEnd'>, target: Pick<ParsedRelease,'season'|'episode'>, absoluteEpisode?: number): 'match'|'mismatch'|'unknown'|undefined {
+export function episodeMatch(p: Pick<ParsedRelease,'parser'|'season'|'episode'|'episodeEnd'>, target: Pick<ParsedRelease,'season'|'episode'>, absoluteEpisode?: number, alternate?: {season:number;episode:number}): 'match'|'mismatch'|'unknown'|undefined {
   if (target.episode === undefined || p.episode === undefined) return undefined;
   const covers = (n: number) => n >= p.episode! && n <= Math.max(p.episode!, p.episodeEnd ?? p.episode!);
   if (covers(target.episode)) return 'match';
+  // Where the subtitle sites file this episode (Black Clover S1E119 is their S3E17), or its running number under season 1.
+  if (alternate && p.season === alternate.season && covers(alternate.episode)) return 'match';
+  if (p.season === 1 && absoluteEpisode !== undefined && absoluteEpisode > target.episode && covers(absoluteEpisode)) return 'match';
   // A fansub "- 29" with no season marker may count from the first season.
   const maybeAbsolute = p.parser === 'anime' && p.season === undefined && p.episode > target.episode && (target.season ?? 1) > 1;
   if (!maybeAbsolute) return 'mismatch';
@@ -195,7 +200,7 @@ export function scoreCandidate(
   }
 
   // Wrong episode is never recoverable, however well everything else matches.
-  const episode = episodeMatch(p, target, options.absoluteEpisode);
+  const episode = episodeMatch(p, target, options.absoluteEpisode, options.alternate);
   if (episode === 'mismatch' && options.dropMismatches) {
     return { score: -1, reasons: ['wrong episode'], dropped: 'wrong episode' };
   }

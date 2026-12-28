@@ -10,7 +10,7 @@ import {reportedAllowance,type ProviderAllowance} from './provider-usage.js';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Config } from './config.js';
 import type { RawSubtitle, RequestExtras } from './types.js';
-import { canonicalLanguage, providerLanguages, subdlLanguage, wyzieLanguage, openSubtitlesLanguage, subsourceLanguage } from './languages.js';
+import { canonicalLanguage, providerLanguages, subdlLanguage, wyzieLanguage, openSubtitlesLanguages, subsourceLanguage } from './languages.js';
 import { remoteFetch } from './public-fetch.js';
 const ARCHIVE_BYTES=30_000_000;
 import { decodeSubtitle, isBinary } from './shift/encoding.js';
@@ -31,6 +31,8 @@ import { tsukihimeSearch, anidbEpisode, TSUKIHIME_STORAGE } from './tsukihime.js
 import { aninzbSearch, ANINZB_FILES } from './aninzb.js';
 import { thesubtitledbFile, thesubtitledbSearch, withoutKeyMarks } from './thesubtitledb.js';
 import { runningNumbers } from './anime-numbering.js';
+import { napisy24Search, NAPISY24_HEADERS } from './napisy24.js';
+import { siteNumbering, withoutClash, type SiteNumbering } from './site-seasons.js';
 import { convertSubtitle, MAX_ASS_INPUT_BYTES } from './shift/formats.js';
 import { isAssContent } from './shift/timestamps.js';
 import { yifyEnabled, yifySearch, YIFY_HEADERS, sourceAllowed, onlySources, disabledSources } from './yify.js';
@@ -414,6 +416,18 @@ export class ProviderHub {
   const longRun=imdb&&season&&episode&&anidbTarget('series',imdb,Number(season),Number(episode))?.kind==='running'
    ?runningNumbers(this.fetchImpl,imdb,Number(season),Number(episode),extras).then(n=>n[0]).catch(()=>undefined):Promise.resolve(undefined);
   const keyed=async()=>{const n=await longRun;return n===undefined?{season,episode}:{season:'1',episode:String(n)};};
+  // Anime the sites cut into other seasons (site-seasons.ts): asked for under the player's numbering and under theirs.
+  const siteNumbers:Promise<SiteNumbering>=imdb&&type==='series'&&season&&episode
+   ?beforeDeadline(siteNumbering(this.fetchImpl,imdb,Number(season),Number(episode)).catch(()=>({})),Date.now()+3000,()=>({})):Promise.resolve({});
+  type Place={season:string|undefined;episode:string|undefined;absolute?:()=>Promise<number|undefined>};
+  const everyPlace=async(run:(place:Place)=>Promise<RawSubtitle[]>):Promise<RawSubtitle[]>=>{
+   const [asked,site]=await Promise.all([keyed(),siteNumbers]);
+   const first=run({...asked,...(absolute?{absolute}:{})}).then(list=>withoutClash(list,site,Number(season),Number(episode),r=>String(r.releaseName??'')));
+   if(!site.alternate)return first;
+   const parts=await Promise.allSettled([first,run({season:String(site.alternate.season),episode:String(site.alternate.episode),absolute:async()=>site.running})]);
+   const found=parts.flatMap(p=>p.status==='fulfilled'?[p.value]:[]);if(!found.length)throw (parts[0] as PromiseRejectedResult).reason;
+   const seen=new Set<string>();return found.flat().filter(row=>!seen.has(row.id)&&!!seen.add(row.id));
+  };
   if(imdb && type==='series' && season && episode) jobs.push(['Gestdown',async()=>{
    const list=await this.library.list('gestdown',[type,imdb,season,episode,asked],()=>gestdownSearch(this.fetchImpl,type,imdb,season,episode,asked));
    return list.map(s=>this.ticket(c,'gestdown',s.id,s.language,s.release,()=>this.text(s.url,{'User-Agent':'SubSyncer'},{language:s.language}),id));
@@ -427,6 +441,11 @@ export class ProviderHub {
   if(imdb && type==='series' && season && episode && sourceAllowed('subtitulamos')) jobs.push(['Subtitulamos',async()=>{
    const list=await this.library.list('subtitulamos',[type,imdb,season,episode,asked],()=>subtitulamosSearch(this.fetchImpl,type,imdb,season,episode,asked));
    return list.map(s=>this.ticket(c,'subtitulamos',s.id,s.language,s.release,()=>this.text(s.url,{'User-Agent':'Mozilla/5.0'},{...ep,language:s.language}),id));
+  }]);
+  // Napisy24.pl: Polish films and episodes, keyless.
+  if(imdb && asked.includes('pl') && sourceAllowed('napisy24')) jobs.push(['Napisy24',async()=>{
+   const list=await this.library.list('napisy24',[type,imdb,season,episode],()=>napisy24Search(this.fetchImpl,type,imdb,season,episode,asked));
+   return list.map(s=>this.ticket(c,'napisy24',s.id,s.language,s.release,()=>this.text(s.url,NAPISY24_HEADERS,{...ep,language:s.language}),id));
   }]);
   // Language-specific sources with the install's own account or key (keyed-sources.ts).
   if(imdb && c.titloviUsername && c.titloviPassword) jobs.push(['Titlovi.com',async()=>{
@@ -472,13 +491,17 @@ export class ProviderHub {
     const anime=imdb?await anidbEpisode(this.fetchImpl,type,imdb,season,episode,extras).catch(()=>null):null;
     return thesubtitledbSearch(this.fetchImpl,type,media.id,season,episode,asked,anime);
    });
-   return list.map(s=>aiMarked(this.ticket(c,'thesubtitledb',s.id,s.language,s.release,()=>this.thesubtitledbText(s.url,s.language),id),s.ai===true));
+   const site=await siteNumbers,kept=withoutClash(list,site,Number(season),Number(episode),s=>s.release),place=site.alternate;
+   if(place){
+    const there=await this.library.list('thesubtitledb',[type,media.id,String(place.season),String(place.episode),asked],()=>thesubtitledbSearch(this.fetchImpl,type,media.id,String(place.season),String(place.episode),asked,null)).catch(()=>[]);
+    const known=new Set(kept.map(s=>s.id));kept.push(...there.filter(s=>!known.has(s.id)));
+   }
+   return kept.map(s=>aiMarked(this.ticket(c,'thesubtitledb',s.id,s.language,s.release,()=>this.thesubtitledbText(s.url,s.language),id),s.ai===true));
   }]);
-  if(c.opensubtitlesApiKey && imdb) jobs.push(['OpenSubtitles',async()=>{
-   const {season,episode}=await keyed();
+  if(c.opensubtitlesApiKey && imdb) jobs.push(['OpenSubtitles',()=>everyPlace(async({season,episode,absolute})=>{
    // The API redirects queries that are not canonical: an episode is searched by
    // its series (parent_imdb_id), ids carry no leading zeros, keys are sorted and values lowercase.
-   const auth=await this.osAuth(c),numeric=String(Number(imdb.slice(2))),q=new URLSearchParams({languages:[...new Set(asked.map(openSubtitlesLanguage))].join(',').toLowerCase()});
+   const auth=await this.osAuth(c),numeric=String(Number(imdb.slice(2))),q=new URLSearchParams({languages:[...new Set(asked.flatMap(openSubtitlesLanguages))].sort().join(',').toLowerCase()});
    if(season && episode) {q.set('parent_imdb_id',numeric);q.set('season_number',String(Number(season)));q.set('episode_number',String(Number(episode)));}
    else q.set('imdb_id',numeric);
    if(extras.videoHash) q.set('moviehash',extras.videoHash.toLowerCase());
@@ -499,9 +522,8 @@ export class ProviderHub {
       })
      :this.ticket(c,'opensubtitles-api',String(f.file_id),a.language??'en',a.release??f.file_name??'',()=>fetchFile(f.file_id,a.language));if(a.moviehash_match===true) result.moviehash=true;const downloads=Number(a.download_count);if(Number.isSafeInteger(downloads)&&downloads>0)result.downloads=downloads;return hiMarked(aiMarked(result,providerSaysAi(s)),a.hearing_impaired===true);
    })).slice(0,100);
-  }]);
-  if(c.subdlApiKey && imdb) jobs.push(['SubDL',async()=>{
-   const {season,episode}=await keyed();
+  })]);
+  if(c.subdlApiKey && imdb) jobs.push(['SubDL',()=>everyPlace(async({season,episode,absolute})=>{
    const q=new URLSearchParams({api_key:c.subdlApiKey!,imdb_id:imdb,languages:[...new Set(asked.map(subdlLanguage))].join(','),type:type==='series'?'tv':'movie',subs_per_page:'30'});
    if(season && episode) {q.set('season_number',season);q.set('episode_number',episode);}
    const shareKey=(()=>{const k=new URLSearchParams(q);k.delete('api_key');k.sort();return 'subdl?'+k;})();
@@ -510,9 +532,8 @@ export class ProviderHub {
     const match=/\/subtitle\/([\w-]+)\.zip/.exec(s.url??'');if(!match) return [];
     return [hiMarked(aiMarked(this.ticket(c,'subdl',match[1]!,s.language??s.lang??'en',s.release_name??s.name??'',()=>this.text('https://dl.subdl.com/subtitle/'+match[1]+'.zip?api_key='+encodeURIComponent(c.subdlApiKey!),{}, {season:season?Number(season):undefined,episode:episode?Number(episode):undefined,language:s.language??s.lang,...(absolute?{absolute}:{})},undefined,ARCHIVE_BYTES),id),providerSaysAi(s)),s.hi===true||s.hearing_impaired===true)];
    });
-  }]);
-  if(c.subsourceApiKey && imdb) jobs.push(['SubSource',async()=>{
-   const {season,episode}=await keyed();
+  })]);
+  if(c.subsourceApiKey && imdb) jobs.push(['SubSource',()=>everyPlace(async({season,episode,absolute})=>{
    const headers={'X-API-Key':c.subsourceApiKey!};const q=new URLSearchParams({searchType:'imdb',imdb});if(season) q.set('season',season);
    // one daily-budget unit per search that reaches SubSource (either of its two calls), none when both answers are shared
    let spent=false;const spend=()=>{if(!spent){spent=true;this.searchBudget.reserve('subsource',c.subsourceApiKey!);}};
@@ -536,9 +557,8 @@ export class ProviderHub {
      const b=new Uint8Array(await readBoundedBody(r,ARCHIVE_BYTES));return isArchive(b)?extractFromPack(b,{season:season?Number(season):undefined,episode:episode?Number(episode):undefined,language:s.language,...(absolute?{absolute}:{})}):decodeSubtitle(Buffer.from(b),s.language).text;
     },id),providerSaysAi(s)),s.hearingImpaired===true||s.hearing_impaired===true||s.hi===true),downloads)];
    });
-  }]);
-  if(c.wyzieApiKey && media) jobs.push(['Wyzie',async()=>{
-   const {season,episode}=await keyed();
+  })]);
+  if(c.wyzieApiKey && media) jobs.push(['Wyzie',()=>everyPlace(async({season,episode,absolute})=>{
    const q=new URLSearchParams({id:media.tmdb?media.id.slice(5):media.id,language:[...new Set(asked.map(wyzieLanguage))].join(','),format:'srt',source:'all',key:c.wyzieApiKey!,limit:'200'});
    if(season && episode) {q.set('season',season);q.set('episode',episode);}
    // Wyzie answers a title with no subtitles as HTTP 400 "No subtitles found": an empty result, not a key problem.
@@ -548,8 +568,8 @@ export class ProviderHub {
    if(!res.ok){const body:any=res.status===400?await res.clone().json().catch(()=>null):null;if(body?.message==='No subtitles found')return [];throw await providerError(res);}
    const r=await res.json();
    return rows(r).filter(s=>s.ai!==true&&s.source!=='ai'&&!/(?:yify|yts)/i.test(String(s.source??''))).slice(0,200).flatMap(s=>typeof s.url!=='string'?[]:[hiMarked(aiMarked(this.ticket(c,'wyzie-'+(s.source??'all'),s.id===undefined||s.id===null||String(s.id)==='undefined'?s.url:String(s.id),s.language??'en',s.release??s.fileName??'',()=>this.text(s.url,{}, {language:s.language}),id),providerSaysAi(s)),s.isHearingImpaired===true||s.hearingImpaired===true)]);
-  }]);
-  const sourceKeys:Record<string,string>={Gestdown:'gestdown','Moviesubtitles.org':'moviesubtitles',Subtitulamos:'subtitulamos',AltyaziDB:'altyazidb','Titlovi.com':'titlovi','Subs.ro':'subsro',Jimaku:'jimaku','AltyaziDB API':'altyazidb-api',AnimeTosho:'animetosho',TsukiHime:'tsukihime',aninzb:'aninzb',TheSubtitleDB:'thesubtitledb','Subtitle Cat':'subtitlecat','Stremio Community Subtitles':'community',OpenSubtitles:'opensubtitles',SubDL:'subdl',SubSource:'subsource',Wyzie:'wyzie-byok',YIFY:'yify'};
+  })]);
+  const sourceKeys:Record<string,string>={Gestdown:'gestdown','Moviesubtitles.org':'moviesubtitles',Subtitulamos:'subtitulamos',Napisy24:'napisy24',AltyaziDB:'altyazidb','Titlovi.com':'titlovi','Subs.ro':'subsro',Jimaku:'jimaku','AltyaziDB API':'altyazidb-api',AnimeTosho:'animetosho',TsukiHime:'tsukihime',aninzb:'aninzb',TheSubtitleDB:'thesubtitledb','Subtitle Cat':'subtitlecat','Stremio Community Subtitles':'community',OpenSubtitles:'opensubtitles',SubDL:'subdl',SubSource:'subsource',Wyzie:'wyzie-byok',YIFY:'yify'};
   if(onlySources()||disabledSources())jobs.splice(0,jobs.length,...jobs.filter(([name])=>sourceAllowed(sourceKeys[name]??name)));
   const timeoutMs=searchTimeoutMs(c.searchDeadlineMs);
   const identity=createHash('sha256').update(JSON.stringify([type,id,asked,extras,c.subdlApiKey,c.subsourceApiKey,c.wyzieApiKey,c.opensubtitlesApiKey,c.opensubtitlesUsername,c.opensubtitlesPassword,c.titloviUsername,c.titloviPassword,c.subsroApiKey,c.jimakuApiKey,c.altyazidbApiKey,c.communityToken,c.subtitlecat,c.publicUrl,yifyEnabled(),process.env.ONLY_SOURCES??'',timeoutMs,!!c.playbackDeadlineAt,!!c.testingLimitBypass,

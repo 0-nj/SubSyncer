@@ -64,8 +64,12 @@ describe('imdbPathFor', () => {
 
   it('leaves IMDb paths alone', async () => {
     const fn = stub(() => META);
-    expect(await imdbPathFor('/subtitles/series/tt9335498:1:18.json')).toBeNull();
+    expect(await imdbPathFor('/subtitles/series/tt9335498:1:8.json')).toBeNull();
+    expect(await imdbPathFor('/subtitles/series/tt0903747:1:18.json')).toBeNull();
+    expect(await imdbPathFor('/subtitles/movie/tt9335498.json')).toBeNull();
     expect(fn).not.toHaveBeenCalled();
+    // an anime episode that could be past the first season: its season sizes are read, and it stays when it is not
+    expect(await imdbPathFor('/subtitles/series/tt9335498:1:18.json')).toBeNull();
   });
 });
 

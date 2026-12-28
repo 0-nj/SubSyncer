@@ -292,6 +292,11 @@ pnpm build
 
 روابط التثبيت تحتوي على إعداداتك ومفاتيحك، فاحتفظ بها لنفسك. واحتفظ أيضًا بملف ‎`.env`‎ ووحدة التخزين لنفسك: فوحدة التخزين تحمل المفاتيح التي تشفّر الإعدادات المحفوظة.
 
+## شكر وتقدير
+
+- [Stremio Community Subtitles](https://github.com/skoruppa/stremio-community-subtitles) من [skoruppa](https://github.com/skoruppa) (رخصة MIT). هو أحد مصادر الترجمة المدمجة، وبعض أجزاء SubSyncer مبنية على عمله: مصدر Napisy24، والبحث عن الأنمي بأرقام المواسم المعتمدة في مواقع الترجمة، واستبعاد ملفات الحلقات الأخرى، وطلب إسبانية أمريكا اللاتينية، ومشاركة نتائج البحث المحفوظة. ورخصته في [assets/providers/LICENSE-CommunitySubtitles.txt](assets/providers/LICENSE-CommunitySubtitles.txt).
+- كل مصادر الترجمة التي يبحث فيها SubSyncer، وكل من يكتب الترجمات ويرفعها إليها.
+
 ## الترخيص
 
 MIT. راجع [LICENSE](LICENSE) وملفات الترخيص في ‎`assets/providers`‎ و‎`assets/vad`‎ و‎`src/video-sync`‎ و‎`src/ai/terms`‎ للأجزاء المضمّنة من أطراف أخرى.

@@ -270,6 +270,11 @@ To build the image yourself, set `build: .` in `docker-compose.yml` instead of `
 
 Install links contain your settings and keys. Keep them private. Keep `.env` and the data volume private as well: the volume holds the keys that encrypt saved settings.
 
+## Credits
+
+- [Stremio Community Subtitles](https://github.com/skoruppa/stremio-community-subtitles) by [skoruppa](https://github.com/skoruppa) (MIT). It is one of the built-in subtitle sources, and several parts of SubSyncer follow its work: the Napisy24 source, searching anime under the season numbers subtitle sites use, dropping files that belong to another episode, asking for Latin American Spanish, and sharing remembered search results. Its license is in [assets/providers/LICENSE-CommunitySubtitles.txt](assets/providers/LICENSE-CommunitySubtitles.txt).
+- Every subtitle source SubSyncer searches, and the people who write and upload the subtitles there.
+
 ## License
 
 MIT. See [LICENSE](LICENSE) and the license files under `assets/providers`, `assets/vad`, `src/video-sync` and `src/ai/terms` for bundled third-party parts.

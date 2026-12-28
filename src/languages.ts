@@ -6,7 +6,7 @@ const table:Array<[number,...string[]]> = [
  [1493,'en','eng','english'],
  [1183,'zh','zho','chi','chinese','zh-cn','chs','zh-hans','chinese_simplified','chinese (simplified)','chinese bg code','zhs'],
  [611,'hi','hin','hindi'],
- [561,'es','spa','spanish','español','spanish_latin_america','spanish (latin america)','es-419','es-es','ea'],
+ [561,'es','spa','spanish','español','spanish_latin_america','spanish (latin america)','es-419','es-es','ea','sp'],
  [335,'ar','ara','arabic','العربية'],
  [334,'fr','fra','fre','french','français','french (canada)','french (france)','fr-ca'],
  [274,'bn','ben','bengali'],
@@ -217,6 +217,8 @@ export function subdlLanguage(raw:string):string{const code=canonicalLanguage(ra
 export function wyzieLanguage(raw:string):string{const code=canonicalLanguage(raw);return code==='pt-br'?'pb':code==='zh-tw'?'zt':code;}
 /** OpenSubtitles API: pt-pt / pt-br, zh-cn / zh-tw. */
 export function openSubtitlesLanguage(raw:string):string{const code=canonicalLanguage(raw);return ({pt:'pt-pt',zh:'zh-cn'} as Record<string,string>)[code]??code;}
+/** Every OpenSubtitles API code a language is filed under: Latin American Spanish is `ea`, Spain's also `sp`. */
+export function openSubtitlesLanguages(raw:string):string[]{const code=openSubtitlesLanguage(raw);return code==='es'?['ea','es','sp']:[code];}
 /** SubSource: lower-case English names with underscores and a few names of its own. */
 export function subsourceLanguage(raw:string):string{const code=canonicalLanguage(raw);
  return ({fa:'farsi_persian','pt-br':'brazilian_portuguese','zh-tw':'chinese_traditional',tl:'tagalog',pa:'punjabi',ny:'chichewa',ht:'haitian'} as Record<string,string>)[code]??languageFullName(code).replace(/\s*\(.*\)$/,'').replace(/\s+/g,'_');}

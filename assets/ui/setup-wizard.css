@@ -322,3 +322,22 @@ body.wizard.wiz-baby .baby-intro{display:block}
 #config .card-top h3 .card-flags{font-weight:400;white-space:nowrap}
 #config .card-top h3 .free-pill{display:inline-block;margin-inline-start:8px;padding:2px 10px;border-radius:999px;font-size:13px;font-weight:700;line-height:1.6;vertical-align:middle;color:var(--success);background:color-mix(in srgb,var(--success) 16%,transparent);border:1px solid color-mix(in srgb,var(--success) 40%,transparent)}
 #config .card-top h3 .free-pill.paid-pill{color:var(--error);background:color-mix(in srgb,var(--error) 16%,transparent);border-color:color-mix(in srgb,var(--error) 40%,transparent)}
+
+/* ---------- Built-in sources: posters pass from right to left under the key cards ---------- */
+#config .sources>.builtin-sources{grid-column:1/-1;min-width:0;margin:18px 0 0;padding:24px 0 72px;border-top:1px solid var(--line)}
+.builtin-sources h3{margin:0 0 6px;font-size:22px;line-height:1.3}
+.builtin-sources p{max-width:64ch;margin:0;color:var(--muted);font-size:16px;line-height:1.6}
+/* direction:ltr in Arabic too: the strip always moves to the left. */
+.builtin-strip{direction:ltr;overflow:hidden;margin-top:12px;-webkit-mask-image:linear-gradient(90deg,transparent,#000 7%,#000 93%,transparent);mask-image:linear-gradient(90deg,transparent,#000 7%,#000 93%,transparent)}
+.builtin-track{display:flex;width:max-content;animation:builtin-pass calc(var(--posters)*4s) linear infinite}
+.builtin-track ul{display:flex;flex:none;margin:0;padding:18px 0 30px;list-style:none}
+.builtin-track li{flex:none;width:132px;margin:0 18px 0 0;padding:0;animation:builtin-float 5s ease-in-out infinite alternate}
+.builtin-track li:nth-child(even){animation-delay:-2.5s}
+.builtin-track li:nth-child(3n){animation-delay:-4s}
+.builtin-track img{display:block;width:100%;height:auto;aspect-ratio:2/3;border-radius:14px;box-shadow:0 10px 22px rgba(0,0,0,.28)}
+.builtin-strip:hover .builtin-track,.builtin-strip:hover li{animation-play-state:paused}
+@keyframes builtin-pass{to{transform:translateX(-50%)}}
+@keyframes builtin-float{from{transform:translateY(-6px)}to{transform:translateY(6px)}}
+@media (max-width:640px){.builtin-track li{width:104px;margin-right:14px}#config .sources>.builtin-sources{padding-bottom:48px}}
+/* No motion wanted: a still row to scroll by hand. */
+@media (prefers-reduced-motion:reduce){.builtin-strip{overflow-x:auto}.builtin-track,.builtin-track li{animation:none}.builtin-track ul[aria-hidden]{display:none}}
