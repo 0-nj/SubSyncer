@@ -4,6 +4,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { zipSync, strToU8 } from 'fflate';
 import { extractSubtitle } from '../src/archive.js';
 import { breathe, watchBlocking } from '../src/breathe.js';
+import { decodeSubtitle, isBinary } from '../src/shift/encoding.js';
 import { kept } from '../src/kept.js';
 import { nameSimilarity } from '../src/name-similarity.js';
 import { ProviderHub } from '../src/providers.js';
@@ -89,4 +90,22 @@ it('no longer asks TVsubtitles, and still compares show names for the other site
   const hub = new ProviderHub((async (u: string | URL | Request) => { asked.push(String(u)); return new Response('{}', { status: 404 }); }) as typeof fetch);
   await hub.search({ ...loadConfig({ PUBLIC_MODE: 'true' }), publicUrl: 'https://x.example' } as never, 'series', 'tt0455275:1:1', {} as never).catch(() => undefined);
   expect(asked.join()).not.toMatch(/tvsubtitles/);
+});
+
+describe('files that are not text', () => {
+  it('refuses a 6 MB picture track at once instead of guessing its encoding', () => {
+    const pgs = Buffer.alloc(6_000_000, 0x9d); for (let i = 0; i < pgs.length; i += 12) pgs.write('PG\0\0\x16\0', i, 'latin1');
+    const started = performance.now();
+    expect(decodeSubtitle(pgs, 'en')).toMatchObject({ text: '', encoding: 'binary' });
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+  it('still reads UTF-16, short files and a very large Arabic Windows-1256 file', () => {
+    const utf16 = Buffer.from('\ufeff' + srt('hello'), 'utf16le');
+    expect(isBinary(utf16)).toBe(false); expect(decodeSubtitle(utf16).text).toContain('hello');
+    expect(isBinary(Buffer.from('a\0b'))).toBe(false);
+    const line = Buffer.concat([Buffer.from('1\n00:00:01,000 --> 00:00:02,000\n'), Buffer.from([0xe3, 0xd1, 0xcd, 0xc8, 0xc7]), Buffer.from('\n\n')]);
+    const big = Buffer.concat(Array.from({ length: 60_000 }, () => line));
+    const read = decodeSubtitle(big, 'ar');
+    expect(read.encoding).toBe('windows-1256'); expect(read.text.match(/مرحبا/g)).toHaveLength(60_000);
+  });
 });

@@ -30,6 +30,11 @@ export class EpisodeNotInArchive extends Error {
   }
 }
 
+/** A picture track (Blu-ray PGS) offered as a subtitle: no text in it. Permanent for that upload. */
+export class PictureSubtitle extends NoSubtitleInArchive {
+  constructor() { super(); this.message = 'Picture subtitles, not text'; this.name = 'PictureSubtitle'; }
+}
+
 /** An archive format we cannot open (7z). Permanent for that upload. */
 export class UnsupportedArchive extends Error {
   constructor(format: string) { super(format + ' subtitle archives are not supported'); this.name = 'UnsupportedArchive'; }

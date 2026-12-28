@@ -157,6 +157,18 @@ function repairArabicAsLatin(text: string): string | null {
   return arabic >= (shown.match(/\p{L}/gu)?.length ?? 0) * 0.6 ? fixed : null;
 }
 
+/** Not text at all: NUL bytes all over its start (a Blu-ray picture track, "PG…", is over 10% NUL). UTF-16 is told apart first. */
+export function isBinary(buf: Buffer): boolean {
+  if (utf16(buf)) return false;
+  const sample = Math.min(buf.length, 4096);
+  let nul = 0;
+  for (let i = 0; i < sample; i++) if (buf[i] === 0) nul++;
+  return sample >= 64 && nul > sample * 0.03;
+}
+
+/** Bytes of a very large file that each candidate encoding is judged by. */
+const SCORE_BYTES = 500_000;
+
 /** Decode subtitle bytes to correct text, repairing encoding faults. */
 export function decodeSubtitle(buf: Buffer, languageHint?: string): DecodeResult {
   // Checked before UTF-8: NUL bytes are valid UTF-8, so UTF-16 text would pass as it.
@@ -166,6 +178,8 @@ export function decodeSubtitle(buf: Buffer, languageHint?: string): DecodeResult
     const text = new TextDecoder(wide).decode(buf.subarray(bom)).replace(/^\uFEFF/, '');
     return { text, encoding: wide, repaired: true };
   }
+  // Guessing the encoding of a 6 MB picture track held the server for 6.6 s (prod 2026-12-28).
+  if (isBinary(buf)) return { text: '', encoding: 'binary', repaired: false };
   const body = stripBom(buf);
 
   if (isValidUtf8(body)) {
@@ -184,7 +198,7 @@ export function decodeSubtitle(buf: Buffer, languageHint?: string): DecodeResult
   for (const enc of (canonicalLanguage(languageHint ?? '') === 'ar' ? ['windows-1256', ...CANDIDATE_ENCODINGS.filter(e=>e !== 'windows-1256')] : CANDIDATE_ENCODINGS)) {
     let text: string;
     try {
-      text = new TextDecoder(enc).decode(body);
+      text = new TextDecoder(enc).decode(body.length > 4 * SCORE_BYTES ? body.subarray(0, SCORE_BYTES) : body);
     } catch {
       continue; // encoding unavailable in this runtime's ICU build
     }
@@ -194,6 +208,8 @@ export function decodeSubtitle(buf: Buffer, languageHint?: string): DecodeResult
       best = { text, encoding: enc, repaired: true };
     }
   }
+
+  if (best && body.length > 4 * SCORE_BYTES) best.text = new TextDecoder(best.encoding).decode(body);
 
   // Last resort: lossy UTF-8 rather than failing the request outright.
   return best ?? { text: new TextDecoder('utf-8').decode(body), encoding: 'utf-8 (lossy)', repaired: true };

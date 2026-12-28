@@ -13,8 +13,8 @@ import type { RawSubtitle, RequestExtras } from './types.js';
 import { canonicalLanguage, providerLanguages, subdlLanguage, wyzieLanguage, openSubtitlesLanguage, subsourceLanguage } from './languages.js';
 import { remoteFetch } from './public-fetch.js';
 const ARCHIVE_BYTES=30_000_000;
-import { decodeSubtitle } from './shift/encoding.js';
-import { extractSubtitle, joinDiscs, isArchive, NoSubtitleInArchive, EpisodeNotInArchive, UnsupportedArchive, type ArchiveTarget } from './archive.js';
+import { decodeSubtitle, isBinary } from './shift/encoding.js';
+import { extractSubtitle, joinDiscs, isArchive, NoSubtitleInArchive, PictureSubtitle, EpisodeNotInArchive, UnsupportedArchive, type ArchiveTarget } from './archive.js';
 import { absoluteEpisodeFor } from './meta/episode.js';
 import { beforeDeadline } from './search-readiness.js';
 import { communityBase, communitySearch, type PublicSubtitle } from './public-sources.js';
@@ -263,7 +263,8 @@ export class ProviderHub {
   // 2 MB of xz can expand ~6500:1; check the size the file declares before allocating any output.
   const packed=new Uint8Array(await readBoundedBody(r,4_000_000)),size=xzUncompressedSize(packed);
   if(size===undefined||size>MAX_XZ_SUBTITLE_BYTES)throw Error('AnimeTosho subtitle is too large or damaged'+(size===undefined?'':' ('+Math.ceil(size/1e6)+' MB)'));
-  const text=decodeSubtitle(Buffer.from(await xz.decompress(packed)),language).text;
+  const raw=Buffer.from(await xz.decompress(packed));if(isBinary(raw))throw new PictureSubtitle();
+  const text=decodeSubtitle(raw,language).text;
   return convertSubtitle(text).content;
  }
  private async savedDownload(token:string):Promise<string|null> {
