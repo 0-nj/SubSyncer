@@ -9,7 +9,7 @@ import {hasHashMatch} from './score/score.js';
 import {inspectContent,withAlignment,type Fetched} from './verify/fetch.js';
 import {rewriteSubtitle} from './shift/route.js';
 import {timingReady,partialTiming} from './label/timing.js';
-import {withVideoTiming} from './verify/video-timing.js';
+import {withVideoTimingPaced} from './verify/video-timing.js';
 import {TimingCache,timingCacheDir,timingKey} from './video-sync/cache.js';
 import type {VideoTimingReference} from './video-sync/service.js';
 import type {CueInterval} from './verify/groups.js';
@@ -46,15 +46,15 @@ export class ExternalTimingService {
   const pending=this.pending.get(key);if(pending)return pending;
   const deadline=Date.now()+12000;
   const task=this.work.run(async()=>{
-   const validate=(ref:ExternalTimingReference,trusted=true):ExternalTimingReference|null=>{
+   const validate=async(ref:ExternalTimingReference,trusted=true):Promise<ExternalTimingReference|null>=>{
     if(!embedded)return trusted?ref:null;
     if(![embedded,...embedded.alternatives??[]].some(track=>ref.timeline.at(-1)!-ref.timeline[0]!>=(track.timeline.at(-1)!-track.timeline[0]!)*.8))return null;
-    const verification=withVideoTiming({ok:true,status:200},ref.timeline,ref.cues,embedded,{language:'en'});
+    const verification=await withVideoTimingPaced('english_timing',{ok:true,status:200},ref.timeline,ref.cues,embedded,{language:'en'});
     if(!timingReady(verification,true)||verification.agreement!<.85)return trusted&&verification.differentCut!==true?ref:null;
     const rate=verification.rate!,offset=verification.offset!;
     return {source:'embedded',timeline:ref.timeline.map(t=>t*rate+offset),cues:ref.cues.map(c=>({start:c.start*rate+offset,end:c.end*rate+offset}))};
    };
-   if(cached){const upgraded=validate(cached);if(upgraded){this.cache.set(key,upgraded);return upgraded;}this.cache.delete(key);}
+   if(cached){const upgraded=await validate(cached);if(upgraded){this.cache.set(key,upgraded);return upgraded;}this.cache.delete(key);}
    const target=await parseRelease(extras.filename??'');
    const seen=new Set<string>();
    const available=await beforeDeadline(sources(),deadline-3000,()=>[]);
@@ -97,7 +97,7 @@ export class ExternalTimingService {
      const clean=rewriteSubtitle(fetched.content,{url:'https://reference.invalid/subtitle.srt',offset:0,rate:1,flags:'h'});
      const inspected=inspectContent(Buffer.from(clean));
      if(!inspected.verification.ok||inspected.timeline.length<50||inspected.timeline.length>5000||!inspected.cues||inspected.cues.length!==inspected.timeline.length)continue;
-     const ref=validate({timeline:inspected.timeline,cues:inspected.cues,source:hasHashMatch(raw,extras)?'hash':'release'},hasHashMatch(raw,extras)||releaseMatch);
+     const ref=await validate({timeline:inspected.timeline,cues:inspected.cues,source:hasHashMatch(raw,extras)?'hash':'release'},hasHashMatch(raw,extras)||releaseMatch);
      if(ref){this.cache.set(key,ref);return ref;}
     }catch{/* A failed candidate must not block the existing subtitle results. */}
    }

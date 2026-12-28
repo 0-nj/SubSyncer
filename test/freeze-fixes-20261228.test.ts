@@ -9,6 +9,8 @@ import { kept } from '../src/kept.js';
 import { nameSimilarity } from '../src/name-similarity.js';
 import { ProviderHub } from '../src/providers.js';
 import { loadConfig } from '../src/config.js';
+import { withVideoTiming, withVideoTimingPaced } from '../src/verify/video-timing.js';
+import { checkAISource, alignAISource } from '../src/ai/source-timing.js';
 import { matchCueGroups } from '../src/verify/groups.js';
 
 const srt = (text: string) => Array.from({ length: 6 }, (_, i) => `${i + 1}\n00:00:0${i + 1},000 --> 00:00:0${i + 1},900\n${text} ${i}\n`).join('\n');
@@ -56,6 +58,18 @@ describe('the server stays reachable', () => {
     await new Promise(r => setTimeout(r, 50));
     stop();
     expect(JSON.parse(log.mock.calls[0]![0])).toMatchObject({ event: 'server_blocked', after: 'pick_timing' });
+  });
+  it('gives requests a turn between the tracks of one video, with the same answer', async () => {
+    const wobble = (k: number) => track(300, 4.3).map((c, i) => ({ start: c.start + ((i * k) % 7) * .4, end: c.end + ((i * k) % 7) * .4 }));
+    const tracks = [1, 2, 3, 4, 5].map(k => ({ timeline: wobble(k).map(c => c.start), cues: wobble(k), language: 'en' }));
+    const reference = { ...tracks[0]!, alternatives: tracks.slice(1) } as never, cues = wobble(6), args = [{ ok: true, status: 200 }, cues.map(c => c.start), cues, reference] as const;
+    let turns = 0, done = false; const count = () => { turns++; if (!done) setImmediate(count); }; setImmediate(count);
+    const paced = await withVideoTimingPaced('test', ...args); done = true;
+    expect(turns).toBeGreaterThanOrEqual(4);
+    expect(paced).toEqual(withVideoTiming(...args));
+    const clock = (t: number) => new Date(t * 1000).toISOString().slice(11, 23).replace('.', ',');
+    const body = track(300, 4.3).map((c, i) => `${i + 1}\n${clock(c.start + 2)} --> ${clock(c.end + 2)}\nLine ${i}\n`).join('\n');
+    expect(await checkAISource(body, reference)).toEqual(alignAISource(body, reference));
   });
   it('keeps answers for short lines only and starts over when full', () => {
     const make = vi.fn((s: string) => s.length || undefined), f = kept(make, 2, 5);

@@ -2,7 +2,7 @@ import {looksMachineTranslated} from './verify/machine-translation.js';
 import { isAssContent } from './shift/timestamps.js';
 import {preferSyncedSubtitles} from './result-order.js';
 import {partialTiming,timingReady,timingTier,videoBackedTiming} from './label/timing.js';
-import {withVideoTiming} from './verify/video-timing.js';
+import {withVideoTimingPaced} from './verify/video-timing.js';
 import {beforeDeadline} from './search-readiness.js';
 import {PLAYBACK_VERIFY_MS,PLAYBACK_FILE_MS,PLAYBACK_LATE_TIMING_WAIT_MS,PLAYBACK_LATE_TIMING_MARGIN_MS} from './playback-budget.js';
 import {withExternalTiming,type ExternalTimingReference} from './external-timing.js';
@@ -564,7 +564,7 @@ async function assessTimings(
       const comparison = result.timeline === reference
         ? alive.find(f => f.result.timeline !== reference && sameRate(f.result.timeline, reference).agreement >= SAME_CUT_AGREEMENT)?.result.timeline
         : reference;
-      let verification = videoReference ? withVideoTiming(result.verification,result.timeline,result.cues,videoReference,{deadlineAt:timingDeadlineAt,language:c.raw.lang,originalLanguage}) : anchored && comparison
+      let verification = videoReference ? await withVideoTimingPaced('list_timing',result.verification,result.timeline,result.cues,videoReference,{deadlineAt:timingDeadlineAt,language:c.raw.lang,originalLanguage}) : anchored && comparison
         ? withAlignment(result.verification, result.timeline, comparison,undefined,false,result.cues,
           alive.find(f => f.result.timeline === comparison)?.result.cues)
         : result.verification;

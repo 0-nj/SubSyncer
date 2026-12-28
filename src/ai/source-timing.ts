@@ -1,17 +1,22 @@
 import type {VideoTimingReference} from '../video-sync/service.js';
-import {inspectContent} from '../verify/fetch.js';
-import {withVideoTiming,lineRetimePlan} from '../verify/video-timing.js';
+import {inspectContent,type Fetched} from '../verify/fetch.js';
+import {breathe} from '../breathe.js';
+import type {Verification} from '../types.js';
+import {withVideoTiming,withVideoTimingPaced,lineRetimePlan} from '../verify/video-timing.js';
 import {retimeSubtitle} from '../verify/line-retime.js';
 import {timingReady,partialTiming} from '../label/timing.js';
 import {applyShift,isShiftSafeToApply,removeExpiredCues} from '../shift/rewrite.js';
 import {align} from '../verify/cues.js';
 
 /** Repair the source before translation so translated dialogue keeps the verified times. */
-export function alignAISource(body:string,reference:VideoTimingReference|null):{body:string;status:string;agreement?:number;offset:number;rate:number;misplaced?:Array<{start:number;cues:number}>}{
- const unchanged={body,status:'unconfirmed',offset:0,rate:1};
- if(!reference)return unchanged;
+export function alignAISource(body:string,reference:VideoTimingReference|null):AlignedSource{
+ if(!reference)return {body,status:'unconfirmed',offset:0,rate:1};
  const inspected=inspectContent(Buffer.from(body));
- const v=withVideoTiming(inspected.verification,inspected.timeline,inspected.cues,reference);
+ return alignMeasured(body,reference,inspected,withVideoTiming(inspected.verification,inspected.timeline,inspected.cues,reference));
+}
+interface AlignedSource {body:string;status:string;agreement?:number;offset:number;rate:number;misplaced?:Array<{start:number;cues:number}>}
+function alignMeasured(body:string,reference:VideoTimingReference,inspected:Fetched,v:Verification):AlignedSource{
+ const unchanged={body,status:'unconfirmed',offset:0,rate:1};
  if(!timingReady(v,true))return {...unchanged,status:partialTiming(v)?'partial':v.differentCut?'mismatch':'unconfirmed'};
  if(v.lineRetime===true){
   // Step-wise drift: retime each stretch so translated dialogue lands on the video.
@@ -101,8 +106,10 @@ export async function unrelatedToVideo(candidate:number[],reference:number[]):Pr
 }
 /** alignAISource, plus: an unconfirmed source that lines up with the video nowhere better than chance is another film. */
 export async function checkAISource(body:string,reference:VideoTimingReference|null):Promise<ReturnType<typeof alignAISource>>{
- const aligned=alignAISource(body,reference);
- if(aligned.status!=='unconfirmed'||!reference||reference.speech)return aligned;
- const timeline=inspectContent(Buffer.from(body)).timeline;
- return await unrelatedToVideo(timeline,reference.timeline)?{...aligned,status:'mismatch'}:aligned;
+ if(!reference)return alignAISource(body,null);
+ await breathe('ai_source');
+ const inspected=inspectContent(Buffer.from(body));
+ const aligned=alignMeasured(body,reference,inspected,await withVideoTimingPaced('ai_source',inspected.verification,inspected.timeline,inspected.cues,reference));
+ if(aligned.status!=='unconfirmed'||reference.speech)return aligned;
+ return await unrelatedToVideo(inspected.timeline,reference.timeline)?{...aligned,status:'mismatch'}:aligned;
 }

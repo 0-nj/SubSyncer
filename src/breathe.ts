@@ -13,12 +13,13 @@ function release():void {
 /** Let waiting requests, timers and downloads run, then go on with `label`. */
 export const breathe=(label:string):Promise<void>=>new Promise(go=>{if(waiting.push({label,go})===1)next(release);});
 const EVERY_MS=500,LOG_MS=2000;
-/** Logs `server_blocked` when the thread was held for 2 s or more, with the checking work that ran last. */
+/** Logs `server_blocked` when the thread was held for 2 s or more, with the checking work that ran last. cpuMs far below ms:
+ *  the server was busy with something else (disk, other containers), not with our work. */
 export function watchBlocking(log:(line:string)=>void=console.warn):()=>void {
-  let last=performance.now();
+  let last=performance.now(),cpu=process.cpuUsage();
   const timer=setInterval(()=>{
-    const now=performance.now(),late=now-last-EVERY_MS;last=now;
-    if(late>=LOG_MS)log(JSON.stringify({event:'server_blocked',ms:Math.round(late),after:doing||undefined}));
+    const now=performance.now(),late=now-last-EVERY_MS,used=process.cpuUsage(cpu);last=now;cpu=process.cpuUsage();
+    if(late>=LOG_MS)log(JSON.stringify({event:'server_blocked',ms:Math.round(late),cpuMs:Math.round((used.user+used.system)/1000),after:doing||undefined}));
     doing='';
   },EVERY_MS);
   timer.unref();

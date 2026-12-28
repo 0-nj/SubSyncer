@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {canonicalLanguage} from '../languages.js';
 import {planLineRetime,retimeTimeline,type RetimePlan} from './line-retime.js';
 import {plausibleRates} from './cues.js';
+import {breathe} from '../breathe.js';
 import {withSpeechTiming,speechRetimePlan} from './speech-timing.js';
 
 const metricKeys=['offset','rate','agreement','runnerUp','differentCut','maxMovement','groupConsistent','groupCoverage','withinSecond','shiftImproves','shiftVerified','lineRetime'] as const;
@@ -130,7 +131,16 @@ let trackMs=250;
 
 
 /** Compare against the exact video's eligible tracks, rather than assuming English is best. */
-export function withVideoTiming(verification:Verification,timeline:number[],cues:CueInterval[]|undefined,reference:VideoTimingReference,options:{deadlineAt?:number;language?:string;originalLanguage?:string}={}):Verification {
+interface VideoTimingOptions {deadlineAt?:number;language?:string;originalLanguage?:string}
+export function withVideoTiming(verification:Verification,timeline:number[],cues:CueInterval[]|undefined,reference:VideoTimingReference,options:VideoTimingOptions={}):Verification {
+ const steps=videoTimingSteps(verification,timeline,cues,reference,options);let step=steps.next();while(!step.done)step=steps.next();return step.value;
+}
+/** The same check, giving other requests a turn before every track: a video can carry ten or more, each worth 0.1-1 s
+ *  (an AI source check on Black Clover S2E7 held the server for 13 s, prod 2026-12-28). Used wherever the caller can wait. */
+export async function withVideoTimingPaced(label:string,...args:Parameters<typeof withVideoTiming>):Promise<Verification> {
+ const steps=videoTimingSteps(args[0],args[1],args[2],args[3],args[4]??{});let step=steps.next();while(!step.done){await breathe(label);step=steps.next();}return step.value;
+}
+function* videoTimingSteps(verification:Verification,timeline:number[],cues:CueInterval[]|undefined,reference:VideoTimingReference,options:VideoTimingOptions):Generator<void,Verification> {
  if(!verification.ok)return verification;
  if(reference.speech)return withSpeechTiming(verification,timeline,reference.speech);
  const tracks:VideoTimingTrack[]=[reference,...reference.alternatives??[]];
@@ -150,6 +160,7 @@ export function withVideoTiming(verification:Verification,timeline:number[],cues
  const considered=ranked.some(r=>r.trust<=4)?ranked.filter(r=>r.trust<=4):ranked;
  const results:Array<{verification:Verification;trust:number;track:VideoTimingTrack}>=[];
  for(const {track,trust} of considered){
+  yield;
   // A playback list must answer on time: leave the rest to the selection check
   // (which has its own budget) instead of blocking past the response deadline.
   if(options.deadlineAt!==undefined&&Date.now()+trackMs>options.deadlineAt)return verification;
@@ -157,6 +168,7 @@ export function withVideoTiming(verification:Verification,timeline:number[],cues
   results.push({verification:{...withAlignment(verification,timeline,track.timeline,{matchTolerance:.5,...(reference.fps?{videoFps:reference.fps}:{})},true,cues,track.cues),timingAnchored:true,timingSource:'embedded' as const},trust,track});
   trackMs=trackMs*.7+(performance.now()-started)*.3;
  }
+ yield;
  const eligible=results;
  // Closeness must hold against every track at the top trust level present.
  const topTrust=Math.min(...eligible.map(r=>r.trust)),top=eligible.filter(r=>r.trust===topTrust);

@@ -40,7 +40,7 @@ import {parseAISubtitles,renderAISrt} from './ai/subtitles.js';
 import {stripAds} from './shift/ads.js';
 import {applyShift,removeExpiredCues,isShiftSafeToApply,MAX_APPLY_OFFSET_SECONDS} from './shift/rewrite.js';
 import {parseShiftPath} from './shift/route.js';
-import {withVideoTiming} from './verify/video-timing.js';
+import {withVideoTimingPaced} from './verify/video-timing.js';
 import {parseCueIntervals} from './verify/groups.js';
 import {isAmbiguous,parseTimeline} from './verify/cues.js';
 import {VideoReader,videoHash,isPublicVideoUrl,isTorBoxVideo} from './video-sync/range.js';
@@ -492,7 +492,7 @@ export class MediaWorkflow {
       const service=new VideoTimingService({cacheDir:this.timingDir,waitMs:45000,findFiles:async()=>[{url:stream,name:hint.filename,size:head.size,source:'stream-addon'}],reader:()=>reader});
       const reference=await service.reference({...config,verify:true,autoShift:true,streamAddons:[origin+'/manifest.json']},hint,'movie','direct-video');
       if(!reference)throw Error('No usable embedded subtitle timing found in this video');
-      const measured=withVideoTiming({ok:true,status:200},parseTimeline(cleaned),parseCueIntervals(cleaned),reference);
+      const measured=await withVideoTimingPaced('manual_sync',{ok:true,status:200},parseTimeline(cleaned),parseCueIntervals(cleaned),reference);
       const alignment={offset:measured.offset!,rate:measured.rate!,agreement:measured.agreement!,runnerUp:measured.runnerUp,differentCut:measured.differentCut,maxMovement:measured.maxMovement,groupConsistent:measured.groupConsistent};
       if(alignment.agreement<.5||isAmbiguous(alignment)||Math.abs(alignment.offset)>MAX_APPLY_OFFSET_SECONDS)throw Error('Could not confidently sync this subtitle to the video; try another version or use a manual offset');
       const corrected=isShiftSafeToApply(alignment,alignment.agreement,alignment),content=corrected?removeExpiredCues(applyShift(cleaned,alignment)):cleaned;

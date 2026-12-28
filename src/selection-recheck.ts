@@ -13,7 +13,7 @@ import {rewriteSubtitle,type ShiftRequest} from './shift/route.js';
 import {isFetchableUrl} from './net.js';
 import {fetchAndInspect,DEFAULT_FETCH_OPTIONS,type Fetched,inspectContent,subtitleTextHash} from './verify/fetch.js';
 import {timingReady,partialTiming} from './label/timing.js';
-import {withVideoTiming,lineRetimePlan} from './verify/video-timing.js';
+import {withVideoTimingPaced,lineRetimePlan} from './verify/video-timing.js';
 import {retimeSubtitle} from './verify/line-retime.js';
 import {planByWords} from './verify/word-timing.js';
 import {isShiftSafeToApply} from './shift/rewrite.js';
@@ -226,12 +226,12 @@ export class SelectionRecheck {
    const english=this.external?.peek(row.owner,prepared.extras,row.type,row.mediaId,reference??undefined)??external;
    if(config.verify&&(reference||english)){
     let needsMore=false;
-    const check=async(file:SelectionAlternative):Promise<SelectionResult>=>{await breathe('pick_timing');return {...checkFile(file),shareable:file.shareable===true};};
-    const checkFile=(file:SelectionAlternative):SelectionResult=>{
+    const check=async(file:SelectionAlternative):Promise<SelectionResult>=>{await breathe('pick_timing');return {...await checkFile(file),shareable:file.shareable===true};};
+    const checkFile=async(file:SelectionAlternative):Promise<SelectionResult>=>{
     const clean=rewriteSubtitle(file.original,{url:originalUrl,offset:0,rate:1,flags:row.fallback.flags});
     const inspected=inspectContent(Buffer.from(clean));
     const timingOptions={language:row.language,...(row.originalLanguage?{originalLanguage:row.originalLanguage}:{})};
-    const primary=reference?withVideoTiming(inspected.verification,inspected.timeline,inspected.cues,reference,timingOptions):inspected.verification;
+    const primary=reference?await withVideoTimingPaced('pick_timing',inspected.verification,inspected.timeline,inspected.cues,reference,timingOptions):inspected.verification;
     const verification=withExternalTiming(primary,inspected.timeline,inspected.cues,reference??undefined,english);
     if(primary.speechNeedsMore===true)needsMore=true;
     const shift={offset:verification.offset??0,rate:verification.rate??1};
