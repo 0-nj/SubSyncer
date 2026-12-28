@@ -306,6 +306,17 @@ export async function allDebridFile(key:string,hint:RequestExtras,fetcher:typeof
  const unlocked=await allDebrid('/v4/link/unlock',key,fetcher,{link:file.ref});
  return typeof unlocked.link==='string'&&isFetchableUrl(unlocked.link)&&!unlocked.delayed?{url:unlocked.link,name:file.name,size:file.size,source:'alldebrid'}:null;
 }
+/** An account list is only read while it is fresh: drop it then, not when 50 or 100 other accounts have pushed it out
+ *  (a large account's list is some 15,000 files). Returns how many lists are still held. */
+export function dropExpiredLists(now=Date.now()):number{
+  let held=0;
+  for(const lists of [filesCache,pmCloud,debridLists] as Array<Map<string,{expires:number}>>){
+    for(const [identity,entry]of lists)if(entry.expires<=now)lists.delete(identity);
+    held+=lists.size;
+  }
+  return held;
+}
+setInterval(()=>dropExpiredLists(),60000).unref();
 /** Video links SubSyncer may follow: TorBox itself, or the stream addon's own address redirecting there. */
 function torBoxRoute(url:string,config:Config):boolean {
   // A StremThru Torz row for a TorBox file redirects there (2 of 5 titles on a StremThru-backed AIOStreams, 2026-12-08).

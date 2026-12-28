@@ -14,6 +14,9 @@ const MAX_LISTS=50_000;
 const MAX_LIST_BYTES=512_000;
 
 const isRow=(x:unknown):x is PublicSubtitle=>!!x&&typeof x==='object'&&['id','language','release','url'].every(k=>typeof (x as Record<string,unknown>)[k]==='string');
+/** Fresh rows with their own strings. A string cut from a search page keeps the whole page in memory for as long as
+ *  the string lives, and each row lives in a download link for hours (prod 2026-12-28). */
+const detached=<T>(rows:T[]):T[]=>JSON.parse(JSON.stringify(rows)) as T[];
 
 /**
  * Lists of the keyless sources, kept on disk per source, title and languages. A title searched before is answered
@@ -36,7 +39,7 @@ export class SearchLibrary {
  get enabled(){return !!this.db;}
  /** The list of `source` for `parts` (type, id, season, episode, languages): stored, or searched with `load`. */
  async list<T extends PublicSubtitle>(source:string,parts:unknown[],load:()=>Promise<T[]>):Promise<T[]> {
-  if(!this.db)return load();
+  if(!this.db)return detached(await load());
   const key=createHash('sha256').update(JSON.stringify([source,...parts])).digest('hex');
   const stored=this.read(key);
   if(stored){
@@ -52,7 +55,7 @@ export class SearchLibrary {
  }
  private search<T extends PublicSubtitle>(key:string,load:()=>Promise<T[]>):Promise<T[]> {
   const running=this.running.get(key);if(running)return running as Promise<T[]>;
-  const task=Promise.resolve().then(load).then(rows=>{this.save(key,rows);return rows;}).finally(()=>this.running.delete(key));
+  const task=Promise.resolve().then(load).then(found=>{const rows=detached(found);this.save(key,rows);return rows;}).finally(()=>this.running.delete(key));
   this.running.set(key,task);
   return task;
  }
