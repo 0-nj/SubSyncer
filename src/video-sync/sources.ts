@@ -24,7 +24,25 @@ export interface VideoSourceOptions {
  /** Wait before asking AIOStreams a second time (tests set 0). */aioRetryMs?:number;
 }
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
-const filesCache=new Map<string,{expires:number;files:any[];checked:number}>();
+/** `read`: when the whole list was read; `ids`: the newest items seen per kind, to notice when a top-up missed some. */
+interface SavedList {expires:number;files:any[];checked:number;read:number;ids:Map<string,Set<number>>}
+const filesCache=new Map<string,SavedList>();
+/** A list is read whole again after this long; a large one (TORBOX_SLOW_LIST_FILES) after TORBOX_LARGE_LIST_MS, and in
+ *  between only topped up, also when a poll asks for a fresh one: whole lists of large accounts, read again every two
+ *  minutes and on every poll, were about 45 GB a day (prod 2026-12-29, 37 million files listed for 285 accounts). */
+export const TORBOX_LIST_MS=120000;
+export const TORBOX_LARGE_LIST_MS=30*60000;
+/** Saved lists together hold at most this many files (about 100 MB); the oldest go first. */
+export const TORBOX_SAVED_FILES=300000;
+const TORBOX_SAVED_LISTS=100;
+function saveList(identity:string,list:SavedList):void{
+  filesCache.delete(identity);filesCache.set(identity,list);
+  let files=0;for(const saved of filesCache.values())files+=saved.files.length;
+  for(const [oldest,saved]of filesCache){
+    if(oldest===identity||(files<=TORBOX_SAVED_FILES&&filesCache.size<=TORBOX_SAVED_LISTS))break;
+    filesCache.delete(oldest);files-=saved.files.length;
+  }
+}
 const peeks=new Map<string,Promise<any[]>>();
 /** A saved list older than this is topped up with TorBox's newest items before use: the debrid addon adds the
  *  torrent when play is pressed, about two seconds before the subtitle request (2026-11-20: a 2-minute-old list
@@ -41,11 +59,11 @@ function torboxEntries(item:any,kind:string):any[]{
   return out;
 }
 /** The newest rows of every kind, fresh from TorBox (one small request each, in parallel); a failing kind adds nothing. */
-function newestByKind(key:string,fetcher:typeof fetch):Array<Promise<any[]>>{
+interface NewestRows {kind:string;ids:number[];files:any[]}
+function newestByKind(key:string,fetcher:typeof fetch):Array<Promise<NewestRows>>{
   return ['torrents','usenet','webdl'].map(kind=>sourceJson(`https://api.torbox.app/v1/api/${kind}/mylist?limit=${TORBOX_PEEK_ROWS}&offset=0&bypass_cache=true`,{Authorization:'Bearer '+key},fetcher)
-    .then(data=>(Array.isArray(data.data)?data.data:[]).flatMap((item:any)=>torboxEntries(item,kind))).catch(()=>[]));
+    .then(data=>{const items:any[]=Array.isArray(data.data)?data.data:[];return {kind,ids:items.map(item=>Number(item?.id)),files:items.flatMap(item=>torboxEntries(item,kind))};}).catch(()=>({kind,ids:[],files:[]})));
 }
-const newestFiles=async(key:string,fetcher:typeof fetch):Promise<any[]>=>(await Promise.all(newestByKind(key,fetcher))).flat();
 const pending=new Map<string,Promise<any[]>>();
 /** Beside a slow full listing: the newest rows of each kind. */
 const newestPending=new Map<string,Array<Promise<any[]>>>();
@@ -56,8 +74,8 @@ const accountSizes=new Map<string,number>();
 export const TORBOX_SLOW_LIST_FILES=500;
 function askNewest(identity:string,key:string,fetcher:typeof fetch,task:Promise<any[]>):void{
   const slow=(accountSizes.get(identity)??0)>=TORBOX_SLOW_LIST_FILES;
-  const start=slow?Promise.resolve(newestByKind(key,fetcher)):new Promise<Array<Promise<any[]>>>(resolve=>{const timer=setTimeout(()=>resolve(pending.get(identity)===task?newestByKind(key,fetcher):[]),TORBOX_NEWEST_AFTER_MS);timer.unref?.();});
-  newestPending.set(identity,[0,1,2].map(i=>start.then(kinds=>kinds[i]??[])));
+  const start=slow?Promise.resolve(newestByKind(key,fetcher)):new Promise<Array<Promise<NewestRows>>>(resolve=>{const timer=setTimeout(()=>resolve(pending.get(identity)===task?newestByKind(key,fetcher):[]),TORBOX_NEWEST_AFTER_MS);timer.unref?.();});
+  newestPending.set(identity,[0,1,2].map(i=>start.then(async kinds=>(await kinds[i])?.files??[])));
 }
 /** The full list, or as soon as one kind's newest rows satisfy `enough`, those rows: 1,000+ files take 2.9 s to list
  *  (median, prod 2026-12-22), and the played file is usually the newest. The full listing goes on and fills the cache. */
@@ -137,19 +155,27 @@ export function matchesFile(file:{name:string;size:number;hash?:string},hint:Req
 function videoName(name:string,hint?:RequestExtras):boolean{return VIDEO_EXTENSION.test(name)||!!hint?.filename&&sameName(name,hint.filename);}
 function usable(file:{name:string;size:number},hint?:RequestExtras):boolean{return videoName(file.name,hint)&&file.size>128*1024&&!/\bsample\b/i.test(file.name);}
 
+/** The saved list plus what TorBox lists as newest. When a kind's newest rows are all unknown, more was added than one
+ *  top-up shows (a season added episode by episode), so the whole list is read again. */
+async function topUp(identity:string,key:string,fetcher:typeof fetch,cached:SavedList):Promise<any[]>{
+  const newest=await Promise.all(newestByKind(key,fetcher));
+  const known=new Set(cached.files.map(f=>f.kind+':'+f.containerId+':'+f.fileId));
+  const added=newest.flatMap(rows=>rows.files).filter(f=>!known.has(f.kind+':'+f.containerId+':'+f.fileId));
+  const files=added.length?[...added,...cached.files]:cached.files;
+  const missed=newest.some(rows=>rows.ids.length>=TORBOX_PEEK_ROWS&&!rows.ids.some(id=>cached.ids.get(rows.kind)?.has(id)));
+  if(missed){filesCache.delete(identity);return accountFiles(key,fetcher,true).catch(()=>files);}
+  for(const rows of newest)if(rows.ids.length)cached.ids.set(rows.kind,new Set(rows.ids));
+  // Only while it is still the saved list: a newer one, or one dropped meanwhile, is not replaced.
+  if(filesCache.get(identity)===cached)filesCache.set(identity,{...cached,files,checked:Date.now()});
+  return files;
+}
 async function accountFiles(key:string,fetcher:typeof fetch,fresh=false,onDiagnostic?:VideoSourceOptions['onDiagnostic'],enough?:(files:any[])=>boolean):Promise<any[]> {
   const identity=hash(key),cached=filesCache.get(identity);
-  if(!fresh&&cached&&cached.expires>Date.now()){
-    if(Date.now()-cached.checked<TORBOX_PEEK_AFTER_MS)return cached.files;
+  if(cached&&cached.expires>Date.now()&&(!fresh||cached.files.length>=TORBOX_SLOW_LIST_FILES)){
+    if(!fresh&&Date.now()-cached.checked<TORBOX_PEEK_AFTER_MS)return cached.files;
     let peek=peeks.get(identity);
     if(!peek){
-      peek=newestFiles(key,fetcher).then(newest=>{
-        const known=new Set(cached.files.map(f=>f.kind+':'+f.containerId+':'+f.fileId));
-        const added=newest.filter(f=>!known.has(f.kind+':'+f.containerId+':'+f.fileId));
-        const files=added.length?[...added,...cached.files]:cached.files;
-        filesCache.set(identity,{...cached,files,checked:Date.now()});
-        return files;
-      }).finally(()=>peeks.delete(identity));
+      peek=topUp(identity,key,fetcher,cached).finally(()=>peeks.delete(identity));
       peeks.set(identity,peek);
     }
     return peek;
@@ -161,7 +187,7 @@ async function accountFiles(key:string,fetcher:typeof fetch,fresh=false,onDiagno
   // A list begun by a caller that needs all of it (the TorBox guess) has no newest rows beside it yet.
   if(running){if(enough&&!newestPending.has(identity))askNewest(identity,key,fetcher,running);return fullOrNewest(identity,running,enough);}
   const task=(async()=>{
-    const all:any[]=[];let answered=0,failed=0,authFailed=0,lastError:unknown;
+    const all:any[]=[],ids=new Map<string,Set<number>>();let answered=0,failed=0,authFailed=0,lastError:unknown;
     await Promise.all(['torrents','usenet','webdl'].map(async kind=>{
       try {
         // Pages of 200: a large account's 1,000-item page (season packs, anime batches) passed the 10 MB response cap
@@ -177,6 +203,7 @@ async function accountFiles(key:string,fetcher:typeof fetch,fresh=false,onDiagno
         // The first page alone (most accounts fit in it), then the rest three pages at a time: 621 torrents took
         // 3.85 s page after page (2026-12-08), most of the time a subtitle request has.
         const first=await readSpan(0,TORBOX_PAGE);
+        ids.set(kind,new Set(first.map(item=>Number(item?.id))));
         for(const item of first)all.push(...torboxEntries(item,kind));
         for(let offset=TORBOX_PAGE,full=first.length===TORBOX_PAGE;full&&offset<TORBOX_LIST_CEILING;){
           const spans:Array<Promise<any[]>>=[];
@@ -198,21 +225,27 @@ async function accountFiles(key:string,fetcher:typeof fetch,fresh=false,onDiagno
     // A partial outage is not an authoritative empty inventory. Do not let it
     // conceal files for two minutes on the next retry.
     if(!failed){accountSizes.delete(identity);accountSizes.set(identity,all.length);while(accountSizes.size>2000)accountSizes.delete(accountSizes.keys().next().value!);}
-    if(!failed)filesCache.set(identity,{files:all,expires:Date.now()+(all.length?120000:15000),checked:Date.now()});
-    while(filesCache.size>50)filesCache.delete(filesCache.keys().next().value!);return all;
+    const now=Date.now();
+    if(!failed)saveList(identity,{files:all,ids,read:now,checked:now,expires:now+(all.length>=TORBOX_SLOW_LIST_FILES?TORBOX_LARGE_LIST_MS:all.length?TORBOX_LIST_MS:15000)});
+    return all;
   })().finally(()=>{pending.delete(identity);newestPending.delete(identity);});pending.set(identity,task);
   if(enough)askNewest(identity,key,fetcher,task);
   return fullOrNewest(identity,task,enough);
 }
 /** One TorBox account file, as listed (no download link yet). */
 export interface TorBoxEntry {containerId:number;fileId:number;kind:string;addedAt:number;container:string;name:string;size:number;hash?:string}
-/** The account's video files (cached two minutes; `fresh` asks TorBox again). */
+/** The account's video files (kept as in TORBOX_LIST_MS; `fresh` asks TorBox again, for a large account only its newest rows). */
 export function torboxInventory(key:string,fetcher:typeof fetch=publicFetch as typeof fetch,fresh=false,onDiagnostic?:VideoSourceOptions['onDiagnostic']):Promise<TorBoxEntry[]>{return accountFiles(key,fetcher,fresh,onDiagnostic);}
 /** A play link for one account file; nothing is added to the account. */
 export async function torboxLink(key:string,file:TorBoxEntry,fetcher:typeof fetch=publicFetch as typeof fetch):Promise<VideoFile|null>{
   const param={torrents:'torrent_id',usenet:'usenet_id',webdl:'web_id'}[file.kind as 'torrents'];if(!param)return null;
   const q=new URLSearchParams({token:key,[param]:String(file.containerId),file_id:String(file.fileId)});
-  const data=await sourceJson(`https://api.torbox.app/v1/api/${file.kind}/requestdl?${q}`,{},fetcher);
+  const data=await sourceJson(`https://api.torbox.app/v1/api/${file.kind}/requestdl?${q}`,{},fetcher).catch(error=>{
+    // The file may have been deleted since the list was read: an older list is read whole again on the next lookup.
+    const identity=hash(key),saved=filesCache.get(identity);
+    if(saved&&Date.now()-saved.read>TORBOX_LIST_MS&&!(error instanceof TimingError&&error.status===429))filesCache.delete(identity);
+    throw error;
+  });
   return typeof data.data==='string'&&isFetchableUrl(data.data)?{...file,url:data.data,source:'torbox'}:null;
 }
 // ---------- Premiumize ----------
