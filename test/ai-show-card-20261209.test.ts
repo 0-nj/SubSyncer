@@ -115,7 +115,7 @@ describe('the show card', () => {
   it('sends the card only the lines about people, with what each hint settles', () => {
     const cues = [cue(1, 1, 'Chemicals.'), cue(2, 2, 'Walter, Junior...'), cue(3, 3, "I don't want him\ndicking you around."), cue(4, 4, 'Okay, see you.'), cue(5, 5, 'Fine.'), cue(6, 6, 'What?')];
     const hints = new Map([[4, 'אתה בא?'], [5, 'בסדר.']]);
-    expect(cardDialogue(cues, hints, new Map([[6, 'high' as const]]))).toBe("2: Walter, Junior...\n3: I don't want him / dicking you around.\n4: Okay, see you. [hint: addressee m]\n6: What? [voice: high]");
+    expect(cardDialogue(cues, hints)).toBe("2: Walter, Junior...\n3: I don't want him / dicking you around.\n4: Okay, see you. [hint: addressee m]");
     // a source in a script the patterns do not read is sent whole
     expect(cardDialogue([cue(1, 1, 'Привет.'), cue(2, 2, 'Пока.')])).toBe('1: Привет.\n2: Пока.');
     expect(cardDialogue([cue(1, 1, 'Chemicals.')])).toBe('');

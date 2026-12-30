@@ -5,7 +5,7 @@ import {readRequestBody,RequestBodyLimitError} from './request-body.js';
 import {AI_PROMPT_VERSION} from './ai/provider.js';
 import {ResponseCache} from './response-cache.js';
 import {TimingCache,timingCacheDir,timingKey,EMBEDDED_TEXT_CACHE_POLICY} from './video-sync/cache.js';
-import {ACTIVITY_PAGE_LIMIT,dailyLimitDefault,effectiveDailyLimit,globalQueueLimit,queueLimit,homeServer,voiceGender} from './runtime-settings.js';
+import {ACTIVITY_PAGE_LIMIT,dailyLimitDefault,effectiveDailyLimit,globalQueueLimit,queueLimit,homeServer} from './runtime-settings.js';
 import {baseMediaId,parseMediaId} from './media-id.js';
 import { bypassAppLimits } from './testing-limits.js';
 import {beforeDeadline} from './search-readiness.js';
@@ -284,9 +284,6 @@ export class AISubtitleHTTP {
   /** Finds a Spanish/Portuguese/Russian/Polish subtitle of the title for gender hints (media-workflow.ts); optional. */
   private oracleResolver?: (config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras;/** The text being translated: tells which hint files line up. */source?:string})=>Promise<Array<{language:string;subtitle:string}>|{language:string;subtitle:string}|undefined>;
   setOracleResolver(resolver:(config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras;/** The text being translated: tells which hint files line up. */source?:string})=>Promise<Array<{language:string;subtitle:string}>|{language:string;subtitle:string}|undefined>){this.oracleResolver=resolver;}
-  /** Self-hosted servers (VOICE_GENDER=true): the video's voice pitch for AI gender hints (video-sync/voice-pitch.ts). */
-  private voiceResolver?: (config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras})=>Promise<import('./ai/voice.js').VoiceTrack|null>;
-  setVoiceResolver(resolver:(config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras})=>Promise<import('./ai/voice.js').VoiceTrack|null>){this.voiceResolver=resolver;}
   setQueueResolver(resolver:(config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras})=>Promise<QueueSource>){this.queueResolver=resolver;}
   /** Run the search resolver and record whether its subtitle came from a server-side provider. */
   private async resolveQueued(job:Job|undefined,config:Config,target:{mediaId:string;type:'movie'|'series';extras?:RequestExtras}):Promise<string>{
@@ -706,20 +703,14 @@ export class AISubtitleHTTP {
       // Arabic jobs also look up the genres (term packs) and a second-language subtitle for gender hints; both optional.
       const arabicJob=/^ar(?:-|$)/i.test(job.config.ai!.targetLanguage),mediaType=job.metadata.mediaType;
       // The played video's details: offered rows keep them as externalTarget, the preferred source (the main path when the
-      // install reads its videos) as embeddedTarget. Both count (2026-12-14: voice pitch never ran for preferred jobs).
+      // install reads its videos) as embeddedTarget. Both count.
       const playedHint=(job.externalTarget??job.embeddedTarget)?.hint;
       const oracleTask=arabicJob&&this.oracleResolver&&mediaType&&/^tt\d+(?::\d+:\d+)?$/.test(job.metadata.mediaId??'')
         ?beforeDeadline(this.oracleResolver(job.config,{mediaId:job.metadata.mediaId!,type:mediaType,extras:playedHint,source:subtitle}).catch(()=>undefined),Math.min(deadline,Date.now()+25000),()=>undefined):Promise.resolve(undefined);
-      // The whole audio is read once per video (minutes on a slow link): waited for up to VOICE_GENDER_WAIT_MS (default 4 min).
-      const voiceTask=arabicJob&&this.voiceResolver&&mediaType&&playedHint?.videoHash&&/^tt\d+(?::\d+:\d+)?$/.test(job.metadata.mediaId??'')
-        ?beforeDeadline(this.voiceResolver(job.config,{mediaId:job.metadata.mediaId!,type:mediaType,extras:playedHint}).catch(()=>null),Math.min(deadline-5*60000,Date.now()+(Number(process.env.VOICE_GENDER_WAIT_MS)||240000)),()=>null):Promise.resolve(null);
-      // For the log: why the voice pitch was not asked for (self-host VOICE_GENDER reads the video's audio).
-      const voiceSkip=!arabicJob?'not_arabic':!this.voiceResolver?'off':!mediaType?'no_media_type':!playedHint?.videoHash?'no_video_hash':!/^tt\d+(?::\d+:\d+)?$/.test(job.metadata.mediaId??'')?'no_imdb_id':undefined;
-      const [characters,facts,oracle,voice]=await Promise.all([beforeDeadline(castGenders(job.metadata.mediaId,job.metadata.mediaType),Math.min(deadline,Date.now()+6000),()=>undefined),
-        arabicJob?beforeDeadline(titleFacts(job.metadata.mediaId,job.metadata.mediaType),Math.min(deadline,Date.now()+6000),()=>undefined):Promise.resolve(undefined),oracleTask,voiceTask]);
+      const [characters,facts,oracle]=await Promise.all([beforeDeadline(castGenders(job.metadata.mediaId,job.metadata.mediaType),Math.min(deadline,Date.now()+6000),()=>undefined),
+        arabicJob?beforeDeadline(titleFacts(job.metadata.mediaId,job.metadata.mediaType),Math.min(deadline,Date.now()+6000),()=>undefined):Promise.resolve(undefined),oracleTask]);
       console.log(JSON.stringify({event:'ai_cast_list',mediaId:job.metadata.mediaId,characters:characters?characters.split(', ').length:0}));
-      if(voiceGender())console.log(JSON.stringify({event:'ai_voice',mediaId:job.metadata.mediaId,...(voice?{used:true,frames:voice.f0.length}:{used:false,reason:voiceSkip??'no_track'})}));
-      const result = await this.service().translate({deadlineAt:deadline, subtitle, characters, ...(facts?{titleFacts:facts}:{}), ...(oracle?{oracle}:{}), ...(voice?{voice}:{}), config: {...job.config.ai!,sourceLanguage:job.sourceLanguage??job.config.ai!.sourceLanguage}, scope: this.scope(job.owner), metadata: job.metadata, sharePublic, ...(website?{keepPrivate:true}:{}), beforeProvider:keyGate, beforeGenerate: () => { if (!this.valid(job)) throw Error('Installation revoked or AI configuration changed'); this.spend(job.config,job.owner,job.viewer); },onProgress:progress=>{job.progress=progress;job.updatedAt=Date.now();this.persist(job);},onPartial:srt=>{job.partial=srt;},shouldCancel:()=>!this.valid(job) });
+      const result = await this.service().translate({deadlineAt:deadline, subtitle, characters, ...(facts?{titleFacts:facts}:{}), ...(oracle?{oracle}:{}), config: {...job.config.ai!,sourceLanguage:job.sourceLanguage??job.config.ai!.sourceLanguage}, scope: this.scope(job.owner), metadata: job.metadata, sharePublic, ...(website?{keepPrivate:true}:{}), beforeProvider:keyGate, beforeGenerate: () => { if (!this.valid(job)) throw Error('Installation revoked or AI configuration changed'); this.spend(job.config,job.owner,job.viewer); },onProgress:progress=>{job.progress=progress;job.updatedAt=Date.now();this.persist(job);},onPartial:srt=>{job.partial=srt;},shouldCancel:()=>!this.valid(job) });
       job.result=undefined;job.partial=undefined;if(gateKey){this.keyGates.delete(gateKey);this.keyStrikes.delete(gateKey);}job.resultId=result.id;job.status='completed';job.failures=0;job.completedAt=Date.now();job.updatedAt=job.completedAt;console.log(JSON.stringify({event:'ai_translation_completed',mediaId:job.metadata.mediaId,source:job.sourceKind??'external',elapsedMs:job.completedAt-started,cacheHit:result.cacheHit,public:result.public}));job.sourceText=undefined;job.sourceUrl=undefined;job.error = undefined;this.persist(job);
       // Do not retain uploaded source text after a completed translation.
       const resultId=result.id;job.load=async()=>{const saved=await this.service().lookup(resultId);if(!saved)throw Error('Subtitle no longer available');return saved.srt;};

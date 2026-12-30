@@ -209,8 +209,6 @@ export function hintProblems(source: string, arabic: string, hint: string | unde
 }
 
 export interface ProblemOptions { dialect?: boolean; terms?: Term[]; /** the model's "g" for this cue */ gender?: string; /** context.characters */ characters?: string;
-  /** the voice heard during the line (voice.ts, self-hosted servers only) */ voice?: 'low' | 'high';
-  /** the voice of the line answered, probably the person addressed (voice.ts voiceHints) */ to?: 'low' | 'high';
   /** the same moment in a Hebrew or Slavic subtitle (oracle.ts) */ hint?: string }
 
 /** "Miss Akhmedova?" answered آنية ("vessel", Gemini 3.8 Flash, 2026-12-09): a title before a name must be there in Arabic. */
@@ -222,17 +220,6 @@ const TITLES: Array<[RegExp, RegExp, string]> = [
 export function titleProblems(source: string, arabic: string): string[] {
   const folded = foldArabic(arabic);
   for (const [re, ar, word] of TITLES) if (re.test(source) && !ar.test(folded)) return [`the title "${re.exec(source)![0].split(/\s/)[0]}" before the name is missing or misspelled: write ${word}`];
-  return [];
-}
-
-/** The voice heard during a line against the speaker in the model's "g": a high voice speaking as a man, or a low one as a woman. */
-export function voiceProblems(voice: 'low' | 'high' | undefined, g: string | undefined, to?: 'low' | 'high'): string[] {
-  const [, speaker, addressee] = /^([mfp?])>([mfp?])?/.exec((g ?? '').replace(/\s+/g, '')) ?? [];
-  if (voice === 'high' && speaker === 'm') return ['the voice heard in this line is high (a woman, or a child): check that the speaker is not a woman'];
-  if (voice === 'low' && speaker === 'f') return ['the voice heard in this line is low (a man): check that the speaker is not a man'];
-  // the answering voice is only "probably" the addressee: flagged once for a second look, and the model may keep its choice
-  if (to === 'high' && addressee === 'm') return ['the voice answering in this back-and-forth is a woman\'s: check that "you" is not a woman'];
-  if (to === 'low' && addressee === 'f') return ['the voice answering in this back-and-forth is a man\'s: check that "you" is not a man'];
   return [];
 }
 
@@ -462,7 +449,7 @@ export function arabicProblems(source: string, arabic: string, options: ProblemO
   if (stray) out.push(strayProblem(stray));
   const acronyms = [...new Set([...plain.matchAll(LATIN_ACRONYM)].map(m => m[0]).filter(word => word !== 'OK' && new RegExp(`(?<![A-Za-z0-9])${word}(?![A-Za-z0-9])`).test(source)))];
   if (acronyms.length) out.push(`acronym ${acronyms.join(', ')} left in Latin letters: write it in Arabic, by meaning or spelled out in Arabic letters`);
-  out.push(...genderProblems(source, arabic, options.gender, options.characters), ...titleProblems(source, plain), ...voiceProblems(options.voice, options.gender, options.to));
+  out.push(...genderProblems(source, arabic, options.gender, options.characters), ...titleProblems(source, plain));
   // the hint is checked only when the cast list and the line itself found nothing: one reason per line is enough
   if (!out.some(p => /addressed|speaker/.test(p))) out.push(...hintProblems(source, arabic, options.hint, options.gender));
   for (const term of options.terms ?? []) {

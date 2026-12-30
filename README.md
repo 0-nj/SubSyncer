@@ -91,7 +91,6 @@ All settings live in one file, `.env`, next to `docker-compose.yml`. Start from 
 | WebDAV: `AIOSTREAMS_WEBDAV_URL`, `_USER`, `_PASS` | Timing from the file you play in your own AIOStreams' Usenet or torrent library. Self-host only. |
 | AIOStreams log: `AIOSTREAMS_LOGS_URL`, `_USER`, `_PASS` | Timing to the file AIOStreams really played after a failover. Self-host only. |
 | `AUDIO_SYNC` | Timing by the voices, for videos with no subtitle track. Self-host only. |
-| `VOICE_GENDER` | Man or woman voice per line, for AI Arabic translation. Self-host only. |
 | `AI_SHARE` | Send your public AI Arabic subtitles and ad lines to the public SubSyncer for review, and get its approved subtitles and ad list back. Self-host only, off by default. |
 | `HOME_SERVER` | Real-Debrid and AllDebrid with the viewer's own key, and local AI links. Only on a server at home. |
 | `SELF_HOST_FEATURES=false` | Locks every self-host feature off on a public server. |
@@ -208,7 +207,7 @@ AIOStreams' log doesn't say which of its users played what, so SubSyncer matches
 
 ### Public servers
 
-Running a public server? Set `SELF_HOST_FEATURES=false`. Home server, sync by audio, voice gender, the WebDAV library and the AIOStreams log then stay off, even if a variable or a dashboard tick says otherwise.
+Running a public server? Set `SELF_HOST_FEATURES=false`. Home server, sync by audio, the WebDAV library and the AIOStreams log then stay off, even if a variable or a dashboard tick says otherwise.
 
 ## Audio sync
 
@@ -220,12 +219,6 @@ Some videos have no subtitle track to time by (many web releases and MP4 files).
 It reads six 30-second audio windows spread over the video (five more when those hold too few voices: music, fights, silence), finds where speech starts with a small speech-detection model and matches subtitle line starts to them. A shift is applied only when it is clear: at least three windows agree, at least 35% of the voices meet a line, and it fits clearly better than any shift a second away. Subtitles made for 25 or 24 fps are tried at those rates too, and an opening up to two minutes longer or shorter is found with stricter tests. A subtitle that fits nowhere is listed as it came.
 
 Audio is stored with the video, so a 30-second window costs about 30 seconds of the file: often 100–500 MB in all. That runs after the subtitle list answers; the timing is ready a minute or two later, for the next list and for the download. Limits: `AUDIO_SYNC_MAX_BYTES` per video (768 MiB) and `AUDIO_SYNC_DAILY_BYTES` per day (20 GiB). Audio results stay with the installation that read them and are not shared.
-
-### Voice gender for AI Arabic (self-hosted only)
-
-Arabic changes its words for the gender of who speaks and who is addressed, and English often does not say. With `VOICE_GENDER=true` in `.env` (or the **Self-host** tab's voice gender tick), an AI Arabic translation of a video you play first hears the video's whole audio once, measures the pitch of the voice on each line and tells the model "low" (almost always a man) or "high" (a woman or a child). The model and the quality check use it for the speaker only, never for who is addressed.
-
-It reads the **whole** file (up to `VOICE_GENDER_MAX_GB`, 8 GB) through your own debrid or AIOStreams connection, and decodes the audio on this server (a minute or two of CPU for an episode). The translation waits for it up to `VOICE_GENDER_WAIT_MS` (4 minutes) and then goes on without it. The result stays in memory for 24 hours for that video and installation. Off by default; the public addon leaves it off.
 
 ### Share AI subtitles and ad lines (self-hosted only)
 

@@ -17,9 +17,7 @@ import {beforeDeadline} from '../search-readiness.js';
 import {videoTimingDeadline} from '../playback-budget.js';
 import {guessTorBoxFile,type GuessOptions,type VideoGuess} from './guess.js';
 import {aioLogsConfig,clickedFile} from './aio-logs.js';
-import {audioSync,audioMaxMb,audioDailyGb,audioOnly,homeServer,voiceGender} from '../runtime-settings.js';
-import {sampleVoice} from './voice-pitch.js';
-import type {VoiceTrack} from '../ai/voice.js';
+import {audioSync,audioMaxMb,audioDailyGb,audioOnly,homeServer} from '../runtime-settings.js';
 import {sampleSpeech,AUDIO_DENSE_POINTS,AUDIO_DENSE_SECONDS,AUDIO_FIRST_POINTS,type SpeechReference} from './audio.js';
 import {fitToSpeech} from '../verify/speech-timing.js';
 /** `language` (normalized, e.g. en/ar) and `sdh` rank how far a track's timing is trusted; older cached references lack them. */
@@ -167,8 +165,6 @@ export class VideoTimingService {
   private backgroundDay={day:'',bytes:0};
   private audio:Array<()=>Promise<void>>=[];
   private audioKeys=new Set<string>();
-  /** Voice pitch per video and installation (voiceTrack), kept 24 h; a running read is shared. */
-  private voices=new Map<string,{track:Promise<VoiceTrack|null>;expires:number}>();
   private audioFailures=new Map<string,number>();
   /** Extra windows the host refused: when a later play may ask for them again, and the tries so far (DENSE_TRIES). */
   private denseRetry=new Map<string,{at:number;tries:number}>();
@@ -598,45 +594,6 @@ export class VideoTimingService {
       }finally{reader.close();this.backgroundDay.bytes+=reader.bytesRead;}
     });
     void this.drainBackground(key);
-  }
-  /**
-   * Self-hosted servers only (VOICE_GENDER=true): the whole audio of the video the viewer plays, as a pitch track for AI
-   * gender hints (ai/voice.ts). Reads the whole file, at most VOICE_GENDER_MAX_GB (default 8) and 10 minutes; one read per
-   * video and installation, kept 24 h, so a caller that stops waiting leaves it running for the next job.
-   */
-  voiceTrack(config:Config,hint:RequestExtras,type:string,id:string):Promise<VoiceTrack|null>{
-    if(!voiceGender()||!hint.videoHash)return Promise.resolve(null);
-    const key=timingKey(['voice-v2',this.scopedKey(config,hint)]),now=Date.now(),kept=this.voices.get(key);
-    if(kept&&kept.expires>now)return kept.track;
-    // A translation job carries the config of the list that offered it, with that list's answer deadline long past: the
-    // file search would end before it began (2026-12-14, From S04E10: no_candidates). This read has its own 10 minutes.
-    const {playbackDeadlineAt:_listDeadline,...background}=config;
-    const track=this.readVoice(background,hint,type,id).catch(()=>null);
-    this.voices.set(key,{track,expires:now+24*3600_000});
-    while(this.voices.size>100)this.voices.delete(this.voices.keys().next().value!);
-    // a failed read may be tried again after ten minutes
-    void track.then(found=>{if(!found){const row=this.voices.get(key);if(row)row.expires=Math.min(row.expires,Date.now()+10*60_000);}});
-    return track;
-  }
-  private async readVoice(config:Config,hint:RequestExtras,type:string,id:string):Promise<VoiceTrack|null>{
-    const started=Date.now(),deadline=started+10*60_000,maxBytes=Math.max(1,Number(process.env.VOICE_GENDER_MAX_GB)||8)*1024**3;
-    const files=await this.files(config,hint,type,id,15000);
-    if(!files.length)console.log(JSON.stringify({event:'video_voice_failure',mediaId:id,code:'no_candidates'}));
-    const origins=(config.streamAddons??[]).map(url=>new URL(url).origin);
-    for(const file of files){
-      if(Date.now()>=deadline)break;
-      const reader=this.reader(file,origins,id,()=>'audio',deadline,maxBytes,10*60_000);
-      try{
-        const head=await reader.read(0,65535),tail=await reader.read(head.size-65536,head.size-1,head.url);
-        if(videoHash(head.size,head.bytes,tail.bytes)!==hint.videoHash!.toLowerCase()){console.log(JSON.stringify({event:'video_voice_failure',mediaId:id,source:file.source,code:'hash_mismatch'}));continue;}
-        if(head.size>maxBytes){console.log(JSON.stringify({event:'video_voice_failure',mediaId:id,source:file.source,code:'read_budget',bytes:head.size}));return null;}
-        const track=await sampleVoice(reader,head.url,head.size,deadline);
-        console.log(JSON.stringify({event:track?'video_voice_ready':'video_voice_failure',mediaId:id,source:file.source,bytes:reader.bytesRead,elapsedMs:Date.now()-started,...(track?{frames:track.f0.length}:{code:'no_usable_tracks'})}));
-        return track;
-      }catch(error){console.log(JSON.stringify({event:'video_voice_failure',mediaId:id,source:file.source,elapsedMs:Date.now()-started,...timingFailure(error)}));}
-      finally{reader.close();}
-    }
-    return null;
   }
   /** Any source: a background read of audio windows (audio.ts) times subtitles by the voices (verify/speech-timing.ts).
    *  Kept for this installation's connections only (trusted: false), never shared. True while one is queued or running. */

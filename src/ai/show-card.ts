@@ -25,7 +25,7 @@ const MAX_DIALOGUE_CHARACTERS = 60_000, MAX_PEOPLE = 30, CARD_TEXT = 1500;
 const CACHE_MS = 24 * 3600_000; // a failure only 10 minutes
 const cache = new Map<string, { card: ShowCard | null; at: number }>();
 
-const PROMPT = `You prepare a show card for a translator who will turn this episode's subtitles into Arabic a few hundred lines at a time. Read the dialogue first: the lines of the episode that name or describe people, one per cue ("id: text"; ids are not consecutive), sometimes with [hint: speaker f, addressee m], what the verb forms of a Hebrew or Slavic subtitle of the same moment show, and [voice: low/high], the pitch of the voice heard: low is almost always a man, high a woman or a child.
+const PROMPT = `You prepare a show card for a translator who will turn this episode's subtitles into Arabic a few hundred lines at a time. Read the dialogue first: the lines of the episode that name or describe people, one per cue ("id: text"; ids are not consecutive), sometimes with [hint: speaker f, addressee m], what the verb forms of a Hebrew or Slavic subtitle of the same moment show.
 List the people who speak or are spoken about, at most ${MAX_PEOPLE}, most important first. For each give:
 - "name": as written in the dialogue (full name if it appears);
 - "arabic": the usual Arabic spelling of that name;
@@ -46,17 +46,17 @@ const NAME = /(?<![.!?…]\s*|^\s*(?:[-–]\s*)?|\n\s*(?:[-–]\s*)?)\b\p{Lu}\p{
 function personLine(text: string): boolean { return PEOPLE.test(text) || NAME.test(text); }
 
 /**
- * Dialogue for the card: "id: text" for the lines that tell about people (a name, a pronoun, a title, a hint verb form
- * or a voice), not the whole episode (2026-12-09: 30k input tokens a card, 140 of 675 lines kept in Breaking Bad).
+ * Dialogue for the card: "id: text" for the lines that tell about people (a name, a pronoun, a title, or a hint verb
+ * form), not the whole episode (2026-12-09: 30k input tokens a card, 140 of 675 lines kept in Breaking Bad).
  * Hints come as what they settle ("[hint: addressee f]"), not as text. Evenly thinned when still very long.
  */
-export function cardDialogue(cues: AICue[], hints?: Map<number, string>, voices?: Map<number, 'low' | 'high'>): string {
+export function cardDialogue(cues: AICue[], hints?: Map<number, string>): string {
   const latin = cues.filter(cue => /[A-Za-z]/.test(cue.text)).length >= cues.length / 2;
   const lines: string[] = [];
   for (const cue of cues) {
-    const found = hintGenderTag(hintGender(hints?.get(cue.id))), voice = voices?.get(cue.id);
-    if (latin && !found && !voice && !personLine(cue.text)) continue;
-    lines.push(`${cue.id}: ${cue.text.replace(/\s*\n\s*/g, ' / ')}${found ? ` [hint: ${found}]` : ''}${voice ? ` [voice: ${voice}]` : ''}`);
+    const found = hintGenderTag(hintGender(hints?.get(cue.id)));
+    if (latin && !found && !personLine(cue.text)) continue;
+    lines.push(`${cue.id}: ${cue.text.replace(/\s*\n\s*/g, ' / ')}${found ? ` [hint: ${found}]` : ''}`);
   }
   let total = lines.reduce((sum, line) => sum + line.length + 1, 0);
   if (total <= MAX_DIALOGUE_CHARACTERS) return lines.join('\n');
@@ -139,8 +139,8 @@ export function mergeNames(names: Record<string, string> | undefined, card: Show
 }
 
 /** One request with the user's model and key; undefined on any failure or timeout. Kept 24 h per subtitle and model. */
-export async function showCard(cues: AICue[], config: AIConfig, input: { title?: string; characters?: string; hints?: Map<number, string>; voices?: Map<number, 'low' | 'high'> }, options: { fetch?: typeof fetch; deadlineAt?: number } = {}): Promise<ShowCard | undefined> {
-  const dialogue = cardDialogue(cues, input.hints, input.voices);
+export async function showCard(cues: AICue[], config: AIConfig, input: { title?: string; characters?: string; hints?: Map<number, string> }, options: { fetch?: typeof fetch; deadlineAt?: number } = {}): Promise<ShowCard | undefined> {
+  const dialogue = cardDialogue(cues, input.hints);
   if (!dialogue) return undefined; // no line tells about anyone
   const key = createHash('sha256').update(JSON.stringify([config.provider, config.baseUrl ?? '', config.model, input.title ?? '', input.characters ?? '', dialogue])).digest('hex');
   const now = Date.now(), kept = cache.get(key);

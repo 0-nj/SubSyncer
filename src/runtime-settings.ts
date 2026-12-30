@@ -16,15 +16,13 @@ export interface RuntimeSettings {
  homeServer:boolean;
  /** Test: time only by audio; the video's own subtitle tracks and other timing references are ignored (see audioOnly()). */
  audioOnly:boolean;
- /** AI Arabic translation hears the played video's voices for speaker gender (see voiceGender()). */
- voiceGender:boolean;
  /** Send this server's public AI subtitles to the SubSyncer hub and read its reviewed ones back (see aiShare()). */
  aiShare:boolean;
  /** Self-hosted services left out (AIOStreams service ids, or 'other' for any service not in SELF_HOST_SERVICES). */
  selfHostOff:string[];
  /** Audio sync reads per video (MB) and per day (GB). */
  audioMaxMb:number;audioDailyGb:number;
- /** SELF_HOST_FEATURES=false: home server, audio sync, audio-only, voice gender, WebDAV and the AIOStreams log are off whatever else says (see selfHostLocked()). */
+ /** SELF_HOST_FEATURES=false: home server, audio sync, audio-only, WebDAV and the AIOStreams log are off whatever else says (see selfHostLocked()). */
  selfHostLocked:boolean;
  /** Your own AIOStreams (Self-host tab, else environment). Passwords never leave the server: only whether one is set. */
  aiostreams:AioServerView;
@@ -58,7 +56,7 @@ export function dailyLimitDefault(name:keyof typeof DAILY_ENV):number{
 /** The one place daily allowances resolve: admin override, else environment default. 0 means unlimited. */
 export function effectiveDailyLimit(name:keyof typeof DAILY_ENV):number{return runtimeLimit(name,dailyLimitDefault(name));}
 export function runtimeSettings():RuntimeSettings{
- return {aiDailyLimit:effectiveDailyLimit('aiDailyLimit'),syncDailyLimit:effectiveDailyLimit('syncDailyLimit'),queueLimit:queueLimit(),searchTimeoutMs:runtimeLimit('searchTimeoutMs',20000),verifyTimeoutMs:runtimeLimit('verifyTimeoutMs',Number(process.env.VERIFY_TIMEOUT_MS)||2500),testingBypassEnabled:runtimeOverrides().testingBypassEnabled!==false,disabledUsers:runtimeOverrides().disabledUsers??[],audioSync:audioSync(),audioOnly:audioOnly(),voiceGender:voiceGender(),aiShare:aiShare(),homeServer:homeServer(),selfHostOff:selfHostOff(),audioMaxMb:audioMaxMb(),audioDailyGb:audioDailyGb(),selfHostLocked:selfHostLocked(),aiostreams:aioServerView()};
+ return {aiDailyLimit:effectiveDailyLimit('aiDailyLimit'),syncDailyLimit:effectiveDailyLimit('syncDailyLimit'),queueLimit:queueLimit(),searchTimeoutMs:runtimeLimit('searchTimeoutMs',20000),verifyTimeoutMs:runtimeLimit('verifyTimeoutMs',Number(process.env.VERIFY_TIMEOUT_MS)||2500),testingBypassEnabled:runtimeOverrides().testingBypassEnabled!==false,disabledUsers:runtimeOverrides().disabledUsers??[],audioSync:audioSync(),audioOnly:audioOnly(),aiShare:aiShare(),homeServer:homeServer(),selfHostOff:selfHostOff(),audioMaxMb:audioMaxMb(),audioDailyGb:audioDailyGb(),selfHostLocked:selfHostLocked(),aiostreams:aioServerView()};
 }
 const savedAio=():SavedAio|undefined=>{const v=(runtimeOverrides() as {aiostreams?:unknown}).aiostreams;return v&&typeof v==='object'&&!Array.isArray(v)?v as SavedAio:undefined;};
 const str=(v:unknown)=>typeof v==='string'?v:'';
@@ -114,9 +112,9 @@ export function selfHostLocked():boolean{return process.env.SELF_HOST_FEATURES?.
 export function lockedSelfHostSettings():string[]{
  if(!selfHostLocked())return [];
  const saved=runtimeOverrides(),on=(name:string)=>process.env[name]?.trim().toLowerCase()==='true';
- return [...(['homeServer','audioSync','audioOnly','voiceGender','aiShare'] as const).filter(name=>saved[name]===true),...['HOME_SERVER','AUDIO_SYNC','AUDIO_ONLY','VOICE_GENDER','AI_SHARE'].filter(on),...['AIOSTREAMS_WEBDAV_URL','AIOSTREAMS_LOGS_URL'].filter(name=>!!process.env[name]?.trim()),...(savedAio()?.url?['aiostreams']:[])];
+ return [...(['homeServer','audioSync','audioOnly','aiShare'] as const).filter(name=>saved[name]===true),...['HOME_SERVER','AUDIO_SYNC','AUDIO_ONLY','AI_SHARE'].filter(on),...['AIOSTREAMS_WEBDAV_URL','AIOSTREAMS_LOGS_URL'].filter(name=>!!process.env[name]?.trim()),...(savedAio()?.url?['aiostreams']:[])];
 }
-const LOCKED_SETTINGS=new Set(['homeServer','audioSync','audioOnly','voiceGender','aiostreams','aiShare']);
+const LOCKED_SETTINGS=new Set(['homeServer','audioSync','audioOnly','aiostreams','aiShare']);
 /** Self-hosted servers only (2026-12-15): public AI subtitles made here are sent to the SubSyncer hub (AI_SHARE_URL, default
  *  https://subsyncer.wixct.cc) for review, and the hub's reviewed ones are read back for the title played (ai/share.ts).
  *  Off unless AI_SHARE=true or the admin's Self-host tab turns it on (the tab wins). A public server (SELF_HOST_FEATURES=false)
@@ -142,14 +140,6 @@ export function audioOnly():boolean{
  if(selfHostLocked())return false;
  const saved=runtimeOverrides().audioOnly;
  return typeof saved==='boolean'?saved:process.env.AUDIO_ONLY?.trim().toLowerCase()==='true';
-}
-/** Self-hosted servers only (2026-12-09): AI Arabic translation hears the video's whole audio once and tells the model
- *  whether each line's voice is low or high (video-sync/voice.ts). Reads the whole file, so off unless VOICE_GENDER=true or
- *  the admin's Self-host tab turns it on (2026-12-14; the tab wins); the public addon leaves it off. */
-export function voiceGender():boolean{
- if(selfHostLocked())return false;
- const saved=runtimeOverrides().voiceGender;
- return typeof saved==='boolean'?saved:process.env.VOICE_GENDER?.trim().toLowerCase()==='true';
 }
 export function audioSync():boolean{
  if(selfHostLocked())return false;
@@ -190,7 +180,6 @@ export function saveRuntimeSettings(input:unknown):RuntimeSettings{
   else if(name==='homeServer'){if(typeof value!=='boolean')throw Error('Choose whether this is a home server');next[name]=value;}
   else if(name==='audioSync'){if(typeof value!=='boolean')throw Error('Choose whether audio sync is enabled');next[name]=value;}
   else if(name==='aiShare'){if(typeof value!=='boolean')throw Error('Choose whether AI subtitles are shared');next[name]=value;}
-  else if(name==='voiceGender'){if(typeof value!=='boolean')throw Error('Choose whether voice gender is enabled');next[name]=value;}
   else if(name==='audioOnly'){if(typeof value!=='boolean')throw Error('Choose whether to time by audio only');next[name]=value;}
   else if(name==='selfHostOff'){if(!Array.isArray(value)||value.some(id=>typeof id!=='string'||!(knownServices.has(id)||id==='other')))throw Error('Unknown self-hosted service');next[name]=[...new Set(value)];}
   else if(name==='aiostreams'){const aio=parseAio(value);if(aio)next[name]=aio;else delete next[name];}
