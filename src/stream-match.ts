@@ -69,6 +69,23 @@ export function countryTag(parsedTitle:string|undefined,release:string|undefined
  return parsedTitle?COUNTRY_TAG.exec(parsedTitle.trim().split(/\s+/).at(-1)!)?.[1]:undefined;
 }
 
+/** The known names in comparable form, kept with their list: one list is compared with hundreds of rows. */
+const normalised=new WeakMap<Name[],(Name&{norm:string})[]>();
+function knownNames(names:Name[]):(Name&{norm:string})[]{
+ let known=normalised.get(names);
+ if(!known){known=names.map(n=>({...n,norm:normaliseTitle(n.title)})).filter(n=>n.norm);normalised.set(names,known);}
+ return known;
+}
+/**
+ * A quick look before the slow reading of a release name: false when none of the names is written in the text, so
+ * matchTitle (exact) could not match it. A country at the end of a name may be missing, as matchTitle puts it back.
+ */
+export function mentionsTitle(names:Name[]):(text:string)=>boolean{
+ const countries=Object.entries(COUNTRIES).flat(2).map(normaliseTitle),wanted=new Set<string>();
+ for(const {norm} of knownNames(names)){wanted.add(norm);for(const c of countries)if(norm.length>c.length&&norm.endsWith(c))wanted.add(norm.slice(0,-c.length));}
+ return text=>{const plain=normaliseTitle(text);for(const w of wanted)if(plain.includes(w))return true;return false;};
+}
+
 export interface TitleMatch {matched:boolean;lang?:string;country?:string}
 /**
  * Exact (threshold 1) or near (below 1) match of a stream's title against the known names. Tries the title
@@ -78,7 +95,7 @@ export interface TitleMatch {matched:boolean;lang?:string;country?:string}
 export function matchTitle(parsed:string|undefined,names:Name[],release?:string,threshold=MATCHING.title.threshold):TitleMatch{
  if(!parsed)return {matched:false};
  parsed=parsed.slice(0,MAX_MATCH_CHARS);
- const known=names.map(n=>({...n,norm:normaliseTitle(n.title)})).filter(n=>n.norm);
+ const known=knownNames(names);
  const tag=countryTag(parsed,release);
  const bare=tag?parsed.replace(new RegExp(`[\\s._\\-(\\[]*${tag}[)\\]]?\\s*$`),'').trim():parsed;
  const parts=new Set<string>();

@@ -13,6 +13,17 @@ function release():void {
 }
 /** Let waiting requests, timers and downloads run, then go on with `label`. */
 export const breathe=(label:string):Promise<void>=>new Promise(go=>{if(waiting.push({label,go})===1)next(release);});
+/** Work on many small things (reading release names): call it before each one, it breathes once `ms` have gone by. */
+export function pacer(label:string,ms=20):()=>Promise<void>|undefined {
+  let since=performance.now();
+  return ()=>performance.now()-since<ms?undefined:breathe(label).then(()=>{since=performance.now();});
+}
+/** `Promise.all(items.map(work))` for computing: one after another, handing the thread back on the way. */
+export async function mapPaced<T,R>(label:string,items:readonly T[],work:(item:T,index:number)=>Promise<R>|R):Promise<R[]> {
+  const pause=pacer(label),out:R[]=[];
+  for(const [i,item] of items.entries()){await pause();out.push(await work(item,i));}
+  return out;
+}
 const EVERY_MS=500,LOG_MS=2000;
 /** Logs `server_blocked` when the thread was held for 2 s or more, with the checking work that ran last. cpuMs far below ms:
  *  the thread waited for the disk, or other containers had the CPU. gcMs: how much of it was memory cleaning; heapMb: memory in use. */

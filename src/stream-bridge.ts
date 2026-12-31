@@ -1,3 +1,4 @@
+import {mapPaced,pacer} from './breathe.js';
 import {createHash} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {PrivateCipher,privateKey} from './private-records.js';
@@ -250,13 +251,13 @@ export class StreamBridge {
   try{
    const empty=():StreamFacts=>({visualTags:[],audioTags:[],audioChannels:[],languages:[],subtitles:[],subtitleTracks:[]});
    const imdb=/^(tt\d+)/.exec(id)?.[1];
-   const [facts,m,info,rules]=await Promise.all([Promise.all(rows.map(r=>streamFacts(r).catch(empty))),meta??Promise.resolve(null),
+   const [facts,m,info,rules]=await Promise.all([mapPaced('stream_names',rows,r=>streamFacts(r).catch(empty)),meta??Promise.resolve(null),
     imdb?tmdbInfo(imdb,type).catch(()=>null):Promise.resolve(null),rankRulesReady()]);
    const se=/:(\d+):(\d+)$/.exec(id),season=se?Number(se[1]):undefined,episode=se?Number(se[2]):undefined;
    const episodeTitles=info?.id&&type==='series'&&season!==undefined&&episode!==undefined?await beforeDeadline(tmdbEpisodeTitles(info.id,season,episode),Date.now()+2500,()=>[]):undefined;
    const req={imdb,type,season,episode,isAnime:m?.isAnime===true,episodeTitles};
    // AIOStreams-style matching (stream-match.ts); a match that would leave nothing leaves everything
-   const verdicts=rows.map((r,i)=>judge(facts[i]!,info,req,[r.name,r.title,r.description].filter(x=>typeof x==='string').join(' ').slice(0,3000)));
+   const verdicts=await mapPaced('stream_match',rows,(r,i)=>judge(facts[i]!,info,req,[r.name,r.title,r.description].filter(x=>typeof x==='string').join(' ').slice(0,3000)));
    const why=verdicts.map(v=>v.why);
    let idx=rows.map((_,i)=>i).filter(i=>!why[i]);
    const reasons:Record<string,number>={};for(const w of why)if(w)reasons[w]=(reasons[w]??0)+1;
@@ -283,7 +284,9 @@ export class StreamBridge {
    const arabic=await arabicSubtitles(subs,format.langPref);
    const count={embedded:0,matched:0,none:0,sharedBySize:0};
    const rows:{stream:any;raw:any;facts:StreamFacts;size?:number;embedded:boolean;percent?:number}[]=[];
+   const pause=pacer('stream_rows');
    for(const stream of streams){
+    await pause();
     const raw=stream.__raw??stream;
     try{
      const facts={...await streamFacts(raw),...(raw.__rank??{})},embedded=hasEmbeddedLanguage(facts,raw,format.langPref[0]!);

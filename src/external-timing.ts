@@ -1,3 +1,4 @@
+import {mapPaced} from './breathe.js';
 import {spendsQuota} from './download-budget.js';
 import {join} from 'node:path';
 import type {Config} from './config.js';
@@ -58,10 +59,10 @@ export class ExternalTimingService {
    const target=await parseRelease(extras.filename??'');
    const seen=new Set<string>();
    const available=await beforeDeadline(sources(),deadline-3000,()=>[]);
-   const candidates=await Promise.all(available.filter(s=>{
+   const candidates=await mapPaced('english_names',available.filter(s=>{
     if(canonicalLanguage(s.lang)!=='en'||s.machineTranslated||s.sharedAI||seen.has(s.url))return false;
     seen.add(s.url);return true;
-   }).map(async raw=>({raw,parsed:await parseRelease(String(raw.releaseName??raw.fileName??raw.title??raw.label??raw.id))})));
+   }),async raw=>({raw,parsed:await parseRelease(String(raw.releaseName??raw.fileName??raw.title??raw.label??raw.id))}));
    candidates.sort((a,b)=>Number(hasHashMatch(b.raw,extras))-Number(hasHashMatch(a.raw,extras))||Number(b.parsed.group===target.group)-Number(a.parsed.group===target.group)||Number(!!a.raw.downloadLimited)-Number(!!b.raw.downloadLimited));
    // A long anime (One Piece) is filed as one running season: "One Piece - 748" or S01E748 is S18E2's subtitle.
    const episode=/^tt\d+:(\d+):(\d+)$/.exec(id),imdb=id.split(':')[0]!;

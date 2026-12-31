@@ -7,6 +7,7 @@
  * AIOStreams sends its parsed file data (streamData) to callers whose User-Agent starts with "AIO"; other
  * addons are read from their file name, behaviorHints and text.
  */
+import {mapPaced} from './breathe.js';
 import {parseRelease} from './parse/release.js';
 import {episodeMatch} from './score/score.js';
 import {canonicalLanguage,languageAliases} from './languages.js';
@@ -126,8 +127,8 @@ export interface ArabicSubtitle {names:string[];parsed:ParsedRelease}
 export async function arabicSubtitles(subs:RawSubtitle[],langPref:string[]):Promise<ArabicSubtitle[]> {
  const wanted=new Set(langPref.map(canonicalLanguage));
  const human=subs.filter(s=>!s.machineTranslated&&s.providerAi!==true&&wanted.has(canonicalLanguage(s.lang??''))).slice(0,300);
- return Promise.all(human.map(async s=>{const names=[s.releaseName,s.fileName,s.title,s.label].filter((x):x is string=>typeof x==='string'&&x.trim().length>0).flatMap(x=>x.split(/\s*\/\s*|\n/)).map(x=>x.trim()).filter(Boolean).slice(0,12);
-  return {names,parsed:await parseRelease(releaseOf(s))};}));
+ return mapPaced('stream_names',human,async s=>{const names=[s.releaseName,s.fileName,s.title,s.label].filter((x):x is string=>typeof x==='string'&&x.trim().length>0).flatMap(x=>x.split(/\s*\/\s*|\n/)).map(x=>x.trim()).filter(Boolean).slice(0,12);
+  return {names,parsed:await parseRelease(releaseOf(s))};});
 }
 
 /**

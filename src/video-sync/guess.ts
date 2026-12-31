@@ -14,7 +14,8 @@ import type { Config } from '../config.js';
 import type { RequestExtras } from '../types.js';
 import { publicFetch } from '../public-fetch.js';
 import { streamFacts } from '../stream-format.js';
-import { judge, tmdbInfo, type TitleInfo } from '../stream-match.js';
+import { mapPaced } from '../breathe.js';
+import { judge, mentionsTitle, tmdbInfo, type TitleInfo } from '../stream-match.js';
 import { torboxInventory, torboxLink, type TorBoxEntry, type VideoFile } from './sources.js';
 
 /** 'log': the file clicked in the server owner's own AIOStreams (aio-logs.ts, clickedFile). */
@@ -89,9 +90,21 @@ export async function guessTorBoxFile(config: Config, hint: RequestExtras, type:
   if (!imdb) return null;
   const info = await (options.info ?? tmdbInfo)(imdb, type).catch(() => null);
   if (!info) return null;
+  // Accounts hold up to 24,000 files. Reading every name in one go stood the server still for 5 s at 5,000 files
+  // (2026-12-31): names without the title are passed over, the rest are read in turns and only once per guess.
+  const mentions = mentionsTitle(info.titles), known = new Map<string, boolean>();
+  const isTitle = async (f: TorBoxEntry) => {
+    const name = `${f.container}\n${f.name}`;
+    let yes = known.get(name);
+    if (yes === undefined) {
+      yes = (mentions(f.name) || mentions(f.container)) && await fileIsTitle(f, info, type, id).catch(() => false);
+      known.set(name, yes);
+    }
+    return yes;
+  };
   const titleFiles = async (fresh: boolean) => {
     const inventory = await torboxInventory(key, fetcher, fresh);
-    const checked = await Promise.all(inventory.map(async f => (await fileIsTitle(f, info, type, id).catch(() => false)) ? f : null));
+    const checked = await mapPaced('torbox_guess', inventory, async f => (await isTitle(f)) ? f : null);
     return distinct(checked.filter((f): f is TorBoxEntry => !!f));
   };
   // Cached list first; a list without a recent file is asked again fresh, then once more after a short pause.

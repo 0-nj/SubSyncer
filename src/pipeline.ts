@@ -25,7 +25,7 @@ const shareableRow=(raw:RawSubtitle)=>isTrustedSubtitleOrigin(raw)&&raw.machineT
 import type { Candidate, ParsedRelease, RawSubtitle, RequestExtras, SubtitleOrigin } from './types.js';
 import { DEFAULT_FETCH_OPTIONS, fetchAndInspect, inspectContent, withAlignment, type Fetched } from './verify/fetch.js';
 import { align, isTrustworthy, type Alignment, type Timeline } from './verify/cues.js';
-import { breathe } from './breathe.js';
+import {breathe,mapPaced} from './breathe.js';
 import { isShiftSafeToApply } from './shift/rewrite.js';
 import { buildShiftPath, isFetchableUrl,rewriteSubtitle, sharedSyncBody } from './shift/route.js';
 import { WorkLimiter, WorkDeadlineError, workLimit } from './work-limit.js';
@@ -50,8 +50,7 @@ export function releaseTextOf(raw: RawSubtitle): string {
 }
 
 export async function buildCandidates(subs: RawSubtitle[]): Promise<Candidate[]> {
-  return Promise.all(
-    subs.map(async (raw) => {
+  return mapPaced('list_names', subs, async (raw) => {
       const releaseText = releaseTextOf(raw);
       return {
         raw:{...raw,selectionRecheck:false},
@@ -60,8 +59,7 @@ export async function buildCandidates(subs: RawSubtitle[]): Promise<Candidate[]>
         score: 0,
         reasons: [],
       };
-    }),
-  );
+    });
 }
 
 /** Consensus = the medoid timeline (best total agreement), not the top score, which can be arbitrary. */
