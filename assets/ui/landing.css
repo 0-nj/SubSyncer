@@ -1,11 +1,11 @@
 /* SubSyncer landing 2.0 — "the sentence is the layout": a subtitle is a sentence that must land on its frame.
  * Black and white; tokens come from mono.css. Five type steps: 13 · 17 · 22 · display-2 · display-1. */
 .landing{--gutter:clamp(16px,2.4vw,32px);--t-small:13px;--t-body:17px;--t-lead:22px;--t-d2:clamp(40px,5.2vw,84px);--t-d1:clamp(56px,8.2vw,140px);
- margin:0;background:var(--paper);color:var(--ink);font-family:var(--font-body);font-size:var(--t-body);line-height:1.55;-webkit-font-smoothing:antialiased}
+ margin:0;background:var(--paper);color:var(--ink);font-family:var(--font);font-size:var(--t-body);line-height:1.55;-webkit-font-smoothing:antialiased}
 .landing *,.landing *::before,.landing *::after{box-sizing:border-box}
 .landing a{color:inherit}
 .landing h1,.landing h2,.landing p,.landing ol{margin:0}
-.landing :is(h1,h2){font-family:var(--font-display);font-weight:700;letter-spacing:-.045em;line-height:.98}
+.landing :is(h1,h2){font-family:var(--font-title);font-weight:700;letter-spacing:-.045em;line-height:.98}
 :root[lang=ar] .landing :is(h1,h2,.play-link h3){letter-spacing:0;line-height:1.25}
 .landing :focus-visible{outline:2px solid var(--ink);outline-offset:4px}
 .visually-hidden{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -14,7 +14,7 @@
 
 /* ---------- Header: logo left, three controls right ---------- */
 .landing-header{position:sticky;top:0;z-index:30;background:var(--paper);display:flex;align-items:center;justify-content:space-between;height:76px;padding-inline:var(--gutter);direction:ltr}
-.landing-brand{display:inline-flex;align-items:center;gap:10px;font-weight:700;font-size:20px;letter-spacing:-.03em;text-decoration:none;font-family:"Rethink Sans",system-ui,sans-serif}
+.landing-brand{display:inline-flex;align-items:center;gap:10px;font-weight:700;font-size:20px;letter-spacing:-.03em;text-decoration:none;font-family:var(--font-title)}
 .landing-brand img{width:36px;height:36px}
 .js .landing-brand .brand-mark{opacity:0}
 .js .is-docked .landing-brand .brand-mark{opacity:1}
@@ -44,9 +44,9 @@
 .screen{position:absolute;left:8%;right:8%;top:0;aspect-ratio:4/3;max-height:96%;margin-inline:auto;transform-style:preserve-3d;transform:rotateY(-16deg) rotateX(5deg);background:#000;border-radius:6px}
 .screen::after{content:"";position:absolute;inset:0;border-radius:6px;background:#1a1a1a;transform:translateZ(-16px)}
 .screen .scene-film{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:6px;transform:translateZ(1px)}
-.cue{position:absolute;left:50%;bottom:7%;width:max-content;max-width:88%;padding:.2em .6em;border-radius:.3em;background:rgba(0,0,0,.72);translate:-50% 0;transform:translateZ(24px);text-align:center;font:600 clamp(14px,1.7vw,22px)/1.3 "Rethink Sans","IBM Plex Sans Arabic",system-ui,sans-serif;color:#fff;opacity:0;transition:opacity 120ms linear}
+.cue{position:absolute;left:50%;bottom:7%;width:max-content;max-width:88%;padding:.2em .6em;border-radius:.3em;background:rgba(0,0,0,.72);translate:-50% 0;transform:translateZ(24px);text-align:center;font:600 clamp(14px,1.7vw,22px)/1.3 var(--font);color:#fff;opacity:0;transition:opacity 120ms linear}
 .cue.is-on{opacity:1}
-.cue[dir=rtl]{font-family:"IBM Plex Sans Arabic",system-ui,sans-serif}
+.cue[dir=rtl]{font-family:var(--font)}
 .console{display:grid;gap:16px}
 .console-top{display:flex;align-items:center;justify-content:space-between;gap:16px}
 .console-title{font-weight:600}
@@ -64,7 +64,7 @@
 .demo-label output{color:#f5f5f2;font-variant-numeric:tabular-nums;font-weight:600}
 #timing-offset{width:100%;height:28px;accent-color:#f5f5f2;cursor:pointer}
 .demo-actions{display:flex;flex-wrap:wrap;gap:12px}
-.demo-actions button{min-height:48px;padding:0 22px;border:0;border-radius:999px;background:#262626;color:#f5f5f2;font:600 16px/1 inherit;font-family:inherit;cursor:pointer}
+.demo-actions button{min-height:48px;padding:0 22px;border:0;border-radius:999px;background:#262626;color:#f5f5f2;font:600 16px/1 var(--font);font-family:inherit;cursor:pointer}
 .demo-actions button.solid{background:#f5f5f2;color:#0b0b0b}
 @media (hover:hover) and (pointer:fine){.demo-actions button:not(.solid):hover{background:#333}}
 
@@ -81,7 +81,7 @@
 .play-link p{margin:12px 20px 0;color:var(--muted);font-size:16px;line-height:1.6}
 
 /* Interface fragments: the product's own controls at true size, cropped by the card. */
-[data-ui]{font-family:"Rethink Sans","IBM Plex Sans Arabic",system-ui,sans-serif;color:var(--ink)}
+[data-ui]{font-family:var(--font);color:var(--ink)}
 .play-ui svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 /* Card one: a key being typed, the four sources beneath. */
 .ui-key-box{position:absolute;top:56px;inset-inline:28px -40px;display:flex;align-items:center;gap:12px;height:120px;padding:0 22px;border-radius:24px;background:var(--elevated);font-size:22px;color:var(--muted)}

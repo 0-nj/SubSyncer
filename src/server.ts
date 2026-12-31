@@ -369,7 +369,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
     });
     res.end(body);
   };
-  const assetTypes:Record<string,string>={webp:'image/webp',png:'image/png',svg:'image/svg+xml',ico:'image/x-icon',jpeg:'image/jpeg',css:'text/css; charset=utf-8',js:'text/javascript; charset=utf-8',ttf:'font/ttf'};
+  const assetTypes:Record<string,string>={webp:'image/webp',png:'image/png',svg:'image/svg+xml',ico:'image/x-icon',jpeg:'image/jpeg',css:'text/css; charset=utf-8',js:'text/javascript; charset=utf-8',ttf:'font/ttf',woff2:'font/woff2'};
   /** Serves a file under assets/, or 404 when it is missing. */
   const sendAsset=(req:IncomingMessage,res:ServerResponse,file:string,cache:string)=>{
     let body:Buffer;
@@ -716,7 +716,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
       res.writeHead(200,{...headers,'Content-Length':body.length});res.end(req.method==='HEAD'?undefined:body);return;
     }
     if (pathname === '/ui/configure-page.js') { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=3600' }); res.end(req.method === 'HEAD' ? undefined : configureAssets(base).js); return; }
-    const uiAsset = /^\/ui\/(admin\.(?:css|js)|landing\.(?:css|js)|configure\.css|design-system\.css|mono\.css|warm\.css|kofi\.js|live-checks\.js|setup-wizard\.(?:css|js)|guide\/(?:opensubtitles-[12]|subdl|subsource|wyzie(?:-2)?|gemini|openrouter(?:-credits)?|altyazidb-[12]|jimaku|subsro)\.webp|footer\.css|faq\.(?:css|js)|formatter\.(?:css|js)|fonts\.css|workspace\.css|browse\.css|tools\.css|tools\.js|ui\.js|secret-fields\.js|dropdowns\.js|library\.js|fonts\/wiki-font-\d+\.ttf)$/.exec(pathname);
+    const uiAsset = /^\/ui\/(admin\.(?:css|js)|landing\.(?:css|js)|configure\.css|design-system\.css|mono\.css|warm\.css|kofi\.js|live-checks\.js|setup-wizard\.(?:css|js)|guide\/(?:opensubtitles-[12]|subdl|subsource|wyzie(?:-2)?|gemini|openrouter(?:-credits)?|altyazidb-[12]|jimaku|subsro)\.webp|footer\.css|faq\.(?:css|js)|formatter\.(?:css|js)|fonts\.css|workspace\.css|browse\.css|tools\.css|tools\.js|ui\.js|secret-fields\.js|dropdowns\.js|library\.js|fonts\/[\w-]+\.woff2)$/.exec(pathname);
     if (uiAsset) return sendAsset(req,res,'ui/'+uiAsset[1],'private, max-age=3600');
     const icon=/^\/providers\/(subdl\.png|subsource\.png|wyzie\.png|torbox\.png|aiostreams\.png|opensubtitles\.svg|compatible\.svg|stremio\.png|nuvio\.png|gemini\.png|openrouter\.png|premiumize\.png|realdebrid\.png|alldebrid\.png|titlovi\.png|subsro\.png|jimaku\.png|altyazidb\.png)$/.exec(pathname);
     if(icon) return sendAsset(req,res,'providers/'+icon[1],'public, max-age=86400');
