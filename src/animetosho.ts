@@ -27,7 +27,11 @@ export function anidbTarget(type:string,imdb:string,season?:number,episode?:numb
  if(type==='movie'){const movie=list.find(e=>e[3]==='M')??(list.length===1?list[0]:undefined);return movie?{aid:movie[0],kind:'movie'}:null;}
  // Season 0 holds specials; AniDB files them under separate ids, never the long run.
  if(season===undefined||episode===undefined||season===0)return null;
- const entry=list.find(e=>e[1]===season)??(list.length===1&&season===1&&list[0]![1]!==null?list[0]:undefined);
+ // A season aired in two halves is two AniDB entries (the second with an episode offset): the last half begun by this
+ // episode, a TV entry before an OVA filed in the same season.
+ const inSeason=list.filter(e=>e[1]===season),tv=inSeason.filter(e=>e[3]==='T');
+ const half=(tv.length?tv:inSeason).filter(e=>e[2]<episode).reduce<AnimeEntry|undefined>((a,b)=>!a||b[2]>a[2]?b:a,undefined);
+ const entry=half??inSeason[0]??(list.length===1&&season===1&&list[0]![1]!==null?list[0]:undefined);
  if(entry)return episode-entry[2]>0?{aid:entry[0],kind:'episode',episode:episode-entry[2]}:null;
  const running=list.filter(e=>e[3]==='T'&&e[1]===null);if(running.length!==1)return null;
  const claimed=list.filter(e=>e[3]==='T'&&e[1]!==null&&e[1]>0).map(e=>e[1]!);

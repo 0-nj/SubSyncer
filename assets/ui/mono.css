@@ -31,9 +31,9 @@ html,body{background:var(--paper)}
 :root[data-theme=light] #theme .theme-sun{opacity:0;transform:rotate(90deg) scale(.6)}
 
 /* The language glyph rolls: the next language rises in as the current one leaves. */
-#locale{font:700 17px/1 "IBM Plex Sans Arabic","Rethink Sans",system-ui,sans-serif}
+#locale{font:700 17px/1 var(--font)}
 #locale .glyph{grid-area:1/1;transition:transform 240ms var(--ease-out),opacity 180ms ease}
-#locale .glyph-en{font-family:"Rethink Sans",system-ui,sans-serif;font-size:14px;letter-spacing:.02em}
+#locale .glyph-en{font-family:var(--font);font-size:14px;letter-spacing:.02em}
 :root[lang=en] #locale .glyph-en,:root:not([lang=ar]) #locale .glyph-en{opacity:0;transform:translateY(110%)}
 :root[lang=ar] #locale .glyph-ar{opacity:0;transform:translateY(-110%)}
 :root[lang=ar] #locale .glyph-en{opacity:1;transform:none}
@@ -145,7 +145,7 @@ dialog.kofi-dialog[data-state=closing]{opacity:0;transform:scale(.96);transition
 @media (max-width:780px){.request-library .request-latest{grid-template-columns:minmax(0,1fr)}.request-library .request-board-tools{max-width:100%;overflow-x:auto}}
 
 /* ---------- Title page: the site's own faces at readable sizes (Arabic was falling back to system, serif and mono) ---------- */
-.media-detail-open .media-workspace,.media-detail-open .media-workspace :is(p,span,strong,h1,h2,h3,h4,small,li,button,a){font-family:var(--font-body)!important}
+.media-detail-open .media-workspace,.media-detail-open .media-workspace :is(p,span,strong,small,li,button,a){font-family:var(--font)!important}
 .media-detail-open .detail-story,.media-detail-open #versions-status{font-size:17px;line-height:1.75}
 .media-detail-open .detail-tagline{font-size:18px;font-style:normal!important}
 .media-detail-open .detail-meta,.media-detail-open .detail-kind,.media-detail-open .detail-status{font-size:14px}

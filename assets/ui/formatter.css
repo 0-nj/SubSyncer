@@ -9,7 +9,7 @@
 .fmt-table{width:100%;border-collapse:collapse;font-size:15px;line-height:1.5}
 .fmt-table th{padding:14px 18px;text-align:start;font-size:13px;font-weight:700;letter-spacing:.02em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
 .fmt-table td{padding:14px 18px;vertical-align:top;border-top:1px solid color-mix(in srgb,var(--ink) 10%,transparent)}
-.fmt-table code{display:inline-block;padding:2px 8px;border-radius:8px;background:color-mix(in srgb,var(--ink) 8%,transparent);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13.5px;white-space:pre-wrap;word-break:break-word;unicode-bidi:isolate}
+.fmt-table code{display:inline-block;padding:2px 8px;border-radius:8px;background:color-mix(in srgb,var(--ink) 8%,transparent);font-family:var(--font);font-size:13.5px;white-space:pre-wrap;word-break:break-word;unicode-bidi:isolate}
 .fmt-table td:first-child{min-width:220px}
 .fmt-type{white-space:nowrap;color:var(--muted)}
 .fmt-label{display:block;margin-bottom:6px;font-weight:600}

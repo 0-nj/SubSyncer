@@ -14,7 +14,7 @@ body.wizard .wrap{max-width:880px}
 .wiz-progress{margin:0 0 40px}
 .wiz-progress ol{display:flex;gap:4px;margin:0;padding:0;list-style:none;overflow-x:auto;scrollbar-width:none}
 .wiz-progress li{flex:1 0 auto}
-.wiz-progress button{width:100%;min-height:44px;padding:0 14px;border:0;border-radius:999px;background:transparent;color:var(--muted);font:600 14px/1 inherit;font-family:inherit;white-space:nowrap;cursor:pointer;transition:background-color .2s ease,color .2s ease,transform 160ms var(--ease-out)}
+.wiz-progress button{width:100%;min-height:44px;padding:0 14px;border:0;border-radius:999px;background:transparent;color:var(--muted);font:600 14px/1 var(--font);font-family:inherit;white-space:nowrap;cursor:pointer;transition:background-color .2s ease,color .2s ease,transform 160ms var(--ease-out)}
 .wiz-progress button:disabled{cursor:default;opacity:.55}
 .wiz-progress li.is-done button{color:var(--ink)}
 .wiz-progress button[aria-current=step]{background:var(--ink);color:var(--paper);opacity:1}
@@ -140,7 +140,7 @@ body.wizard #install-panel{border-top:0!important;padding-top:0}
 .referral-box{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:16px;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
 .referral-text{flex:1;min-width:0}
 .referral-label{display:block;font-size:15px;font-weight:600}
-.referral-box code{display:block;margin-top:6px;font-family:var(--font-mono,ui-monospace,monospace);font-size:13px;overflow-wrap:anywhere;user-select:all}
+.referral-box code{display:block;margin-top:6px;font-family:var(--font);font-size:13px;overflow-wrap:anywhere;user-select:all}
 .referral-box small{display:block;margin-top:4px;font-size:13px;line-height:1.6}
 .referral-copy{flex:none;gap:8px}
 .referral-stack{display:grid;grid-template-rows:1fr 1fr;gap:12px;margin-top:16px}
@@ -320,6 +320,7 @@ body.wizard.wiz-baby .baby-intro{display:block}
 #config .source-icon.lang-flag-icon{display:grid;place-items:center;font-size:24px;line-height:1}
 #config .source-icon img.tiny-logo{image-rendering:pixelated;padding:4px}
 #config .card-top h3 .card-flags{font-weight:400;white-space:nowrap}
+#config .card-top h3 .card-langs{font-weight:400;color:var(--muted);font-size:.85em}
 #config .card-top h3 .free-pill{display:inline-block;margin-inline-start:8px;padding:2px 10px;border-radius:999px;font-size:13px;font-weight:700;line-height:1.6;vertical-align:middle;color:var(--success);background:color-mix(in srgb,var(--success) 16%,transparent);border:1px solid color-mix(in srgb,var(--success) 40%,transparent)}
 #config .card-top h3 .free-pill.paid-pill{color:var(--error);background:color-mix(in srgb,var(--error) 16%,transparent);border-color:color-mix(in srgb,var(--error) 40%,transparent)}
 
