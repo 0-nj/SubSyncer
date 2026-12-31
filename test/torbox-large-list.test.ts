@@ -32,7 +32,7 @@ it('a large list is read whole once in half an hour, and topped up in between',a
 it('a poll for a fresh large list finds a file added a second ago without reading it whole',async()=>{
  const a=account(large());await a.list();a.state.calls.length=0;
  later(1000);a.state.rows=[film(2000),...a.state.rows];
- expect((await a.list(true))[0].name).toBe('Film.2000.mkv');
+ expect((await a.list(true))[0]!.name).toBe('Film.2000.mkv');
  expect(a.state.calls).toEqual(['top-up']);
 });
 it('a small list is still read whole on a poll and after two minutes',async()=>{
