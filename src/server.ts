@@ -1,3 +1,4 @@
+import { getHeapSpaceStatistics } from 'node:v8';
 import { watchBlocking } from './breathe.js';
 import { pathToFileURL } from 'node:url';
 import {readRequestBody,RequestBodyLimitError} from './request-body.js';
@@ -196,6 +197,11 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
   const searchBudget=new ProviderSearchBudget();
   const reserveSearch=(provider:string,key:string)=>{try{searchBudget.reserve(provider,key);return true;}catch{return false;}};
   const providers = deps.providers ?? new ProviderHub();
+  // Every quarter hour: how much memory is in use and what for. A cleaning stops the server for longer the more there is.
+  setInterval(()=>{try{
+    const mb=(n:number)=>Math.round(n/1048576),m=process.memoryUsage(),large=getHeapSpaceStatistics().find(x=>x.space_name==='large_object_space')?.space_used_size??0;
+    console.log(JSON.stringify({event:'memory_use',rssMb:mb(m.rss),heapMb:mb(m.heapUsed),largeMb:mb(large),buffersMb:mb(m.arrayBuffers),...(typeof providers.held==='function'?providers.held():{})}));
+  }catch{/* Only a log line. */}},15*60_000).unref();
   const mediaIds=deps.mediaIds??new MediaIdResolver();
   const wyzieFallback=deps.wyzieFallback??new WyzieFallback({active:owner=>!!users?.get(owner),beforeGenerate:owner=>{const retry=requestLimits.take('ai',owner,'generation:'+owner);if(retry)throw new ProviderError(429,'ai_request_rate_limit',Date.now()+retry*1000);}});
   const downloadTicket=(token:string)=>wyzieFallback.hasTicket(token)?wyzieFallback.download(token):providers.download(token);

@@ -17,6 +17,8 @@ const DEFAULT_CACHE_POLICY:TimingCachePolicy={ttlMs:TIMING_CACHE_TTL,maxDiskByte
 export const timingCacheDir=()=>process.env.VIDEO_TIMING_CACHE_DIR??(process.env.CONFIG_DIR?join(process.env.CONFIG_DIR,'..','video-timing'):undefined);
 export const timingKey=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+/** JSON bytes one cache keeps in memory. As objects they take about twice that; with a folder behind it a miss costs one small read. */
+const MEMORY_BYTES=32_000_000,MEMORY_BYTES_WITH_DISK=12_000_000;
 /** Shared content identities only: never account keys, signed URLs or installation IDs. */
 export class TimingCache<T> {
  private memory=new Map<string,{expires:number;value:T;bytes:number}>();
@@ -43,9 +45,9 @@ export class TimingCache<T> {
   }catch{return;}
  }
  private remember(key:string,entry:{expires:number;value:T}){
-  const bytes=Buffer.byteLength(JSON.stringify(entry.value));if(bytes>32_000_000)return;
+  const bytes=Buffer.byteLength(JSON.stringify(entry.value));const most=this.dir?MEMORY_BYTES_WITH_DISK:MEMORY_BYTES;if(bytes>most)return;
   const old=this.memory.get(key);if(old){this.memoryBytes-=old.bytes;this.memory.delete(key);}
-  while(this.memory.size>=1000||this.memoryBytes+bytes>32_000_000){const oldest=this.memory.keys().next().value!;this.memoryBytes-=this.memory.get(oldest)!.bytes;this.memory.delete(oldest);}
+  while(this.memory.size>=1000||this.memoryBytes+bytes>most){const oldest=this.memory.keys().next().value!;this.memoryBytes-=this.memory.get(oldest)!.bytes;this.memory.delete(oldest);}
   this.memory.set(key,{expires:entry.expires,value:entry.value,bytes});this.memoryBytes+=bytes;
  }
  set(key:string,value:T){

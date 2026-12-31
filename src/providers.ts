@@ -38,6 +38,7 @@ import { isAssContent } from './shift/timestamps.js';
 import { yifyEnabled, yifySearch, YIFY_HEADERS, sourceAllowed, onlySources, disabledSources } from './yify.js';
 import { WorkLimiter, workLimit } from './work-limit.js';
 import { readFileSync } from 'node:fs';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { ProviderError, providerError } from './provider-error.js';
 import { SubtitleDiskCache } from './subtitle-cache.js';
 import { SearchLibrary } from './search-library.js';
@@ -124,17 +125,25 @@ export class ProviderHub {
  /** SubDL / SubSource search answers shared by every install (2026-11-30): the answer is the same whoever's key asked,
   *  so a popular episode costs one paid search per few hours, not one per install. Keyed by the request without the key;
   *  each install still downloads with its own key. A miss alone spends that install's daily search budget. */
- private shared=new Map<string,{at:number;ttl:number;value:Promise<any>}>();
+ /*  Kept compressed: as objects, thousands of answers (never dropped until 5,000 were held) made every memory cleaning
+  *  longer, and the server stands still meanwhile (prod 2026-12-31: 4 to 12 s with 2 GB in use). */
+ private shared=new Map<string,{at:number;ttl:number;value?:Promise<any>;packed?:Buffer}>();
+ private sharedSweep=0;
  private sharedAnswer(key:string,ttl:number,load:()=>Promise<any>):Promise<any> {
+  const now=Date.now();
+  if(now-this.sharedSweep>60_000){this.sharedSweep=now;for(const [k,e]of this.shared)if(now-e.at>=e.ttl)this.shared.delete(k);}
   const hit=this.shared.get(key);
-  if(hit&&Date.now()-hit.at<hit.ttl)return hit.value;
-  const entry={at:Date.now(),ttl,value:load()};
+  if(hit&&now-hit.at<hit.ttl)return hit.value??Promise.resolve(JSON.parse(gunzipSync(hit.packed!).toString('utf8')));
+  const entry:{at:number;ttl:number;value?:Promise<any>;packed?:Buffer}={at:now,ttl,value:load()},value=entry.value!;
   // nothing found (an empty list, SubDL's "not found"): asked again after 30 minutes, new uploads come in
-  entry.value.then(v=>{const list=Array.isArray(v)?v:v?.subtitles??v?.data;if(!Array.isArray(list)||!list.length)entry.ttl=Math.min(ttl,30*60_000);},()=>{this.shared.delete(key);});
+  value.then(v=>{const list=Array.isArray(v)?v:v?.subtitles??v?.data;if(!Array.isArray(list)||!list.length)entry.ttl=Math.min(ttl,30*60_000);
+   entry.packed=gzipSync(JSON.stringify(v??null),{level:1});entry.value=undefined;},()=>{if(this.shared.get(key)===entry)this.shared.delete(key);});
   this.shared.set(key,entry);
   while(this.shared.size>5000)this.shared.delete(this.shared.keys().next().value!);
-  return entry.value;
+  return value;
  }
+ /** What is held in memory, for the memory_use log line. */
+ held(){return {links:this.tickets.size,linkTextMb:Math.round(this.bodyBytes/1e6),answers:this.shared.size,answersMb:Math.round([...this.shared.values()].reduce((n,e)=>n+(e.packed?.length??0),0)/1e6),searches:this.searches.size};}
  private tickets=new Map<string,Ticket>();
  private ticketKeys=new Map<string,string>();
  private bodies=new Map<string,number>();
@@ -530,7 +539,9 @@ export class ProviderHub {
    const r=await this.sharedAnswer(shareKey,4*3600_000,async()=>{this.searchBudget.reserve('subdl',c.subdlApiKey!);return this.json('https://api.subdl.com/api/v1/subtitles?'+q);});
    return rows(r.subtitles).slice(0,100).flatMap(s=>{
     const match=/\/subtitle\/([\w-]+)\.zip/.exec(s.url??'');if(!match) return [];
-    return [hiMarked(aiMarked(this.ticket(c,'subdl',match[1]!,s.language??s.lang??'en',s.release_name??s.name??'',()=>this.text('https://dl.subdl.com/subtitle/'+match[1]+'.zip?api_key='+encodeURIComponent(c.subdlApiKey!),{}, {season:season?Number(season):undefined,episode:episode?Number(episode):undefined,language:s.language??s.lang,...(absolute?{absolute}:{})},undefined,ARCHIVE_BYTES),id),providerSaysAi(s)),s.hi===true||s.hearing_impaired===true)];
+    // Only what the download needs: a link lives for hours, and naming `s` in it would keep the whole answer row.
+    const file=match[1]!,language=s.language??s.lang;
+    return [hiMarked(aiMarked(this.ticket(c,'subdl',match[1]!,s.language??s.lang??'en',s.release_name??s.name??'',()=>this.text('https://dl.subdl.com/subtitle/'+file+'.zip?api_key='+encodeURIComponent(c.subdlApiKey!),{}, {season:season?Number(season):undefined,episode:episode?Number(episode):undefined,language,...(absolute?{absolute}:{})},undefined,ARCHIVE_BYTES),id),providerSaysAi(s)),s.hi===true||s.hearing_impaired===true)];
    });
   })]);
   if(c.subsourceApiKey && imdb) jobs.push(['SubSource',()=>everyPlace(async({season,episode,absolute})=>{
@@ -547,14 +558,15 @@ export class ProviderHub {
     // null/'' is a season pack (Number(null) is 0), kept for the archive pick.
     if(episode && s.episode!=null && s.episode!=='' && Number(s.episode)!==Number(episode)) return [];
     const subId=String(s.subtitleId??s.id??'');if(!/^\d+$/.test(subId)) return [];
+    const language=s.language;
     const release=Array.isArray(s.releaseInfo)?s.releaseInfo.join(' / '):s.releaseInfo??s.releaseName??s.name??'';
     const downloads=Number(s.downloads??s.downloadCount??s.download_count);
     return [withDownloads(hiMarked(aiMarked(this.ticket(c,'subsource',subId,s.language??'en',release,async()=>{
      // Season packs pass 10 MB (17 SubSource downloads refused as too large, 2026-11-13..15).
      const r=await this.fetchRetry(SS+'/subtitles/'+subId+'/download',{headers,maxBytes:ARCHIVE_BYTES} as RequestInit);
      if(!r.ok) throw await providerError(r);
-     if((r.headers.get('content-type')??'').includes('json')) {const j:any=await r.json();const link=j.downloadUrl??j.download_url??j.url??j.data?.downloadUrl??j.data?.url;if(typeof link!=='string') throw Error('No download link');return this.text(link,{}, {season:season?Number(season):undefined,episode:episode?Number(episode):undefined,language:s.language,...(absolute?{absolute}:{})});}
-     const b=new Uint8Array(await readBoundedBody(r,ARCHIVE_BYTES));return isArchive(b)?extractFromPack(b,{season:season?Number(season):undefined,episode:episode?Number(episode):undefined,language:s.language,...(absolute?{absolute}:{})}):decodeSubtitle(Buffer.from(b),s.language).text;
+     if((r.headers.get('content-type')??'').includes('json')) {const j:any=await r.json();const link=j.downloadUrl??j.download_url??j.url??j.data?.downloadUrl??j.data?.url;if(typeof link!=='string') throw Error('No download link');return this.text(link,{}, {season:season?Number(season):undefined,episode:episode?Number(episode):undefined,language,...(absolute?{absolute}:{})});}
+     const b=new Uint8Array(await readBoundedBody(r,ARCHIVE_BYTES));return isArchive(b)?extractFromPack(b,{season:season?Number(season):undefined,episode:episode?Number(episode):undefined,language,...(absolute?{absolute}:{})}):decodeSubtitle(Buffer.from(b),language).text;
     },id),providerSaysAi(s)),s.hearingImpaired===true||s.hearing_impaired===true||s.hi===true),downloads)];
    });
   })]);
