@@ -2,7 +2,8 @@
  * Why the install's own AI key could not translate, told in the subtitle itself: a player shows one line, while an
  * HTTP error leaves the viewer with an empty track. Times are in Saudi time, where most viewers are.
  */
-export type ProviderProblem='quota-day'|'quota'|'busy'|'credit'|'key'|'model';
+/** 'builtin-day': this viewer's translations of the day on the server's built-in key are used up (not the provider's refusal). */
+export type ProviderProblem='builtin-day'|'quota-day'|'quota'|'busy'|'credit'|'key'|'model';
 const RIYADH='Asia/Riyadh',PACIFIC='America/Los_Angeles';
 
 /** 429 with a per-day quota named (Gemini), 429, 5xx "overloaded", 402 no credit, 401/403 rejected key, 404 unknown model.
@@ -27,12 +28,20 @@ export function nextPacificMidnight(now=Date.now()):number {
 export function saudiTime(at:number,locale:string|undefined):string {
  return new Intl.DateTimeFormat(locale==='ar'?'ar-SA-u-nu-latn':'en-US',{timeZone:RIYADH,hour:'numeric',minute:'2-digit'}).format(new Date(at));
 }
+/** "7 hours" / "7 ساعات" until a time, rounded up; under an hour says so. */
+export function hoursUntil(at:number,locale:string|undefined,now=Date.now()):string {
+ const left=at-now,h=Math.ceil(left/3600_000);
+ if(left<3600_000)return locale==='ar'?'أقل من ساعة':'less than an hour';
+ return locale==='ar'?(h===1?'ساعة':h===2?'ساعتين':h<=10?h+' ساعات':h+' ساعة'):h===1?'1 hour':h+' hours';
+}
 const brand=(provider:string|undefined,ar=false)=>provider==='gemini'?{key:'Gemini',company:'Google'}:provider==='openrouter'?{key:'OpenRouter',company:'OpenRouter'}:provider==='compatible'?(ar?{key:'خدمة الذكاء الاصطناعي',company:'مزوّد الخدمة'}:{key:'AI service',company:'your AI service'}):ar?{key:'الذكاء الاصطناعي',company:'مزوّد الخدمة'}:{key:'AI',company:'AI provider'};
 
 export function providerProblemSubtitle(locale:string|undefined,problem:ProviderProblem,provider:string|undefined,resetAt?:number):string {
  const ar=locale==='ar',b=brand(provider,ar);
  const at=resetAt&&resetAt>Date.now()?saudiTime(resetAt,locale):undefined;
  const text={
+  'builtin-day':ar?`انتهت حصتك اليومية من الترجمة بالذكاء الاصطناعي\nعُد بعد ${hoursUntil(resetAt??Date.now()+86400_000,locale)}، أو أضف مفتاح ذكاء اصطناعي في إعدادات SubSyncer`
+   :`You have used today's AI translations\nCome back in ${hoursUntil(resetAt??Date.now()+86400_000,locale)}, or add your own AI key in SubSyncer's settings`,
   'quota-day':ar?`مفتاح ${b.key} وصل إلى حدّه اليومي لدى ${b.company}\nحاول بعد ${at?at+' بتوقيت السعودية':'منتصف الليل بتوقيت المحيط الهادئ'}، أو اختر نموذجًا آخر`
    :`Your ${b.key} key reached ${b.company}'s daily limit\nTry again after ${at??'midnight Pacific time'} (Saudi time), or pick another model`,
   quota:ar?`مفتاح ${b.key} أرسل طلبات كثيرة في وقت قصير\nحاول ${at?'بعد '+at+' بتوقيت السعودية':'بعد دقيقة أو دقيقتين'}`

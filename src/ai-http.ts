@@ -95,9 +95,9 @@ export function partialSubtitle(srt:string,locale:string|undefined):string{
 }
 /** The admin's daily AI limit also caps the built-in key; while that limit is unlimited (0), BUILTIN_AI_DAILY_LIMIT (default 3) applies. */
 const builtinDailyLimit=()=>{const admin=effectiveDailyLimit('aiDailyLimit');if(admin>0)return admin;const value=Number(process.env.BUILTIN_AI_DAILY_LIMIT?.trim()||3);return Number.isInteger(value)&&value>=1?Math.min(value,1000):3;};
-/** All translations on the built-in key per day, across every install and address (BUILTIN_AI_TOTAL_DAILY_LIMIT, default 100):
- *  the per-install and per-address limits alone don't stop someone cycling through addresses. */
-const builtinTotalLimit=()=>{const value=Number(process.env.BUILTIN_AI_TOTAL_DAILY_LIMIT?.trim()||100);return Number.isInteger(value)&&value>=1?value:100;};
+/** All translations on the built-in key per day, across every install and address (BUILTIN_AI_TOTAL_DAILY_LIMIT).
+ *  Unset or 0 = no shared cap (owner, 2026-12-31): each install and address has its own allowance. */
+const builtinTotalLimit=()=>{const value=Number(process.env.BUILTIN_AI_TOTAL_DAILY_LIMIT?.trim()||0);return Number.isInteger(value)&&value>=1?value:0;};
 /** Concurrent AI generations overall and per installation. */
 export const AI_SLOTS = 2, AI_SLOTS_PER_OWNER = 1;
 /** A job may wait this long for a slot; its run time starts only on admission. */
@@ -419,11 +419,6 @@ export class AISubtitleHTTP {
     for(const key of keys)this.builtinBudget.reserve(key);
     this.builtinTotal.reserve('all');
   }
-  /** Whether a new built-in translation may start today for this install and address. */
-  builtinRemaining(owner:string,ip?:string):boolean{
-    if(bypassAppLimits(owner))return true;
-    return this.builtinTotal.status('all').remaining>0&&[`install:${owner}`,...(ip?['viewer:'+digest('ip:'+rateSubject(ip))]:[])].every(key=>this.builtinBudget.status(key).remaining>0);
-  }
   private ticket(owner: string, config: Config, metadata: AIMetadata, load: () => Promise<string>, identity?: string,sourceLanguage?:string,sourceText?:string): string {
     metadata = {...metadata,removeCredits:config.removeCredits !== false};
     const key = digest(JSON.stringify([owner, config.ai, metadata, identity, AI_PROMPT_VERSION]));
@@ -731,7 +726,7 @@ export class AISubtitleHTTP {
       const refused=err instanceof ProviderError&&[401,403,404,410].includes(err.status);
       if(refused||(err as {sourceExhausted?:unknown})?.sourceExhausted===true)job.failures=Math.max(job.failures,MAX_JOB_RESTARTS);
       const backoff=Date.now()+Math.min(RETRY_MAX_MS,RETRY_BASE_MS*2**(job.failures-1));
-      job.problem=err instanceof AIProviderError?problemOf(err.status,err.daily,err.kind):undefined;
+      job.problem=err instanceof AIProviderError?problemOf(err.status,err.daily,err.kind):err instanceof DailyLimitError&&job.config.ai?.builtin?'builtin-day':undefined;
       // A Gemini per-day quota resets at midnight Pacific time: no retries before then (they would only fail again).
       const quotaReset=job.problem==='quota-day'&&job.config.ai?.provider==='gemini'?nextPacificMidnight():undefined;
       const providerRetry=quotaReset??(err instanceof AIProviderError?err.retryAt:err instanceof DailyLimitError?Date.parse(err.resetAt):undefined);

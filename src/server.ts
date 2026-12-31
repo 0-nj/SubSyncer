@@ -1415,8 +1415,8 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
           const uncertainWyzieAI=wyzieAIShown&&readyUrls.size===0&&(result.stats.timingReady??0)===0;
           const aiSlots = uncertainWyzieAI?2:playbackConfig.maxResults===1?(subtitles.length?0:1):2;
           // The server's built-in key only fills an empty list: never when any human subtitle was found.
-          // It also stops once this install or this viewer's address used today's built-in allowance.
-          const builtinBlocked=playbackConfig.ai?.builtin===true&&(subtitles.length>0||!ai.builtinRemaining(owner,ip));
+          // The row stays once today's allowance is used: opening it says when to come back (or to add an AI key).
+          const builtinBlocked=playbackConfig.ai?.builtin===true&&subtitles.length>0;
           if((!wyzieAIShown||uncertainWyzieAI) && playbackConfig.ai && !builtinBlocked && playbackConfig.publicUrl && aiSlots > 0 && !await spokenInTarget()) {
             try {
               const offerConfig={...playbackConfig,resultRankStart:subtitles.length,resultRankTotal:playbackConfig.maxResults};
