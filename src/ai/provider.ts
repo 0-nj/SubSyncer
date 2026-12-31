@@ -239,6 +239,14 @@ export function dropCopiedSpeakers(source: string, translated: string): string {
   if (!labels.size) return translated;
   return translated.split('\n').map(line => line.replace(/^(\s*(?:<[^<>]*>)*\s*(?:[-–]\s*)?)([^:\n]{2,25}):[ \t]+(?=\S)/, (all, lead: string, label: string) => labels.has(label.trim()) ? lead : all)).join('\n');
 }
+/** The model's "g" field written into the text instead ("g:m>f" on a line of its own or before the line). */
+const GENDER_CODE = /^([\s\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069]*(?:[-–]\s*)?)["']?g["']?\s*:\s*["']?[mfp?](?:,[mfp?])*(?:>[mfp?](?:,[mfp?])*)?["']?(?:[ \t]+|$)/;
+/** Notation that is not text, seen in shared Arabic files (prod 2026-12-31): the gender code in 16, a line break written as "\n" in 27. */
+export function dropNotation(source: string, text: string): string {
+  const broken = /\\n/i.test(source) ? text : text.replace(/[ \t]*\\n[ \t]*/gi, '\n');
+  if (/^\s*(?:[-–]\s*)?g\s*:/im.test(source)) return broken;
+  return broken.split('\n').flatMap(line => { const rest = line.replace(GENDER_CODE, '$1'); return rest !== line && !/[\p{L}\p{N}]/u.test(rest) ? [] : [rest]; }).join('\n');
+}
 /** Lower-case words of a cue, without tags or punctuation. */
 const cueWords = (text: string) => plainText(text).toLowerCase().split(/\s+/).map(word => word.replace(/[^\p{L}\p{N}']/gu, '')).filter(Boolean);
 /**
@@ -274,7 +282,7 @@ function validateOutput(text: string, cues: AICue[], notes: OutputNotes = {}, al
     // A model may keep an arrow from the source line ("Go left --> right"); '-->' would break the cue timing line,
     // and refusing it made every retry of that batch fail the same way (and bill again). Swap it for a plain arrow.
     const source = cues.find(cue => cue.id === row.id)!.text;
-    const raw = row.text.replace(/\r\n?/g, '\n').replace(/-->/g, '→').trim();
+    const raw = dropNotation(source, row.text.replace(/\r\n?/g, '\n').replace(/-->/g, '→')).trim();
     // The marker written as text ("skip:sdh", "skip", "PLACEHOLDER") instead of the skip field: the lines go, and an
     // answer left empty counts as the skip it names; an unnamed one as SDH for a sound-only cue, else as an ad.
     // Whatever the skip, the checks below still apply, so dialogue answered this way goes back for repair.

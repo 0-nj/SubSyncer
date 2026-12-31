@@ -18,7 +18,8 @@ export interface ArchiveTarget {
 
 /** An archive that holds no subtitle at all (a read-me, an .nfo, a picture). Permanent for that upload. */
 export class NoSubtitleInArchive extends Error {
-  constructor() { super('Subtitle archive has no subtitle file'); this.name = 'NoSubtitleInArchive'; }
+  /** A few of the names inside, so the log shows what the upload held instead. */
+  constructor(names: string[] = []) { super('Subtitle archive has no subtitle file' + (names.length ? ` (${names.map(n => baseName(n).slice(0, 60)).join(' | ')})` : '')); this.name = 'NoSubtitleInArchive'; }
 }
 
 /** A pack that has subtitles, but none for the requested episode. Permanent for that upload and episode. */
@@ -59,13 +60,13 @@ export const isArchive = (b: Uint8Array) => isZip(b) || isRar(b) || is7z(b);
 
 // named: some entry was a subtitle by its name, admitted or not (too large, encrypted); unsure: an inner archive
 // couldn't be read. Either way the archive isn't one with "no subtitle", which hides the upload for 30 days.
-interface Budget { total: number; count: number; named?: boolean; unsure?: boolean }
+interface Budget { total: number; count: number; named?: boolean; unsure?: boolean; other?: string[] }
 type Files = Record<string, Uint8Array>;
 
 function admit(name: string, size: number, budget: Budget, depth: number): boolean {
   const inner = depth === 0 && INNER.test(name);
   if (SUBTITLE.test(name)) budget.named = true;
-  else if (!inner) return false;
+  else if (!inner) { if ((budget.other ??= []).length < 3 && !/[\\/]$/.test(name)) budget.other.push(name); return false; }
   if (size > (inner ? MAX_INNER_ARCHIVE : maxEntry(name)) || budget.total + size > 32_000_000 || budget.count >= 400) return false;
   budget.total += size; budget.count++; return true;
 }
@@ -200,6 +201,7 @@ export async function archiveSubtitles(bytes: Uint8Array): Promise<Files> {
       for (const [innerName, innerBody] of Object.entries(inner)) out[name + '/' + innerName] = innerBody;
     } catch { budget.unsure = true; /* a broken inner archive is skipped; the outer one may still hold the subtitle */ }
   }
+  if (!Object.keys(out).length && !budget.named && !budget.unsure) throw new NoSubtitleInArchive(budget.other);
   if (!Object.keys(out).length && (budget.named || budget.unsure)) throw new Error('Subtitle in archive is too large, encrypted or unreadable');
   return out;
 }
