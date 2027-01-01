@@ -26,6 +26,12 @@ export interface AIMetadata {
   source?: string;
   /** Cleanup preference captured when this artifact was generated. */
   removeCredits?: boolean;
+  /** The title itself (title-ids.ts). Filled in when a file is stored; never part of the cache key. */
+  name?: string;
+  year?: number;
+  imdbId?: string;
+  tmdbId?: number;
+  tvdbId?: number;
 }
 export interface AITranslateRequest {
   /** Internal deadline shared with queue admission and source loading. */

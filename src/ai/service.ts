@@ -7,6 +7,7 @@ import { WorkLimiter } from '../work-limit.js';
 import { AIArtifactCache, type AICacheOptions } from './cache.js';
 import { AI_PROMPT_VERSION, AIOmissionError, AITimeoutError, AITruncatedError, estimateOutputTokens, soundOnlyCue, translateBatch, validateAIConfig, type AIProviderOptions } from './provider.js';
 import { publicRejection } from './public-filter.js';
+import { cleanTitleIds, type TitleIdLookup, type TitleIds } from './title-ids.js';
 import { MAX_SUBTITLE_BYTES, parseAISubtitles, renderAISrt, sha256, timingHash, type AICue } from './subtitles.js';
 import type { AIArtifact, AIConfig, AILatestPage, AILatestQuery, AIMetadata, AITranslateRequest } from './types.js';
 import { dropLaqad, arabicLettersOnly, balanceLines, persianLetters } from './arabic-qa.js';
@@ -34,6 +35,8 @@ export interface AIServiceOptions extends AICacheOptions, AIProviderOptions {
   /** Pass 0 show card (show-card.ts): made only when the install turned it on (AIConfig.showCard, off by default);
    *  false here turns it off for every job. */
   showCard?: boolean;
+  /** Name and ids of a title, kept with every stored file (title-ids.ts); absent = none are added. */
+  titleIds?: TitleIdLookup;
 }
 function metadata(raw: AIMetadata | undefined, apiKeys: string[]): AIMetadata {
   const result: AIMetadata = {};
@@ -217,6 +220,7 @@ export class AITranslationService {
     if (cues.reduce((sum, cue) => sum + Buffer.byteLength(cue.text), 0) > MAX_JOB_INPUT_BYTES) throw Error('Subtitle has too much dialogue text for one translation job');
     const credentials=config.apiKeys??[config.apiKey];
     const meta = metadata(request.metadata, credentials);
+    const titleIds = this.titleIds(meta);
     const ownerHash = sha256(request.scope), privateScope = ownerHash, publicScope = sha256(PUBLIC_SCOPE);
     // Film terms (by genre), name spellings from earlier episodes and oracle hints: Arabic only, each optional.
     const arabicTarget = /^ar(?:-|$)/i.test(config.targetLanguage), show = showOf(meta.mediaId, meta.mediaType);
@@ -321,13 +325,47 @@ export class AITranslationService {
         const rejected = publicRejection(srt, expected, config.targetLanguage) ?? (underCap() ? undefined : 'owner_cap');
         if (rejected) { isPublic = false; console.log(JSON.stringify({ event: 'ai_public_withheld', reason: rejected, mediaId: meta.mediaId })); }
       }
-      const artifact: AIArtifact = { id: randomBytes(24).toString('base64url'), key: isPublic ? key : privateKey, srt, createdAt: (this.options.now ?? Date.now)(), provider: config.provider, model: config.model, sourceLanguage: config.sourceLanguage!, targetLanguage: config.targetLanguage, public: isPublic, metadata: meta, cueCount: expected.length, contentHash: sha256(srt), timingHash: timingHash(expected), scopeHash: isPublic ? publicScope : privateScope, cacheHit: false,providersUsed:checkpoint.providersUsed };
+      const artifact: AIArtifact = { id: randomBytes(24).toString('base64url'), key: isPublic ? key : privateKey, srt, createdAt: (this.options.now ?? Date.now)(), provider: config.provider, model: config.model, sourceLanguage: config.sourceLanguage!, targetLanguage: config.targetLanguage, public: isPublic, metadata: { ...meta, ...await titleIds }, cueCount: expected.length, contentHash: sha256(srt), timingHash: timingHash(expected), scopeHash: isPublic ? publicScope : privateScope, cacheHit: false,providersUsed:checkpoint.providersUsed };
       if (config.dialect) this.dialectPut(artifact); else await this.cache.put(artifact, isPublic ? { ownerHash } : {});
       checkpoints.delete(checkpointKey);
       return artifact;
     },deadline),{deadline});
     this.inFlight.set(flight, job);
     try { return await job; } finally { if (this.inFlight.get(flight) === job) this.inFlight.delete(flight); }
+  }
+  /** The title's name and ids to keep with a file; the lookup is bounded and never fails a translation. */
+  private async titleIds(meta: AIMetadata): Promise<TitleIds> {
+    if (!this.options.titleIds || !meta.mediaId || !meta.mediaType) return {};
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 15000); timer.unref(); });
+    return cleanTitleIds(await Promise.race([this.options.titleIds(meta.mediaId, meta.mediaType).catch(() => undefined), late]).finally(() => clearTimeout(timer)));
+  }
+  /** Files stored before 2027-01-01 get their name and ids too: one title every `everyMs`, in the background. */
+  startTitleBackfill(everyMs = 3000): () => void {
+    const skip = new Set<string>(); let timer: NodeJS.Timeout | undefined, stopped = false, files = 0;
+    const next = (ms: number) => { if (!stopped) { timer = setTimeout(() => void step(), ms); timer.unref(); } };
+    const step = async () => {
+      try {
+        const title = this.cache.withoutTitleIds(skip);
+        if (!title) { if (files) console.log(JSON.stringify({ event: 'ai_title_ids_filled', files, notFound: skip.size })); files = 0; skip.clear(); return next(6 * 3600_000); }
+        const ids = await this.titleIds(title);
+        const filled = ids.name ? await this.cache.addTitleIds(title.mediaId, title.mediaType, ids) : 0;
+        files += filled;
+        if (!filled) skip.add(title.mediaType + ':' + title.mediaId.split(':')[0]);
+      } catch (error) { console.warn(JSON.stringify({ event: 'ai_title_ids_failed', error: error instanceof Error ? error.message : String(error) })); return next(600_000); }
+      next(everyMs);
+    };
+    if (this.options.titleIds) next(everyMs);
+    return () => { stopped = true; clearTimeout(timer); };
+  }
+  /** A finished file moved onto another video's times, kept for the one install that asked; no provider call. */
+  async keepRetimed(from: AIArtifact, srt: string, scope: string, raw: AIMetadata): Promise<AIArtifact> {
+    const cues = parseAISubtitles(srt), body = renderAISrt(cues), scopeHash = sha256(scope), contentHash = sha256(body), key = sha256(JSON.stringify({ retimed: contentHash, scopeHash, mediaId: raw.mediaId }));
+    const kept = await this.cache.get(key); if (kept) return kept;
+    const artifact: AIArtifact = { ...from, id: randomBytes(24).toString('base64url'), key, srt: body, createdAt: (this.options.now ?? Date.now)(), public: false,
+      metadata: { ...metadata(raw, []), ...cleanTitleIds(from.metadata) }, cueCount: cues.length, contentHash, timingHash: timingHash(cues), scopeHash, cacheHit: false };
+    await this.cache.put(artifact);
+    return { ...artifact, cacheHit: true };
   }
   deleteArtifact(id:string){return this.cache.deleteArtifact(id);}
   /** The installation's own private results (uploads) for one movie or episode. */
@@ -370,7 +408,7 @@ export class AITranslationService {
     if (this.cache.hasContent(contentHash, mediaId)) reject('duplicate');
     if (this.cache.publicOwnerCount(ownerHash, mediaId) + this.cache.privateOwnerCount(ownerHash, mediaId) >= PUBLIC_ARTIFACTS_PER_OWNER_MEDIA) reject('owner_cap');
     const artifact: AIArtifact = { id: randomBytes(24).toString('base64url'), key: sha256(JSON.stringify({ network: contentHash, mediaId, language })), srt, createdAt: (this.options.now ?? Date.now)(),
-      provider: input.provider as 'gemini' | 'openrouter', model: input.model, sourceLanguage: sourceLanguage as string, targetLanguage: language as string, public: false, metadata: meta,
+      provider: input.provider as 'gemini' | 'openrouter', model: input.model, sourceLanguage: sourceLanguage as string, targetLanguage: language as string, public: false, metadata: { ...meta, ...cleanTitleIds(input.metadata), ...await this.titleIds(meta) },
       cueCount: cues.length, contentHash, timingHash: timingHash(cues), scopeHash: ownerHash, cacheHit: false };
     await this.cache.put(artifact);
     return publish ? (await this.cache.publish(artifact.id, sha256(PUBLIC_SCOPE))) ?? artifact : artifact;

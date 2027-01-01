@@ -237,6 +237,7 @@ export function createApp(base: Config, deps: { users?: UserConfigStore; provide
   const workflowResolve=(owner:string):Config|null=>{const saved=users?.get(owner);return saved?{...testingConfig(owner,applyUserConfig(base,saved)),installOwner:owner}:null;};
   providers.bindInstalls(workflowResolve);
   const ai = deps.ai ?? new AISubtitleHTTP(base,providers,{resolve:owner=>owner==='instance' ? base : workflowResolve(owner),wyzieFallback});
+  if(!deps.ai)ai.startTitleBackfill();
   const recent=new RecentPlayback();
   const noDetails=deps.noDetails??new NoDetailsStore();
   /** Ranking hints for a play the app described with nothing (no-details-priors.ts); undefined when it named its file. */

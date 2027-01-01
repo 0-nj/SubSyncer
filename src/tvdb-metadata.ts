@@ -46,6 +46,14 @@ export class TVDBMetadata {
   const pending=this.pending.get(key);if(pending)return pending as Promise<T>;
   const task=this.work.run(load).then(value=>{this.cache.set(key,{until:Date.now()+6*3600000,value});while(this.cache.size>200)this.cache.delete(this.cache.keys().next().value!);return value;}).finally(()=>this.pending.delete(key));this.pending.set(key,task);return task;
  }
+ /** TVDB's id of a film or show by its IMDb id. */
+ async remoteId(imdbId:string,type:'movie'|'series'):Promise<number|undefined>{
+  if(!/^tt\d+$/.test(imdbId))return undefined;
+  return this.cached('remote:'+type+':'+imdbId,async()=>{
+   const rows=(await this.request('search/remoteid/'+imdbId)).data;const id=Number((Array.isArray(rows)?rows:[]).map((m:any)=>m?.[type]?.id).find(Boolean));
+   return Number.isSafeInteger(id)&&id>0?id:undefined;
+  });
+ }
  async series(imdbId:string,locale='en'):Promise<SeriesOrder>{
   if(!/^tt\d+$/.test(imdbId))throw Error('Choose a series');
   return this.cached('series:'+imdbId+':'+locale,async()=>{

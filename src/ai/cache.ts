@@ -6,6 +6,7 @@ import type {DatabaseSync,SQLInputValue} from 'node:sqlite';
 import {storageIndex} from '../storage-index.js';
 import {subtitleBodyCache} from '../subtitle-body-cache.js';
 import {WorkLimiter} from '../work-limit.js';
+import type {TitleIds} from './title-ids.js';
 import {MAX_SUBTITLE_BYTES,parseAISubtitles,sha256,timingHash} from './subtitles.js';
 import type {AIArtifact,AILatestPage,AILatestQuery} from './types.js';
 export interface AICacheOptions {cacheDir:string;ttlMs?:number;maxBytes?:number;maxEntries?:number;now?:()=>number}
@@ -194,6 +195,23 @@ export class AIArtifactCache {
     await this.remove(String(row.key));totalBytes-=Number(row.bytes);count--;
    }
   });
+ }
+ /** One title whose files were stored without its name and ids, newest first; `skip`: titles already asked for in vain. */
+ withoutTitleIds(skip:Set<string>):{mediaId:string;mediaType:'movie'|'series'}|undefined{
+  for(const row of this.db.prepare("SELECT mediaId,mediaType,MAX(createdAt) AS at FROM artifacts WHERE mediaId LIKE 'tt%' AND createdAt>? AND json_extract(metadata,'$.metadata.name') IS NULL GROUP BY mediaId,mediaType ORDER BY at DESC").iterate(this.cutoff())){
+   const mediaType=row.mediaType==='movie'?'movie' as const:'series' as const;
+   if(!skip.has(mediaType+':'+String(row.mediaId).split(':')[0]))return {mediaId:String(row.mediaId),mediaType};
+  }
+  return undefined;
+ }
+ /** Adds the name and ids to the stored files of a title (every episode) that lack them; text, key and owner stay. */
+ async addTitleIds(mediaId:string,mediaType:'movie'|'series',ids:TitleIds):Promise<number>{
+  const base=mediaId.split(':')[0]!;let n=0;
+  for(const row of this.db.prepare("SELECT key FROM artifacts WHERE (mediaId=? OR mediaId LIKE ?) AND mediaType=? AND json_extract(metadata,'$.metadata.name') IS NULL").all(base,base+':%',mediaType))await this.writes.run(async()=>{
+   const a=await this.get(String(row.key));if(!a)return;
+   await this.write({...a,metadata:{...a.metadata,...ids}});n++;
+  });
+  return n;
  }
  async lookup(id:string):Promise<AIArtifact|null>{
   if(!/^[\w-]{32}$/.test(id))return null;

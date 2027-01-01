@@ -63,7 +63,7 @@ export function shareHubUrl():string{
 /** Only what the hub needs to show and check the file; nothing about who made it. */
 function payload(a:AIArtifact):SharedSubtitleInput{
  const m=a.metadata,metadata:AIMetadata={};
- for(const name of ['title','mediaId','mediaType','season','episode','release'] as const)if(m[name]!==undefined)(metadata as Record<string,unknown>)[name]=m[name];
+ for(const name of ['title','mediaId','mediaType','season','episode','release','name','year','imdbId','tmdbId','tvdbId'] as const)if(m[name]!==undefined)(metadata as Record<string,unknown>)[name]=m[name];
  return {srt:a.srt,provider:a.provider,model:a.model,sourceLanguage:a.sourceLanguage,targetLanguage:a.targetLanguage,metadata};
 }
 

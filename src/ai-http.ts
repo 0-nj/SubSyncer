@@ -35,6 +35,8 @@ import type { Config } from './config.js';
 import type { RawSubtitle } from './types.js';
 import { AITranslationService, type AIArtifact, type AIMetadata } from './ai/service.js';
 import { AIProviderError } from './ai/provider.js';
+import { fitToSource, MakingList, type Making } from './ai/reuse.js';
+import { titleIdLookup } from './ai/title-ids.js';
 import { ProviderHub } from './providers.js';
 import { ProviderError } from './provider-error.js';
 import { publicFetch } from './public-fetch.js';
@@ -372,7 +374,7 @@ export class AISubtitleHTTP {
     else throw Error('Unknown job action');return true;
   }
   private service(): AITranslationService {
-    return this.serviceInstance ??= this.options.service ?? new AITranslationService({ cacheDir: this.options.cacheDir ?? process.env.AI_CACHE_DIR ?? './data/ai-subtitles' });
+    return this.serviceInstance ??= this.options.service ?? new AITranslationService({ cacheDir: this.options.cacheDir ?? process.env.AI_CACHE_DIR ?? './data/ai-subtitles', titleIds: titleIdLookup() });
   }
   private scope(owner: string): string { return digest('subsyncer-install:' + owner); }
   publicRevision(): number { return this.service().publicRevision(); }
@@ -653,6 +655,45 @@ export class AISubtitleHTTP {
   }
   /** An offered row the website's Translate page started (offer() makes the job; it runs when its link is opened). */
   markWebsite(url:string){const token=/\/ai\/job\/([\w-]+)\.srt$/.exec(url)?.[1],job=token?this.jobs.get(token):undefined;if(job&&!job.resultId&&!job.request){job.website=true;this.persist(job);}}
+  startTitleBackfill(everyMs?:number){return this.service().startTitleBackfill(everyMs);}
+  private making=new MakingList();
+  /** A finished file of this title by the same model, the install's own or a shared one, when it fits this job's source. */
+  private async readyMade(job:Job,source:string):Promise<AIArtifact|undefined>{
+    const ai=job.config.ai!,{mediaId,mediaType}=job.metadata,scope=this.scope(job.owner);
+    const files=[...await this.service().ownForMedia(scope,mediaId!,mediaType!,ai.targetLanguage),...await this.service().publicForMedia(mediaId!,mediaType!,ai.targetLanguage)]
+      .filter(a=>a.provider===ai.provider&&a.model===ai.model&&a.metadata.source!=='upload');
+    for(const file of files.slice(0,8)){
+      const fit=await fitToSource(file.srt,source).catch(()=>null);
+      if(fit)return fit.moved?this.service().keepRetimed(file,fit.body,scope,job.metadata):{...file,cacheHit:true};
+    }
+    return undefined;
+  }
+  /**
+   * The built-in key pays once for an episode: a job takes a finished file that fits its video, or waits for a fitting one
+   * that is being made (the same episode picked from two releases), before it translates itself. 2026-12-31: one viewer's
+   * three releases of one episode were a third of the day's cost. An install's own key keeps translating what it is told.
+   */
+  private async readyOrMine(job:Job,source:string):Promise<{ready:AIArtifact}|{mine?:Making;waited?:boolean}>{
+    const ai=job.config.ai!,{mediaId,mediaType}=job.metadata;
+    if(!ai.builtin||ai.dialect||job.website||job.request||!mediaType||!/^tt\d+(?::\d+:\d+)?$/.test(mediaId??''))return {};
+    const key=JSON.stringify([mediaType,mediaId,ai.targetLanguage,ai.model]),asked=new Set<Making>();let waited=false;
+    for(;;){
+      const ready=await this.readyMade(job,source).catch(()=>undefined);
+      if(ready){console.log(JSON.stringify({event:'ai_translation_reused',mediaId,waited}));return {ready};}
+      const run=this.making.next(key,job.owner,asked);
+      if(!run)break; // nothing is awaited from here until this job is in the list
+      asked.add(run);
+      const fit=await fitToSource(run.source,source).catch(()=>null);
+      if(!fit)continue;
+      waited=true;console.log(JSON.stringify({event:'ai_translation_waits',mediaId}));
+      // Lines so far are shown only when they need no move to sit on this video.
+      const show=(part:string)=>{job.partial=part;};
+      if(!fit.moved){if(run.part)show(run.part);run.watchers.add(show);}
+      await run.ended;run.watchers.delete(show);job.partial=undefined;
+      if(!this.valid(job))throw Error('Installation revoked or AI configuration changed');
+    }
+    return {mine:this.making.start(key,job.owner,ai.sharePublic===true&&job.sourceTrusted===true,source),waited};
+  }
   /** Start or join a job. Automatic starts respect the backoff and MAX_JOB_RESTARTS; explicit retries only the backoff. */
   private async run(job: Job, explicit = false): Promise<AIArtifact> {
     if (job.result) {this.completeRequest(job,job.result);return job.result;}
@@ -684,7 +725,18 @@ export class AISubtitleHTTP {
     // Searching for or extracting the source never holds one of the AI slots.
     const loaded=job.sourceText!==undefined?Promise.resolve(job.sourceText):this.searchWork.run(job.owner,()=>withLogInstall(job.owner,()=>job.load()),started+QUEUE_WAIT_MS,!bulk);
     // The fit check (and an embedded fallback) runs before an AI slot is taken: reading the video can take minutes.
-    job.pending = loaded.then(text=>withLogInstall(job.owner,()=>this.fitSource(job,normalizeSubtitle(text)))).then(text=>{job.sourceText=text;this.persist(job);return this.work.run(job.owner,()=>withLogInstall(job.owner,async () => {
+    job.pending = loaded.then(text=>withLogInstall(job.owner,()=>this.fitSource(job,normalizeSubtitle(text)))).then(async text=>{job.sourceText=text;this.persist(job);
+      const turn=await withLogInstall(job.owner,()=>this.readyOrMine(job,text));
+      const finish=(result:AIArtifact)=>{
+      job.result=undefined;job.partial=undefined;if(gateKey){this.keyGates.delete(gateKey);this.keyStrikes.delete(gateKey);}job.resultId=result.id;job.status='completed';job.failures=0;job.completedAt=Date.now();job.updatedAt=job.completedAt;console.log(JSON.stringify({event:'ai_translation_completed',mediaId:job.metadata.mediaId,source:job.sourceKind??'external',elapsedMs:job.completedAt-started,cacheHit:result.cacheHit,public:result.public}));job.sourceText=undefined;job.sourceUrl=undefined;job.error = undefined;this.persist(job);
+      // Do not retain uploaded source text after a completed translation.
+      const resultId=result.id;job.load=async()=>{const saved=await this.service().lookup(resultId);if(!saved)throw Error('Subtitle no longer available');return saved.srt;};
+      this.completeRequest(job,result);
+      if(result.public&&!result.cacheHit)for(const listener of this.artifactListeners)try{listener(result);}catch{/* Listeners are best effort. */}
+      return result;
+      };
+      if('ready' in turn){if(!this.valid(job))throw Error('Installation revoked or AI configuration changed');return withLogInstall(job.owner,async()=>finish(turn.ready));}
+      return this.work.run(job.owner,()=>withLogInstall(job.owner,async () => {
       // The run budget starts at admission, not while waiting behind other owners.
       const deadline=Date.now()+JOB_RUN_MS;
       if (!this.valid(job)) throw Error('Installation revoked or AI configuration changed');
@@ -705,14 +757,9 @@ export class AISubtitleHTTP {
       const [characters,facts,oracle]=await Promise.all([beforeDeadline(castGenders(job.metadata.mediaId,job.metadata.mediaType),Math.min(deadline,Date.now()+6000),()=>undefined),
         arabicJob?beforeDeadline(titleFacts(job.metadata.mediaId,job.metadata.mediaType),Math.min(deadline,Date.now()+6000),()=>undefined):Promise.resolve(undefined),oracleTask]);
       console.log(JSON.stringify({event:'ai_cast_list',mediaId:job.metadata.mediaId,characters:characters?characters.split(', ').length:0}));
-      const result = await this.service().translate({deadlineAt:deadline, subtitle, characters, ...(facts?{titleFacts:facts}:{}), ...(oracle?{oracle}:{}), config: {...job.config.ai!,sourceLanguage:job.sourceLanguage??job.config.ai!.sourceLanguage}, scope: this.scope(job.owner), metadata: job.metadata, sharePublic, ...(website?{keepPrivate:true}:{}), beforeProvider:keyGate, beforeGenerate: () => { if (!this.valid(job)) throw Error('Installation revoked or AI configuration changed'); this.spend(job.config,job.owner,job.viewer); },onProgress:progress=>{job.progress=progress;job.updatedAt=Date.now();this.persist(job);},onPartial:srt=>{job.partial=srt;},shouldCancel:()=>!this.valid(job) });
-      job.result=undefined;job.partial=undefined;if(gateKey){this.keyGates.delete(gateKey);this.keyStrikes.delete(gateKey);}job.resultId=result.id;job.status='completed';job.failures=0;job.completedAt=Date.now();job.updatedAt=job.completedAt;console.log(JSON.stringify({event:'ai_translation_completed',mediaId:job.metadata.mediaId,source:job.sourceKind??'external',elapsedMs:job.completedAt-started,cacheHit:result.cacheHit,public:result.public}));job.sourceText=undefined;job.sourceUrl=undefined;job.error = undefined;this.persist(job);
-      // Do not retain uploaded source text after a completed translation.
-      const resultId=result.id;job.load=async()=>{const saved=await this.service().lookup(resultId);if(!saved)throw Error('Subtitle no longer available');return saved.srt;};
-      this.completeRequest(job,result);
-      if(result.public&&!result.cacheHit)for(const listener of this.artifactListeners)try{listener(result);}catch{/* Listeners are best effort. */}
-      return result;
-    }),started+QUEUE_WAIT_MS);}).catch(err => {
+      const result = await this.service().translate({deadlineAt:deadline, subtitle, characters, ...(facts?{titleFacts:facts}:{}), ...(oracle?{oracle}:{}), config: {...job.config.ai!,sourceLanguage:job.sourceLanguage??job.config.ai!.sourceLanguage}, scope: this.scope(job.owner), metadata: job.metadata, sharePublic, ...(website?{keepPrivate:true}:{}), beforeProvider:keyGate, beforeGenerate: () => { if (!this.valid(job)) throw Error('Installation revoked or AI configuration changed'); this.spend(job.config,job.owner,job.viewer); },onProgress:progress=>{job.progress=progress;job.updatedAt=Date.now();this.persist(job);},onPartial:srt=>{job.partial=srt;if(turn.mine){turn.mine.part=srt;for(const show of turn.mine.watchers)show(srt);}},shouldCancel:()=>!this.valid(job) });
+      return finish(result);
+    }),(turn.waited?Date.now():started)+QUEUE_WAIT_MS).finally(()=>turn.mine?.over());}).catch(err => {
       if(err instanceof KeyGateError){
         const gate=err.gate;job.partial=undefined;job.status=job.cancelled?'cancelled':'failed';job.problem=gate.problem;job.error=gate.error;job.retryAt=gate.until;job.failedAt=Date.now();job.mismatchYear=undefined;this.persist(job);
         console.log(JSON.stringify({event:'ai_key_blocked',provider:job.config.ai?.provider,model:job.config.ai?.model,problem:gate.problem,until:new Date(gate.until).toISOString()}));

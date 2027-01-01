@@ -26,6 +26,7 @@ import {AISubtitleHTTP,failureCause} from './ai-http.js';
 import {ProviderError} from './provider-error.js';
 import type {WyzieFallback} from './wyzie-fallback.js';
 import {AITranslationService} from './ai/service.js';
+import {titleIdLookup} from './ai/title-ids.js';
 import {TVDBMetadata,enrichTVDBEpisodes} from './tvdb-metadata.js';
 import {releaseTags} from './release-tags.js';
 import {LibraryMetadata,type DiscoveryOptions} from './library-metadata.js';
@@ -104,7 +105,7 @@ export class MediaWorkflow {
   this.recent=options.recent??new RecentPlayback(options.syncBudgetDir?join(options.syncBudgetDir,'..','recent-playback'):undefined);
   this.syncLibrary=options.syncLibrary??new SharedSyncLibrary(options.syncBudgetDir?join(options.syncBudgetDir,'..','shared-sync'):undefined);
   const state=process.env.CONFIG_DIR?join(process.env.CONFIG_DIR,'..','feedback'):options.requestsDir?join(options.requestsDir,'feedback'):undefined;this.feedback=new PrivateRecords(state);
-  this.metadata=options.metadata??new LibraryMetadata();this.browseMetadata=options.browseMetadata??(options.metadata?options.metadata:new LibraryMetadata());this.tvdb=options.tvdb??new TVDBMetadata();this.service=options.service??new AITranslationService({cacheDir:process.env.AI_CACHE_DIR??'./data/ai-subtitles'});
+  this.metadata=options.metadata??new LibraryMetadata();this.browseMetadata=options.browseMetadata??(options.metadata?options.metadata:new LibraryMetadata());this.tvdb=options.tvdb??new TVDBMetadata();this.service=options.service??new AITranslationService({cacheDir:process.env.AI_CACHE_DIR??'./data/ai-subtitles',titleIds:titleIdLookup()});
   this.ai.setQueueResolver((config,target)=>this.queueSource(config,target));
   this.ai.setOracleResolver?.((config,target)=>this.oracleSource(config,target));
   this.syncActivity=new SyncActivity(join(options.syncBudgetDir??join(process.env.CONFIG_DIR??'./data/configs','..','sync-usage'),'..','sync-activity'),id=>this.syncLibrary.get(id,{pending:true})?.body);
