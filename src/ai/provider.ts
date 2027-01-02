@@ -247,6 +247,38 @@ export function dropNotation(source: string, text: string): string {
   if (/^\s*(?:[-–]\s*)?g\s*:/im.test(source)) return broken;
   return broken.split('\n').flatMap(line => { const rest = line.replace(GENDER_CODE, '$1'); return rest !== line && !/[\p{L}\p{N}]/u.test(rest) ? [] : [rest]; }).join('\n');
 }
+/**
+ * Sound notes and bracketed speaker names beside speech ("- [laughs]\n- Hello", "[Dexter] Hello"): the prompt tells the
+ * model to leave them out, yet it translated them in 1,232 of 7,351 stored Arabic files (19,300 notes, prod 2027-01-02).
+ * The source decides: only when each of its brackets is a note are the answer's brackets removed. A sign ("[Two Years Later]",
+ * "[2174]") and a lower-case "(…)", which may be whispered speech, are kept, and so is an answer with nothing else in it.
+ */
+export function dropSoundNotes(source: string, translated: string): string {
+  if (!/[\[(]/.test(translated)) return translated;
+  const lines = source.replace(/<[^<>]*>|\{[^{}]*\}/g, '').split('\n');
+  const note = (inner: string, leads: boolean) => {
+    if (!/\p{Lu}|\p{Ll}/u.test(inner)) return false;
+    if (!/\p{Ll}/u.test(inner) || leads) return true;
+    return !/\d/.test(inner) && /(?:^|\s)\p{Ll}{4,}/u.test(inner);
+  };
+  let square = 0, round = 0, signs = 0;
+  for (const line of lines) {
+    for (const m of line.matchAll(/\[([^\[\]]*)\]/g)) {
+      const leads = !/[\p{L}\p{N}]/u.test(line.slice(0, m.index)) && /[\p{L}\p{N}]/u.test(line.slice(m.index! + m[0].length));
+      if (note(m[1]!, leads)) square++; else signs++;
+    }
+    for (const m of line.matchAll(/\(([^()]*)\)/g)) if (/\p{Lu}/u.test(m[1]!) && !/\p{Ll}/u.test(m[1]!)) round++; else signs++;
+  }
+  if (signs || !square && !round || !/[\p{L}\p{N}]/u.test(lines.join(' ').replace(/\[[^\[\]]*\]|\([^()]*\)/g, ' '))) return translated;
+  const kept: string[] = [], before = translated.split('\n');
+  for (const line of before) {
+    const rest = line.replace(/\[[^\[\]]*\]:?|\([^()]*\):?/g, ' ');
+    if (rest === line) { kept.push(line); continue; }
+    if (/[\p{L}\p{N}]/u.test(rest.replace(/<[^<>]*>/g, ''))) kept.push(rest.replace(/[ \t]{2,}/g, ' ').trim());
+  }
+  if (!kept.length) return translated;
+  return kept.length === 1 && before.length > 1 ? kept[0]!.replace(/^((?:<[^<>]*>|[\u200e\u200f\u202a-\u202e\u2066-\u2069])*)[-–]\s*/, '$1') : kept.join('\n');
+}
 /** Lower-case words of a cue, without tags or punctuation. */
 const cueWords = (text: string) => plainText(text).toLowerCase().split(/\s+/).map(word => word.replace(/[^\p{L}\p{N}']/gu, '')).filter(Boolean);
 /**
@@ -290,7 +322,7 @@ function validateOutput(text: string, cues: AICue[], notes: OutputNotes = {}, al
     let skip: unknown = row.skip;
     if (kept.length < lines.length && !kept.join('').trim() && skip === undefined)
       skip = aiMarkerKind(raw) ?? (sdhOnlyCue(source) ? 'sdh' : aiAdCandidate(source) && !plainSentenceCue(source) ? 'ad' : 'invalid');
-    const translated = dropCopiedSpeakers(source, kept.join('\n').trim()).trim();
+    const translated = dropSoundNotes(source, dropCopiedSpeakers(source, kept.join('\n').trim())).trim();
     const ad = skip === 'ad' && aiAdCandidate(source);
     const skipped = (skip === 'sdh' && !plainSentenceCue(source)) || ad;
     if ((skip !== undefined && !skipped) || (skipped && translated !== '') || (!translated && !skipped)) {
